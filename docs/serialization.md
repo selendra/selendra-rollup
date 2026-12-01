@@ -178,6 +178,10 @@ the same caps as their decoders: a value that no decoder accepts cannot be built
   no unknown fields). `len()` is the borsh length.
 - `MAX_RAW_TX_SIZE + 5 ≤ MAX_FULLY_BAKED_TX_SIZE` (compile-time assertion): a `RawTx` behind
   a one-byte tag always fits in a `FullyBakedTx`.
+- Every decoder checks the cap before it allocates, JSON included: a `RawTx` `data` array
+  stops at element `MAX_RAW_TX_SIZE + 1`, and a `FullyBakedTx` base64 string longer than
+  the padded base64 of `MAX_FULLY_BAKED_TX_SIZE` bytes (1,466,368 characters) is refused
+  before it is decoded (P5-63; upstream decoded first).
 
 ## State keys
 

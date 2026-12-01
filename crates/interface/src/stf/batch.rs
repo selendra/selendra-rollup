@@ -39,7 +39,8 @@ pub struct TxTooLarge {
 /// decoders accept (the round-trip precondition of stored types).
 ///
 /// JSON: `data` and `sequencing_data` are standard padded base64; only that exact form is
-/// accepted, and unknown fields are rejected.
+/// accepted, and unknown fields are rejected. A string longer than the base64 of
+/// [`MAX_FULLY_BAKED_TX_SIZE`] bytes is refused before it is decoded.
 #[serde_as]
 #[derive(PartialEq, Eq, Clone, BorshSerialize, Serialize, Default, derive_more::AsRef)]
 pub struct FullyBakedTx {
@@ -67,13 +68,88 @@ impl serde_with::SerializeAs<Bytes> for CanonicalBase64 {
     }
 }
 
+/// The longest string [`CanonicalBase64`] decodes: the padded base64 of
+/// [`MAX_FULLY_BAKED_TX_SIZE`] bytes. Each field alone is at most that size, so a longer string
+/// is refused before anything is decoded or copied.
+const MAX_BASE64_LEN: usize = MAX_FULLY_BAKED_TX_SIZE.div_ceil(3) * 4;
+
 impl<'de> serde_with::DeserializeAs<'de, Bytes> for CanonicalBase64 {
     fn deserialize_as<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Bytes, D::Error> {
-        let encoded = <String as Deserialize>::deserialize(deserializer)?;
-        base64::engine::general_purpose::STANDARD
-            .decode(encoded)
-            .map(Bytes::from)
-            .map_err(serde::de::Error::custom)
+        /// Reads the string in place (no owned copy) and checks its length before decoding.
+        struct Visitor;
+
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = Bytes;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(
+                    f,
+                    "a padded base64 string of at most {MAX_BASE64_LEN} characters"
+                )
+            }
+
+            fn visit_str<E: serde::de::Error>(self, encoded: &str) -> Result<Bytes, E> {
+                if encoded.len() > MAX_BASE64_LEN {
+                    return Err(E::custom(format!(
+                        "base64 of {} characters exceeds maximum allowed size of \
+                         {MAX_FULLY_BAKED_TX_SIZE} bytes ({MAX_BASE64_LEN} characters)",
+                        encoded.len()
+                    )));
+                }
+                base64::engine::general_purpose::STANDARD
+                    .decode(encoded)
+                    .map(Bytes::from)
+                    .map_err(E::custom)
+            }
+        }
+
+        deserializer.deserialize_str(Visitor)
+    }
+}
+
+/// `RawTx`'s data as serde encodes a `Vec<u8>` (a sequence of `u8`; the wire format is
+/// unchanged), decoded with the size cap checked first: a length the format announces (postcard,
+/// when the input holds that many bytes; otherwise it announces none) is checked before
+/// anything is allocated, and a sequence without one (JSON) stops at element
+/// `MAX_RAW_TX_SIZE + 1`.
+struct CappedRawTxData(Vec<u8>);
+
+impl<'de> Deserialize<'de> for CappedRawTxData {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = CappedRawTxData;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "a sequence of at most {MAX_RAW_TX_SIZE} bytes")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                let too_large = || {
+                    <A::Error as serde::de::Error>::custom(format!(
+                        "RawTx data exceeds maximum allowed size of {MAX_RAW_TX_SIZE} bytes"
+                    ))
+                };
+                let announced = seq.size_hint().unwrap_or(0);
+                if announced > MAX_RAW_TX_SIZE {
+                    return Err(too_large());
+                }
+                let mut data = Vec::with_capacity(announced);
+                while let Some(byte) = seq.next_element::<u8>()? {
+                    if data.len() == MAX_RAW_TX_SIZE {
+                        return Err(too_large());
+                    }
+                    data.push(byte);
+                }
+                Ok(CappedRawTxData(data))
+            }
+        }
+
+        deserializer.deserialize_seq(Visitor)
     }
 }
 
@@ -295,7 +371,9 @@ impl proptest::arbitrary::Arbitrary for FullyBakedTx {
 /// with authentication information before being placed on the DA layer.
 ///
 /// At most [`MAX_RAW_TX_SIZE`] bytes: the field is private and every constructor checks it,
-/// so every value encodes to bytes its decoders accept.
+/// so every value encodes to bytes its decoders accept. Every decoder checks the size before it
+/// allocates: borsh and postcard check the length prefix, and JSON stops at the first element
+/// past the cap.
 #[derive(PartialEq, Eq, Clone, BorshSerialize, Serialize, derive_more::AsRef)]
 pub struct RawTx {
     /// Serialized transaction.
@@ -340,11 +418,11 @@ impl<'de> Deserialize<'de> for RawTx {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct RawTxHelper {
-            data: Vec<u8>,
+            data: CappedRawTxData,
         }
 
         let helper: RawTxHelper = deserialize_object_only(deserializer)?;
-        RawTx::new(helper.data).map_err(serde::de::Error::custom)
+        RawTx::new(helper.data.0).map_err(serde::de::Error::custom)
     }
 }
 
@@ -961,5 +1039,45 @@ mod tests {
         assert_eq!(serde_json::from_str::<FullyBakedTx>(&json).unwrap(), tx);
         let bin = postcard::to_allocvec(&tx).unwrap();
         assert_eq!(postcard::from_bytes::<FullyBakedTx>(&bin).unwrap(), tx);
+    }
+
+    /// P5-63: the JSON decoder copied the whole base64 string and decoded it, and only then
+    /// checked the size. The input here is one block past the longest accepted string, and that
+    /// block is not base64: decoding first reports the bad symbol, so the size error proves the
+    /// length is checked before anything is decoded.
+    #[test]
+    fn oversize_base64_is_rejected_before_decoding() {
+        let at_limit = "AAAA".repeat(MAX_BASE64_LEN / 4);
+        let too_long = format!("{at_limit}!!!!");
+        for json in [
+            format!(r#"{{"data":"{too_long}","sequencing_data":null}}"#),
+            format!(r#"{{"data":"","sequencing_data":"{too_long}"}}"#),
+        ] {
+            let err = serde_json::from_str::<FullyBakedTx>(&json).unwrap_err();
+            assert!(
+                err.to_string().contains("exceeds maximum allowed size"),
+                "{err}"
+            );
+        }
+        // The longest accepted string still decodes.
+        let json = format!(r#"{{"data":"{at_limit}","sequencing_data":null}}"#);
+        let tx = serde_json::from_str::<FullyBakedTx>(&json).unwrap();
+        assert_eq!(tx.data().len(), MAX_FULLY_BAKED_TX_SIZE);
+    }
+
+    /// P5-63: the JSON decoder collected every element of `data` and only then checked the
+    /// size. Element `MAX_RAW_TX_SIZE + 2` here is not a byte: collecting everything first
+    /// reports it, so the size error proves the decoder stops at element `MAX_RAW_TX_SIZE + 1`.
+    /// (postcard's over-cap length is `test_rawtx_postcard_exceeds_limit`.)
+    #[test]
+    fn oversize_raw_tx_json_stops_at_the_cap() {
+        let mut json = String::from(r#"{"data":["#);
+        json.push_str(&"1,".repeat(MAX_RAW_TX_SIZE + 1));
+        json.push_str(r#""x"]}"#);
+        let err = serde_json::from_str::<RawTx>(&json).unwrap_err();
+        assert!(
+            err.to_string().contains("exceeds maximum allowed size"),
+            "{err}"
+        );
     }
 }

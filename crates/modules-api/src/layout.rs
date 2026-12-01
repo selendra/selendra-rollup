@@ -4,7 +4,9 @@
 
 use std::fmt;
 
-use crate::{ErrorContext, ErrorDetail, ModuleDescriptor, ModuleKey, err_detail};
+use crate::{
+    ErrorContext, ErrorDetail, MAX_MODULE_NAME_LEN, ModuleDescriptor, ModuleKey, err_detail,
+};
 
 /// Why a runtime's modules break the layout rules (the first broken rule, in the order of the
 /// modules).
@@ -267,15 +269,28 @@ const fn str_eq(a: &str, b: &str) -> bool {
 }
 
 /// A message built in a `const fn`: at most [`Message::CAPACITY`] bytes, every piece that does
-/// not fit whole replaced by `…` (so the text is always valid UTF-8).
+/// not fit whole replaced by `…` (so the text is always valid UTF-8). A module name longer than
+/// [`MAX_MODULE_NAME_LEN`] (only a hand-written descriptor has one) is written as `…`, so the
+/// longest message always fits whole and nothing is appended after a cut.
 struct Message {
     bytes: [u8; Message::CAPACITY],
     len: usize,
 }
 
+// The longest message fits whole.
+const _: () = assert!(Message::LONGEST <= Message::CAPACITY);
+
 impl Message {
-    /// Room for the longest message with names of up to 64 bytes.
+    /// Room for the longest message ([`Message::LONGEST`]), with some to spare.
     const CAPACITY: usize = 320;
+    /// The longest message: the compile-time check's prefix, then `DependencyMismatch` (the
+    /// most fixed text and three keys), every name [`MAX_MODULE_NAME_LEN`] bytes and every
+    /// discriminant three digits.
+    const LONGEST: usize = "invalid runtime layout: ".len()
+        + "module ".len()
+        + " depends on ".len()
+        + ", but the runtime's module is ".len()
+        + 3 * ("`".len() + MAX_MODULE_NAME_LEN + "` (".len() + "255".len() + ")".len());
     const ELLIPSIS: &'static str = "…";
 
     const fn new() -> Self {
@@ -304,10 +319,14 @@ impl Message {
         self.len += piece.len();
     }
 
-    /// Appends `` `name` (discriminant) ``.
+    /// Appends `` `name` (discriminant) ``; a name longer than [`MAX_MODULE_NAME_LEN`] is `…`.
     const fn key(&mut self, key: ModuleKey) {
         self.push("`");
-        self.push(key.name);
+        self.push(if key.name.len() <= MAX_MODULE_NAME_LEN {
+            key.name
+        } else {
+            Self::ELLIPSIS
+        });
         self.push("` (");
         let mut digits = [0u8; 3];
         let mut n = key.discriminant;
@@ -543,6 +562,41 @@ mod tests {
             let panic = std::panic::catch_unwind(|| assert_layout(modules)).unwrap_err();
             assert_eq!(panic.downcast_ref::<String>(), Some(&expected));
         }
+    }
+
+    /// A name longer than any module name is written as `…`, so the longest message (three
+    /// keys, after the compile-time check's prefix) fits whole. Before, a name that fitted
+    /// could fill the buffer, and the pieces after a later `…` were still appended (`…)`).
+    #[test]
+    fn layout_error_messages_fit_whole() {
+        let long: &'static str = "n".repeat(300).leak();
+        let error = LayoutError::DependencyMismatch {
+            module: key(1, long),
+            dependency: key(2, long),
+            runtime_module: key(3, long),
+        };
+        assert_eq!(
+            error.to_string(),
+            "module `…` (1) depends on `…` (2), but the runtime's module is `…` (3)"
+        );
+
+        let name: &'static str = "m".repeat(MAX_MODULE_NAME_LEN).leak();
+        let error = LayoutError::DependencyMismatch {
+            module: key(255, name),
+            dependency: key(254, name),
+            runtime_module: key(253, name),
+        };
+        let mut message = Message::new();
+        message.push("invalid runtime layout: ");
+        error.write(&mut message);
+        assert_eq!(
+            message.as_str(),
+            format!(
+                "invalid runtime layout: module `{name}` (255) depends on `{name}` (254), but \
+                 the runtime's module is `{name}` (253)"
+            )
+        );
+        assert_eq!(message.as_str().len(), Message::LONGEST);
     }
 
     /// Discriminants print in decimal; a name too long for the message is replaced by `…`.

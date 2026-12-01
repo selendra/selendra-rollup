@@ -33,10 +33,14 @@ use crate::{SlotKey, SlotValue, StateCheckpoint, StateReader, Storage};
 
 /// A state accessor that knows the versions it executes at.
 pub trait VersionReader {
-    /// Returns the largest slot number that the accessor is allowed to access. During
-    /// transaction execution this is the same as
-    /// [`current_visible_slot_number`](Self::current_visible_slot_number); with kernel
-    /// permissions it is the true slot number.
+    /// Returns the largest slot number that the accessor is allowed to access.
+    ///
+    /// Every accessor so far returns
+    /// [`current_visible_slot_number`](Self::current_visible_slot_number) here: the checkpoint,
+    /// the transaction and genesis accessors, and the block hooks' state, as upstream's
+    /// checkpoint, genesis and block-hook accessors do. Only the kernel's own accessor (Phase 8;
+    /// upstream's `KernelStateAccessor`) will return the true slot number, so code that needs
+    /// the true slot must run there.
     fn max_allowed_slot_number_to_access(&self) -> SlotNumber;
 
     /// Returns the current visible slot number.

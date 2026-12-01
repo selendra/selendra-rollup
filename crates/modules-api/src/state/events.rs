@@ -241,8 +241,11 @@ where
     // node's ledger would refuse is ever kept.
     state.metered().check_event_key(key)?;
     let costs = &S::GAS_SCHEDULE;
-    // An encoding that fails cannot be priced: charged as more units than any charge accepts
-    // (`GasOverflow`), so it fails the same way natively and in the guest.
+    // The length is measured before the charge, unlike the other metered stages: the event is
+    // already built by module code, whose computation is unmetered (gas prices state access,
+    // events and the authenticator stages, not module CPU), and measuring walks it without
+    // allocating. An encoding that fails cannot be priced: charged as more units than any
+    // charge accepts (`GasOverflow`), so it fails the same way natively and in the guest.
     let units = borsh::object_length(&event)
         .ok()
         .and_then(|len| len.checked_add(key.len()))
