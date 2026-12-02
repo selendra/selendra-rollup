@@ -14,6 +14,19 @@ clippy:
 # output matches the regex (a bare `! cargo tree ... | grep ...` passes when `cargo tree` fails).
 tree_lacks = tree="$$(cargo tree $(1))" && ! printf '%s\n' "$$tree" | grep -E '$(2)'
 
+# The runtime's module crates (`crates/modules/*`, Phase 6), checked like `selendra-modules-api`:
+# lint and tests in the guest configuration (`guest`), 32-bit tests in both configurations
+# (`test32`), doctests without default features (`doctest-codes`). Each has `native`,
+# `arbitrary` and `test-utils` features and a self dev-dependency turning on `test-utils` only.
+# Add each crate here when it is written (`crates/modules/README.md`).
+MODULE_CRATES :=
+comma := ,
+# One recipe line per crate: `$(call each_module,<name of a per-crate command below>)`.
+define each_module
+$(foreach crate,$(MODULE_CRATES),$(call $(1),$(crate))
+)
+endef
+
 # The zk guest configuration (no `native`): lint it, and fail if OS randomness reaches it.
 # `selendra-state` and the mock adapters have no self dev-dependency turning `native` on, and
 # `selendra-modules-api`'s turns on only `test-utils`, so their tests (witness replay,
@@ -35,7 +48,8 @@ guest:
 	cargo test -p selendra-mock-zkvm --no-default-features --locked
 	cargo clippy -p selendra-modules-api --no-default-features --all-targets --locked -- -D warnings
 	cargo test -p selendra-modules-api --no-default-features --locked
-	$(call tree_lacks,-p selendra-interface -p selendra-primitives -p selendra-state -p selendra-mock-da -p selendra-mock-zkvm -p selendra-modules-api --no-default-features -e normal --locked,getrandom)
+	$(call each_module,guest_module)
+	$(call tree_lacks,-p selendra-interface -p selendra-primitives -p selendra-state -p selendra-mock-da -p selendra-mock-zkvm -p selendra-modules-api $(addprefix -p ,$(MODULE_CRATES)) --no-default-features -e normal --locked,getrandom)
 	$(call tree_lacks,-p selendra-state --no-default-features -e normal --target all --locked,(blake3|sha3) v)
 	$(call tree_lacks,-e features -i nomt-core --all-features --target all --locked,sha2-hasher|blake3-hasher)
 
@@ -48,7 +62,7 @@ test:
 # `selendra-interface/native` makes each crate's `native` mandatory (its `__if_native!` guard).
 # Cargo builds proc-macro crates for the host, so `selendra-macros`' tests build and run on the
 # host here; what its derives generate is tested 32-bit by `selendra-modules-api`'s tests.
-TEST32_FEATURES := selendra-interface/native,selendra-interface/arbitrary,selendra-primitives/native,selendra-state/native,selendra-state/arbitrary,selendra-mock-da/native,selendra-mock-zkvm/native,selendra-modules-api/native,selendra-modules-api/arbitrary
+TEST32_FEATURES := selendra-interface/native,selendra-interface/arbitrary,selendra-primitives/native,selendra-state/native,selendra-state/arbitrary,selendra-mock-da/native,selendra-mock-zkvm/native,selendra-modules-api/native,selendra-modules-api/arbitrary$(foreach crate,$(MODULE_CRATES),$(comma)$(crate)/native$(comma)$(crate)/arbitrary)
 test32:
 	rustup target add i686-unknown-linux-musl
 	cargo test --workspace --exclude rockbound --exclude selendra-db --features $(TEST32_FEATURES) --locked --target i686-unknown-linux-musl
@@ -56,6 +70,7 @@ test32:
 	cargo test -p selendra-mock-da --no-default-features --locked --target i686-unknown-linux-musl
 	cargo test -p selendra-mock-zkvm --no-default-features --locked --target i686-unknown-linux-musl
 	cargo test -p selendra-modules-api --no-default-features --locked --target i686-unknown-linux-musl
+	$(call each_module,test32_module)
 
 # `compile_fail` doctests pin the error they fail with (```compile_fail,E0277). Stable rustdoc
 # only checks that compilation fails, so a doctest broken by a typo or a missing import would
@@ -73,6 +88,7 @@ doctest-codes:
 	RUSTFLAGS="" cargo +nightly test --doc -p selendra-mock-da --no-default-features --locked
 	RUSTFLAGS="" cargo +nightly test --doc -p selendra-mock-zkvm --no-default-features --locked
 	RUSTFLAGS="" cargo +nightly test --doc -p selendra-modules-api --no-default-features --locked
+	$(call each_module,doctest_module)
 
 deny:
 	cargo deny check advisories bans licenses sources
@@ -90,3 +106,8 @@ fuzz:
 
 upstream-diff:
 	scripts/upstream-diff.sh
+
+# The per-crate commands of `MODULE_CRATES` (for `each_module`).
+guest_module = cargo clippy -p $(1) --no-default-features --all-targets --locked -- -D warnings && cargo test -p $(1) --no-default-features --locked
+test32_module = cargo test -p $(1) --no-default-features --locked --target i686-unknown-linux-musl
+doctest_module = RUSTFLAGS="" cargo +nightly test --doc -p $(1) --no-default-features --locked

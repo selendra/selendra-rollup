@@ -1,0 +1,504 @@
+//! The runner ([`TestRunner`]) and the module checks, on a test runtime of two modules.
+
+use std::marker::PhantomData;
+
+use borsh::{BorshDeserialize, BorshSerialize};
+use selendra_interface::common::RollupHeight;
+use selendra_state::metered::{PhaseOutcome, RevertReason};
+use selendra_state::{BorshCodec, Prefix, StateValue, Storage};
+use serde::{Deserialize, Serialize};
+
+use super::*;
+use crate::transaction::AuthenticatedTransactionData;
+use crate::*;
+
+type S = TestSpec;
+
+const TALLY: u8 = 250;
+const SECOND: u8 = 251;
+
+/// Which hook ran, in order: `(hook, module)`, in a value outside both modules.
+type Log = Vec<(u8, u8)>;
+const BEGIN: u8 = 1;
+const END: u8 = 2;
+const PRE: u8 = 3;
+const POST: u8 = 4;
+
+fn log() -> StateValue<Log> {
+    StateValue::with_codec(Prefix::new(229, 0), BorshCodec)
+}
+
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    BorshSerialize,
+    BorshDeserialize,
+    Serialize,
+    Deserialize,
+    schemars::JsonSchema,
+    ConsensusType,
+)]
+#[cfg_attr(
+    feature = "arbitrary",
+    derive(arbitrary::Arbitrary, proptest_derive::Arbitrary)
+)]
+#[borsh(use_discriminant = true)]
+#[repr(u8)]
+pub enum TallyCall {
+    /// Adds to the total, and emits `Added`.
+    Add(u64) = 0,
+    /// Adds to the total, then fails.
+    FailAfterAdding(u64) = 1,
+    /// Writes until out of gas, ignores the error and returns `Ok`.
+    Exhaust = 2,
+}
+
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    BorshSerialize,
+    BorshDeserialize,
+    Serialize,
+    Deserialize,
+    schemars::JsonSchema,
+    ConsensusType,
+    ModuleEvent,
+)]
+pub enum TallyEvent {
+    Added { total: u64 },
+}
+
+/// Keeps a total, and records the height its begin-block hook saw.
+#[derive(Clone, ModuleInfo)]
+#[module_info(discriminant = 250, name = "tally")]
+pub struct Tally<S: Spec> {
+    #[id]
+    id: ModuleId,
+    #[state(item = 0)]
+    total: StateValue<u64>,
+    #[state(item = 1)]
+    begun_at: StateValue<u64>,
+    #[state(item = 2)]
+    scratch: StateValue<Vec<u8>>,
+    #[phantom]
+    spec: PhantomData<S>,
+}
+
+impl<S: Spec> Module for Tally<S> {
+    /// The initial total; `u64::MAX` fails genesis.
+    type Config = u64;
+    type CallMessage = TallyCall;
+    type Event = TallyEvent;
+    type Error = anyhow::Error;
+
+    fn genesis(
+        &mut self,
+        _header: &<S::Da as selendra_interface::da::DaSpec>::BlockHeader,
+        config: &u64,
+        state: &mut impl GenesisState<S>,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(*config != u64::MAX, "bad initial total");
+        self.total.set(config, state)?;
+        Ok(())
+    }
+
+    fn call(
+        &mut self,
+        message: TallyCall,
+        _context: &Context<S>,
+        state: &mut impl TxState<S>,
+    ) -> anyhow::Result<()> {
+        match message {
+            TallyCall::Add(amount) => {
+                let total = self.total.get(state)?.unwrap_or_default() + amount;
+                self.total.set(&total, state)?;
+                self.emit_event(state, TallyEvent::Added { total })?;
+            }
+            TallyCall::FailAfterAdding(amount) => {
+                let total = self.total.get(state)?.unwrap_or_default() + amount;
+                self.total.set(&total, state)?;
+                anyhow::bail!("failed after adding");
+            }
+            TallyCall::Exhaust => {
+                let total = self.total.get(state)?.unwrap_or_default() + 1;
+                self.total.set(&total, state)?;
+                for _ in 0..1_000 {
+                    if self.scratch.set(&vec![7; 1_000], state).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn begin_rollup_block_hook(
+        &mut self,
+        _visible_hash: &<S::Storage as Storage>::Root,
+        state: &mut BlockState<'_, S>,
+    ) {
+        let height = state.rollup_height_to_access().get();
+        let Ok(()) = self.begun_at.set(&height, state);
+        append_in_block(state, (BEGIN, TALLY));
+    }
+
+    fn end_rollup_block_hook(&mut self, state: &mut BlockState<'_, S>) {
+        append_in_block(state, (END, TALLY));
+    }
+
+    fn pre_dispatch_tx_hook<T: TxState<S>>(
+        &mut self,
+        _tx: &AuthenticatedTransactionData<S>,
+        state: &mut T,
+    ) -> anyhow::Result<()> {
+        append_in_tx(state, (PRE, TALLY))
+    }
+
+    fn post_dispatch_tx_hook<T: TxState<S>>(
+        &mut self,
+        _tx: &AuthenticatedTransactionData<S>,
+        _context: &Context<S>,
+        state: &mut T,
+    ) -> anyhow::Result<()> {
+        append_in_tx(state, (POST, TALLY))
+    }
+}
+
+/// Appends `entry` to the log, in a block hook.
+fn append_in_block<Sp: Spec>(state: &mut BlockState<'_, Sp>, entry: (u8, u8)) {
+    let Ok(entries) = log().get(state);
+    let mut entries = entries.unwrap_or_default();
+    entries.push(entry);
+    let Ok(()) = log().set(&entries, state);
+}
+
+/// Appends `entry` to the log, in a transaction hook.
+fn append_in_tx<Sp: Spec>(state: &mut impl TxState<Sp>, entry: (u8, u8)) -> anyhow::Result<()> {
+    let mut entries = log().get(state)?.unwrap_or_default();
+    entries.push(entry);
+    log().set(&entries, state)?;
+    Ok(())
+}
+
+/// Takes no calls; logs its block and transaction hooks.
+#[derive(Clone, ModuleInfo)]
+#[module_info(discriminant = 251, name = "second")]
+pub struct Second<S: Spec> {
+    #[id]
+    id: ModuleId,
+    #[phantom]
+    spec: PhantomData<S>,
+}
+
+impl<S: Spec> Module for Second<S> {
+    type Config = ();
+    type CallMessage = NotInstantiable;
+    type Event = NotInstantiable;
+    type Error = anyhow::Error;
+
+    fn call(
+        &mut self,
+        message: NotInstantiable,
+        _context: &Context<S>,
+        _state: &mut impl TxState<S>,
+    ) -> anyhow::Result<()> {
+        match message {}
+    }
+
+    fn begin_rollup_block_hook(
+        &mut self,
+        _visible_hash: &<S::Storage as Storage>::Root,
+        state: &mut BlockState<'_, S>,
+    ) {
+        append_in_block(state, (BEGIN, SECOND));
+    }
+
+    fn end_rollup_block_hook(&mut self, state: &mut BlockState<'_, S>) {
+        append_in_block(state, (END, SECOND));
+    }
+
+    fn pre_dispatch_tx_hook<T: TxState<S>>(
+        &mut self,
+        _tx: &AuthenticatedTransactionData<S>,
+        state: &mut T,
+    ) -> anyhow::Result<()> {
+        append_in_tx(state, (PRE, SECOND))
+    }
+}
+
+/// `second` first: field order, not discriminant order.
+#[derive(Clone, Default, DispatchCall, MessageCodec, Genesis, Hooks)]
+pub struct Rt<S: Spec> {
+    pub second: Second<S>,
+    pub tally: Tally<S>,
+}
+
+type Runner = TestRunner<S, Rt<S>>;
+
+fn runner(total: u64) -> Runner {
+    TestRunner::new(
+        Rt::default(),
+        &RtGenesisConfig {
+            second: (),
+            tally: total,
+        },
+    )
+    .unwrap()
+}
+
+fn sender() -> <S as Spec>::Address {
+    selendra_primitives::MultiAddressEvm::Standard(selendra_primitives::Address::new([1; 28]))
+}
+
+fn total(runner: &mut Runner) -> Option<u64> {
+    runner.query(|rt, state| rt.tally.total.get(state).unwrap())
+}
+
+fn hook_log(runner: &mut Runner) -> Log {
+    runner.query(|_, state| log().get(state).unwrap().unwrap_or_default())
+}
+
+// -------------------------------------------------------------------------------------------
+// The runner
+
+/// Genesis runs at height 0; the runner then starts block 1, whose begin-block hooks run in
+/// field order and see height 1.
+#[test]
+fn genesis_then_block_one() {
+    let mut runner = runner(5);
+    assert_eq!(runner.height(), RollupHeight::new(1));
+    assert_ne!(runner.root(), TestStorage::default().root());
+    assert_eq!(total(&mut runner), Some(5));
+    assert_eq!(hook_log(&mut runner), [(BEGIN, SECOND), (BEGIN, TALLY)]);
+    assert_eq!(
+        runner.query(|rt, state| rt.tally.begun_at.get(state).unwrap()),
+        Some(1)
+    );
+}
+
+/// A genesis error is returned (`u64::MAX` fails `tally`'s).
+#[test]
+fn genesis_error_is_returned() {
+    let error = TestRunner::<S, Rt<S>>::new(
+        Rt::default(),
+        &RtGenesisConfig {
+            second: (),
+            tally: u64::MAX,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.to_string(), "bad initial total");
+}
+
+/// A committed call keeps its writes, its hooks' writes (pre-dispatch in field order, then the
+/// call, then post-dispatch) and its events, and reports the gas it used.
+#[test]
+fn committed_call_keeps_writes_hooks_and_events() {
+    let mut runner = runner(5);
+    let result = runner
+        .call_module::<Tally<S>>(TallyCall::Add(2), &context(sender()))
+        .expect_committed();
+    assert_eq!(total(&mut runner), Some(7));
+    assert_ne!(result.gas_used, <S as Spec>::Gas::ZEROED);
+    assert_eq!(
+        hook_log(&mut runner),
+        [
+            (BEGIN, SECOND),
+            (BEGIN, TALLY),
+            (PRE, SECOND),
+            (PRE, TALLY),
+            (POST, TALLY),
+        ]
+    );
+    #[cfg(feature = "native")]
+    assert_eq!(
+        result.events_of::<TallyEvent>(),
+        [&TallyEvent::Added { total: 7 }]
+    );
+    #[cfg(not(feature = "native"))]
+    assert!(result.events.is_empty());
+}
+
+/// A module error reverts the call's writes and its hooks' writes, and drops its events.
+#[test]
+fn module_error_reverts_the_call() {
+    let mut runner = runner(5);
+    let root = runner.root();
+    let result = runner.call_module::<Tally<S>>(TallyCall::FailAfterAdding(2), &context(sender()));
+    let PhaseOutcome::Reverted(RevertReason::Module(error)) = &result.outcome else {
+        panic!("{:?}", result.outcome)
+    };
+    assert_eq!(error.to_string(), "failed after adding");
+    assert!(!result.is_committed());
+    assert!(result.events.is_empty());
+    assert_ne!(result.gas_used, <S as Spec>::Gas::ZEROED);
+    assert_eq!(total(&mut runner), Some(5));
+    assert_eq!(hook_log(&mut runner), [(BEGIN, SECOND), (BEGIN, TALLY)]);
+    assert_eq!(runner.root(), root);
+}
+
+/// Out of gas reverts the call though the module ignored the error and returned `Ok`; the gas
+/// limit is the runner's.
+#[test]
+fn out_of_gas_reverts_even_if_the_module_returns_ok() {
+    let mut runner = runner(5);
+    runner.set_gas(
+        <S as Spec>::Gas::from([20_000; 2]),
+        <<S as Spec>::Gas as Gas>::Price::from([Amount::new(1); 2]),
+    );
+    let result = runner.call_module::<Tally<S>>(TallyCall::Exhaust, &context(sender()));
+    assert!(
+        matches!(
+            result.outcome,
+            PhaseOutcome::Reverted(RevertReason::Poisoned(_))
+        ),
+        "{:?}",
+        result.outcome
+    );
+    assert_eq!(total(&mut runner), Some(5));
+}
+
+/// Blocks: the end-block hooks run, the block is materialized (a new root), the height and the
+/// visible slot number advance by one, and the next block's begin-block hooks run with them;
+/// committed writes persist across blocks.
+#[test]
+fn blocks_advance_and_run_hooks_in_field_order() {
+    let mut runner = runner(5);
+    runner
+        .call_module::<Tally<S>>(TallyCall::Add(1), &context(sender()))
+        .expect_committed();
+    let root = runner.root();
+    runner.next_block();
+    assert_eq!(runner.height(), RollupHeight::new(2));
+    assert_ne!(runner.root(), root);
+    assert_eq!(total(&mut runner), Some(6));
+    assert_eq!(
+        runner.query(|rt, state| rt.tally.begun_at.get(state).unwrap()),
+        Some(2)
+    );
+    assert_eq!(
+        hook_log(&mut runner),
+        [
+            (BEGIN, SECOND),
+            (BEGIN, TALLY),
+            (PRE, SECOND),
+            (PRE, TALLY),
+            (POST, TALLY),
+            (END, SECOND),
+            (END, TALLY),
+            (BEGIN, SECOND),
+            (BEGIN, TALLY),
+        ]
+    );
+    runner.advance_blocks(3);
+    assert_eq!(runner.height(), RollupHeight::new(5));
+    assert_eq!(
+        runner.query(|_, state| state.current_visible_slot_number().get()),
+        5
+    );
+}
+
+/// A query's writes are dropped.
+#[test]
+fn query_drops_writes() {
+    let mut runner = runner(5);
+    runner.query(|rt, state| rt.tally.total.set(&99, state).unwrap());
+    assert_eq!(total(&mut runner), Some(5));
+}
+
+/// The placeholder context: the sender also includes the call and gets the refund.
+#[test]
+fn placeholder_context() {
+    let context = context::<S>(sender());
+    assert_eq!(context.sender(), &sender());
+    assert_eq!(context.sequencer(), &sender());
+    assert_eq!(context.gas_refund_recipient(), &sender());
+}
+
+// -------------------------------------------------------------------------------------------
+// The module checks
+
+#[test]
+fn module_layout_check() {
+    assert_module_layout::<Tally<S>>(
+        TALLY,
+        "tally",
+        &[
+            StateItem::new(0, "total"),
+            StateItem::new(1, "begun_at"),
+            StateItem::new(2, "scratch"),
+        ],
+        &[],
+    );
+    assert_module_layout::<Second<S>>(SECOND, "second", &[], &[]);
+}
+
+#[test]
+#[should_panic(expected = "state layout of tally")]
+fn module_layout_check_fails_on_another_layout() {
+    assert_module_layout::<Tally<S>>(TALLY, "tally", &[StateItem::new(0, "total")], &[]);
+}
+
+#[test]
+#[should_panic(expected = "discriminant of tally")]
+fn module_layout_check_fails_on_another_discriminant() {
+    assert_module_layout::<Tally<S>>(1, "tally", &[], &[]);
+}
+
+#[test]
+fn call_tags_check() {
+    assert_call_tags(&[
+        (0, TallyCall::Add(1)),
+        (1, TallyCall::FailAfterAdding(1)),
+        (2, TallyCall::Exhaust),
+    ]);
+}
+
+#[test]
+#[should_panic(expected = "the tag of Exhaust")]
+fn call_tags_check_fails_on_another_tag() {
+    assert_call_tags(&[(3, TallyCall::Exhaust)]);
+}
+
+#[test]
+#[should_panic(expected = "both have the tag 0")]
+fn call_tags_check_fails_on_a_repeated_tag() {
+    assert_call_tags(&[(0, TallyCall::Add(1)), (0, TallyCall::Add(2))]);
+}
+
+#[test]
+fn consensus_roundtrip_check() {
+    assert_consensus_roundtrip(&TallyCall::Add(u64::MAX));
+    assert_consensus_roundtrip(&TallyEvent::Added { total: 3 });
+    assert_consensus_roundtrip(&Amount::new(7));
+}
+
+/// A type whose decoder is stricter than its encoder: `7` encodes, but does not decode.
+#[derive(Debug, PartialEq, BorshSerialize, ConsensusType)]
+struct Strict(u8);
+
+impl BorshDeserialize for Strict {
+    fn deserialize_reader<R: borsh::io::Read>(reader: &mut R) -> borsh::io::Result<Self> {
+        let value = u8::deserialize_reader(reader)?;
+        if value == 7 {
+            return Err(borsh::io::Error::other("7 is rejected"));
+        }
+        Ok(Self(value))
+    }
+}
+
+#[test]
+#[should_panic(expected = "does not decode")]
+fn consensus_roundtrip_check_fails_on_a_stricter_decoder() {
+    assert_consensus_roundtrip(&Strict(7));
+}
+
+#[cfg(feature = "arbitrary")]
+crate::consensus_roundtrip_tests! {
+    tally_call_round_trips: TallyCall,
+    amount_round_trips: Amount,
+}

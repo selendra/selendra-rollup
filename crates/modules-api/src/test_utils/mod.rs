@@ -1,16 +1,26 @@
 //! Test support for this crate and the crates built on it (`test-utils` feature; never in a
 //! node or guest build): specs over the mock DA layer and zkVM (and [`DistinctCostSpec`], whose
 //! gas costs are all distinct), a mock kernel ([`MockKernel`]), capabilities over in-memory maps
-//! ([`MockCapabilities`]) and, with `native`, users that sign transactions ([`TestUser`]).
+//! ([`MockCapabilities`]), a runner for a test runtime's genesis, calls and blocks
+//! ([`TestRunner`]), the checks every module crate runs on its own types
+//! ([`assert_module_layout`], [`assert_call_tags`], [`assert_consensus_roundtrip`] and, with
+//! `arbitrary`, [`consensus_roundtrip_tests!`](crate::consensus_roundtrip_tests)) and, with
+//! `native`, users that sign transactions ([`TestUser`]).
 
 mod capabilities;
+mod checks;
 mod kernel;
+mod runner;
 mod spec;
+#[cfg(test)]
+mod tests;
 #[cfg(feature = "native")]
 mod user;
 
 pub use capabilities::MockCapabilities;
+pub use checks::{assert_call_tags, assert_consensus_roundtrip, assert_module_layout};
 pub use kernel::MockKernel;
+pub use runner::{CallResult, TestRunner, TestRuntime, context, context_with};
 pub use spec::{DISTINCT_GAS_SCHEDULE, DistinctCostSpec};
 #[cfg(feature = "native")]
 pub use user::TestUser;
