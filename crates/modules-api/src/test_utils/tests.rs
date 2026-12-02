@@ -410,6 +410,20 @@ fn query_drops_writes() {
     assert_eq!(total(&mut runner), Some(5));
 }
 
+/// The address helpers: 28 bytes are a `Standard` address, 20 a `Vm` one.
+#[test]
+fn address_helpers() {
+    assert_eq!(
+        standard_address::<S>(7),
+        selendra_primitives::MultiAddressEvm::Standard(selendra_primitives::Address::new([7; 28]))
+    );
+    assert!(matches!(
+        evm_address::<S>(7),
+        selendra_primitives::MultiAddressEvm::Vm(_)
+    ));
+    assert_eq!(evm_address::<S>(7).as_ref(), [7; 20]);
+}
+
 /// The placeholder context: the sender also includes the call and gets the refund.
 #[test]
 fn placeholder_context() {

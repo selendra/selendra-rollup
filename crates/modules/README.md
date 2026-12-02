@@ -28,9 +28,6 @@ system's own (`docs/serialization.md`, "Module system types").
    anyhow = { workspace = true }
    arbitrary = { workspace = true, optional = true }
    borsh = { workspace = true }
-   # Proptest should be a dev-dependency, but those can't be optional.
-   proptest = { workspace = true, optional = true }
-   proptest-derive = { workspace = true, optional = true }
    schemars = { workspace = true }
    selendra-modules-api = { workspace = true }
    serde = { workspace = true }
@@ -39,20 +36,14 @@ system's own (`docs/serialization.md`, "Module system types").
    # The self dev-dependency turns on `test-utils` only, never `native`: the tests also build
    # and run in the guest configuration (`make guest`).
    [dev-dependencies]
-   proptest = { workspace = true }
    selendra-<name> = { path = ".", features = ["test-utils"] }
 
    [features]
    default = []
    # Node-only code (never in the zk guest); it also keeps emitted events.
    native = ["selendra-modules-api/native"]
-   # `arbitrary::Arbitrary` and proptest strategies for this crate's types.
-   arbitrary = [
-       "dep:arbitrary",
-       "dep:proptest",
-       "dep:proptest-derive",
-       "selendra-modules-api/arbitrary",
-   ]
+   # `arbitrary::Arbitrary` for this crate's types (the round-trip tests).
+   arbitrary = ["dep:arbitrary", "selendra-modules-api/arbitrary"]
    # Test support (test runtimes, helpers). Never in a node or guest build.
    test-utils = ["selendra-modules-api/test-utils"]
 
@@ -108,8 +99,13 @@ system's own (`docs/serialization.md`, "Module system types").
   module's row and state items;
 - `assert_call_tags(&[(tag, message), …])` pins the call tags (one message per variant);
 - `consensus_roundtrip_tests! { name: Type, … }` (with the `arbitrary` feature) adds one
-  round-trip proptest per consensus type, under `#[cfg(feature = "arbitrary")]`.
-  `assert_consensus_roundtrip(&value)` checks a single value;
+  round-trip proptest per consensus type, under `#[cfg(feature = "arbitrary")]`. Values are
+  built from random bytes by `arbitrary::Arbitrary`, which every address type implements, so
+  each type derives it: `#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]`,
+  with `arbitrary(bound = "S: Spec")` on a spec-generic type. `assert_consensus_roundtrip(&value)`
+  checks a single value;
+- `standard_address::<S>(byte)` and `evm_address::<S>(byte)` build `sel1…` and `0x…` test
+  addresses;
 - `TestRunner` runs a test runtime: genesis, then calls (`call_module::<M>(message,
   &context(sender))`) with the runtime's transaction hooks, blocks (`next_block`, with the block
   hooks and a new height), and reads (`query`). It reports each call's outcome (committed, or

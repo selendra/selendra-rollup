@@ -9,6 +9,7 @@ members = [
     "crates/interface",
     "crates/macros",
     "crates/modules-api",
+    "crates/modules/governance",
     "crates/primitives",
     "crates/rockbound",
     "crates/state",
@@ -46,6 +47,7 @@ mem_forget = "deny"
 [workspace.dependencies]
 # Add `selendra-<name> = { path = "crates/<name>", default-features = false }` with each new crate.
 selendra-db = { path = "crates/db", default-features = false }
+selendra-governance = { path = "crates/modules/governance", default-features = false }
 selendra-interface = { path = "crates/interface", default-features = false }
 selendra-macros = { path = "crates/macros", default-features = false }
 selendra-mock-da = { path = "crates/adapters/mock-da", default-features = false }

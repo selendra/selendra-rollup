@@ -83,10 +83,12 @@ where
     assert_eq!(again, bytes, "{value:?} re-encodes to other bytes");
 }
 
-/// One proptest per type, `name: Type`, each checking [`assert_consensus_roundtrip`] on
-/// arbitrary values (proptest's `Arbitrary`, which the type derives under its crate's `arbitrary`
-/// feature). With this crate's `arbitrary` and `test-utils` features; `make test32` runs them
-/// with a 32-bit `usize`, like the zk guest.
+/// One proptest per type, `name: Type`, each checking [`assert_consensus_roundtrip`] on values
+/// built from random bytes by `arbitrary::Arbitrary` (the fuzzing trait, which every address
+/// type implements with the `arbitrary` features, so module types that hold addresses can derive
+/// it; a spec-generic type derives it with `#[arbitrary(bound = "S: Spec")]`). With this crate's
+/// `arbitrary` and `test-utils` features; `make test32` runs them with a 32-bit `usize`, like the
+/// zk guest.
 ///
 /// ```
 /// use selendra_modules_api::Amount;
@@ -104,8 +106,19 @@ macro_rules! consensus_roundtrip_tests {
         $crate::__private::proptest::proptest! {
             $(
                 #[test]
-                fn $name(value in $crate::__private::proptest::prelude::any::<$ty>()) {
-                    $crate::test_utils::assert_consensus_roundtrip(&value);
+                fn $name(
+                    bytes in $crate::__private::proptest::collection::vec(
+                        $crate::__private::proptest::prelude::any::<u8>(),
+                        0..1024,
+                    ),
+                ) {
+                    let mut data = $crate::__private::arbitrary::Unstructured::new(&bytes);
+                    // Too few bytes for a value is not a failure: other cases have enough.
+                    if let ::core::result::Result::Ok(value) =
+                        <$ty as $crate::__private::arbitrary::Arbitrary>::arbitrary(&mut data)
+                    {
+                        $crate::test_utils::assert_consensus_roundtrip(&value);
+                    }
                 }
             )+
         }

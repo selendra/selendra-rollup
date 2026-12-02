@@ -177,10 +177,10 @@ From `sov-modules-api`, `sov-modules-macros`:
 - [ ] ✍️ Tests: fee spike/decay at 1 s blocks, floor, param change at activation height, burn accounting vs total supply
 
 ### Governance
-- [ ] ✍️ Testing: single `admin` address in genesis config (`MultiAddressEvm`, any of the team test accounts); admin calls execute immediately
-- [ ] ✍️ `set_admin(new)` call so admin can later be handed to multisig/timelock **without a new genesis**
+- [x] ✍️ Testing: single `admin` address in genesis config (`MultiAddressEvm`, any of the team test accounts); admin calls execute immediately — Done (Phase 6 S3): `selendra-governance` (discriminant 1), `GovernanceConfig { admin }`; any address kind (a `0x…` admin is tested); one admin for the whole chain, read by every gated module through `Governance::ensure_admin`
+- [x] ✍️ `set_admin(new)` call so admin can later be handed to multisig/timelock **without a new genesis** — Done (Phase 6 S3), as a two-step handover (plan O7): `ProposeAdmin { new_admin }` (admin), `AcceptAdmin` (the proposed admin), `CancelAdminProposal` (admin), so a mistyped address never becomes the admin; events `AdminProposed`/`AdminChanged`/`AdminProposalCancelled`. A multisig admin signs `AcceptAdmin` like any account; the timelock (Later) must be able to issue it
 - [ ] 🔁 Later: `timelock` module; admin multisig account as its proposer
-- [ ] ✍️ Governance-gated calls: `sequencing_params.set_params`, `fee_params.set_fee_params`, `chain_state.set_operating_mode`, `bank.mint/burn` (SEL), `fee_tokens.*`
+- [ ] ✍️ Governance-gated calls: `sequencing_params.set_params`, `fee_params.set_fee_params`, `chain_state.set_operating_mode`, `bank.mint/burn` (SEL), `fee_tokens.*` — Progress (Phase 6 S3): `Governance::ensure_admin(sender, state)` (returns the admin; `GovernanceError::NotAdmin`, `MissingAdmin` on corrupt state, never a panic) for every gated module, which holds `governance`; `governance::Scheduled<T>` for values that change at a rollup height chosen at least one block ahead (fee params S7, sequencing params Phase 11). The operating-mode switch is the `operating_mode` module's (S9), not chain-state's
 - [ ] ✍️ **Operating-mode switch** (Sovereign: genesis-only, `sov-chain-state/src/genesis.rs:73`): `set_operating_mode(Zk, activate_at_height)`; at activation switch incentive module (`operator-incentives` → `prover-incentives`), settle pending operator rewards, require ≥ 1 registered prover
 - [ ] ✍️ Block switching back Zk → Operator (or require long timelock) — prevents silent security downgrade
 - [ ] Later: SEL token governance (proposals, voting, quorum) replacing the multisig

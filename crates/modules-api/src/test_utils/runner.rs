@@ -313,3 +313,23 @@ pub fn context<S: Spec<Da = MockDaSpec>>(sender: S::Address) -> Context<S> {
         sender,
     )
 }
+
+/// The address of 28 `byte`s: for Selendra's addresses (`MultiAddressEvm`), the `Standard`
+/// (`sel1…`) account of those bytes.
+///
+/// # Panics
+/// If the spec's addresses are not built from 28 bytes.
+pub fn standard_address<S: Spec>(byte: u8) -> S::Address {
+    S::Address::try_from(&[byte; 28][..])
+        .unwrap_or_else(|error| panic!("not an address of 28 bytes: {error}"))
+}
+
+/// The address of 20 `byte`s: for Selendra's addresses (`MultiAddressEvm`), the `Vm` (`0x…`)
+/// account of those bytes.
+///
+/// # Panics
+/// If the spec's addresses are not built from 20 bytes.
+pub fn evm_address<S: Spec>(byte: u8) -> S::Address {
+    S::Address::try_from(&[byte; 20][..])
+        .unwrap_or_else(|error| panic!("not an address of 20 bytes: {error}"))
+}
