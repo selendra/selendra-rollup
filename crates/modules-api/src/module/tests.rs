@@ -112,7 +112,8 @@ impl<S: Spec> ModuleInfo for Counter<S> {
     type Spec = S;
     const DISCRIMINANT: u8 = COUNTER;
     const NAME: &'static str = "counter";
-    const DEPENDENCIES: &'static [(u8, &'static str)] = &[];
+    const IDENTITY: &'static str = crate::module_identity!(Counter);
+    const DEPENDENCIES: &'static [ModuleDescriptor] = &[];
     const STATE_LAYOUT: &'static [StateItem] = &[
         StateItem::new(0, "count"),
         StateItem::new(1, "pre_dispatched"),
@@ -258,8 +259,8 @@ impl<S: Spec> ModuleInfo for Hooked<S> {
     type Spec = S;
     const DISCRIMINANT: u8 = HOOKED;
     const NAME: &'static str = "hooked";
-    const DEPENDENCIES: &'static [(u8, &'static str)] =
-        &[(Counter::<S>::DISCRIMINANT, Counter::<S>::NAME)];
+    const IDENTITY: &'static str = crate::module_identity!(Hooked);
+    const DEPENDENCIES: &'static [ModuleDescriptor] = &[ModuleDescriptor::of::<Counter<S>>()];
     const STATE_LAYOUT: &'static [StateItem] = &[
         StateItem::new(0, "begun"),
         StateItem::new(1, "ended"),
@@ -372,7 +373,8 @@ impl<S: Spec> ModuleInfo for Plain<S> {
     type Spec = S;
     const DISCRIMINANT: u8 = PLAIN;
     const NAME: &'static str = "plain";
-    const DEPENDENCIES: &'static [(u8, &'static str)] = &[];
+    const IDENTITY: &'static str = crate::module_identity!(Plain);
+    const DEPENDENCIES: &'static [ModuleDescriptor] = &[];
     const STATE_LAYOUT: &'static [StateItem] = &[];
 
     fn id(&self) -> &ModuleId {
@@ -732,7 +734,17 @@ fn module_info_identity_and_layout() {
     let hooked = Hooked::<S>::default();
     assert_eq!(hooked.id(), &ModuleId::from_name("hooked"));
     assert_eq!(hooked.dependencies(), [ModuleId::from_name("counter")]);
-    assert_eq!(Hooked::<S>::DEPENDENCIES, &[(COUNTER, "counter")]);
+    assert_eq!(
+        Hooked::<S>::DEPENDENCIES,
+        &[ModuleDescriptor::of::<Counter<S>>()]
+    );
+    assert_eq!(
+        Hooked::<S>::DEPENDENCIES[0].key(),
+        ModuleKey {
+            discriminant: COUNTER,
+            name: "counter"
+        }
+    );
     assert_eq!(Counter::<S>::default().dependencies(), []);
     assert_eq!(
         Counter::<S>::STATE_LAYOUT,
@@ -755,7 +767,20 @@ fn module_info_identity_and_layout() {
             name: "hooked"
         }
     );
-    assert_eq!(descriptor.dependencies(), &[(COUNTER, "counter")]);
+    assert_eq!(descriptor.dependencies(), Hooked::<S>::DEPENDENCIES);
+    assert_eq!(descriptor.identity(), Hooked::<S>::IDENTITY);
+    assert_eq!(descriptor.state_layout(), Hooked::<S>::STATE_LAYOUT);
+    assert_eq!(descriptor.type_name(), core::any::type_name::<Hooked<S>>());
+    assert!(
+        Hooked::<S>::IDENTITY.starts_with(concat!(
+            "selendra-modules-api@",
+            env!("CARGO_PKG_VERSION"),
+            "::selendra_modules_api::module::tests::"
+        )),
+        "{}",
+        Hooked::<S>::IDENTITY
+    );
+    assert!(Hooked::<S>::IDENTITY.ends_with("::Hooked"));
     assert_eq!(descriptor.id(), *hooked.id());
     // The nested counter shares the counter module's prefixes.
     assert_eq!(hooked.counter.count, Counter::<S>::default().count);
@@ -804,6 +829,14 @@ fn derive_matches_hand_written_module_info() {
     type HC = Counter<S>;
     assert_eq!(DC::DISCRIMINANT, HC::DISCRIMINANT);
     assert_eq!(DC::NAME, HC::NAME);
+    // The derive builds the identity as `module_identity!` does, where the type is defined;
+    // two types are two identities.
+    assert_eq!(DC::IDENTITY, crate::module_identity!(DerivedCounter));
+    assert_eq!(
+        DerivedHooked::<S>::IDENTITY,
+        crate::module_identity!(DerivedHooked)
+    );
+    assert_ne!(DC::IDENTITY, HC::IDENTITY);
     assert_eq!(DC::DEPENDENCIES, HC::DEPENDENCIES);
     assert_eq!(DC::STATE_LAYOUT, HC::STATE_LAYOUT);
     let (derived, hand) = (DC::default(), HC::default());
@@ -854,7 +887,8 @@ fn genesis_error_is_returned() {
         type Spec = S;
         const DISCRIMINANT: u8 = 227;
         const NAME: &'static str = "failing";
-        const DEPENDENCIES: &'static [(u8, &'static str)] = &[];
+        const IDENTITY: &'static str = crate::module_identity!(Failing);
+        const DEPENDENCIES: &'static [ModuleDescriptor] = &[];
         const STATE_LAYOUT: &'static [StateItem] = &[];
         fn id(&self) -> &ModuleId {
             self.0.id()

@@ -4,10 +4,13 @@
 //! Generated (inside an anonymous constant), for
 //! `#[module_info(discriminant = D, name = "n")]`:
 //! - `ModuleInfo`: `type Spec` = the first generic parameter; `DISCRIMINANT = D`;
-//!   `NAME = "n"`; `DEPENDENCIES`, the `(DISCRIMINANT, NAME)` of each `#[module]` field in field
-//!   order; `STATE_LAYOUT`, one `StateItem::new(item, "field")` per `#[state]` field in item-id
-//!   order; `id()`, the `#[id]` field. `dependencies()` is the trait's provided method
-//!   (computed from `DEPENDENCIES`), not generated.
+//!   `NAME = "n"`; `IDENTITY`, `"{crate}@{version}::{module path}::{type}"` read where the
+//!   derive is expanded (`CARGO_PKG_NAME`, `CARGO_PKG_VERSION`, `module_path!()`: the module
+//!   that defines the type), as `module_identity!` builds it; `DEPENDENCIES`, the
+//!   `ModuleDescriptor::of` each `#[module]` field's type, in field order; `STATE_LAYOUT`, one
+//!   `StateItem::new(item, "field")` per `#[state]` field in item-id order; `id()`, the `#[id]`
+//!   field. `dependencies()` is the trait's provided method (computed from `DEPENDENCIES`), not
+//!   generated.
 //! - `Default`: the `#[id]` field is `ModuleId::from_name(NAME)` (the stable-name id, P5-27);
 //!   each `#[state(item = N)]` field is `<Type>::with_codec(Prefix::new(D, N), codec())`; each
 //!   `#[module]` field is its `Default` (after a check that it runs with the same spec); each
@@ -94,12 +97,7 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
                 });
             }
             FieldKind::Module => {
-                dependencies.push(quote! {
-                    (
-                        <#ty as #private::ModuleInfo>::DISCRIMINANT,
-                        <#ty as #private::ModuleInfo>::NAME,
-                    )
-                });
+                dependencies.push(quote!(#private::ModuleDescriptor::of::<#ty>()));
                 checks.push(quote! { #private::same_spec::<#ty, #spec>(); });
                 inits.push(quote! { #ident: <#ty as ::core::default::Default>::default() });
             }
@@ -127,7 +125,16 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
             type Spec = #spec;
             const DISCRIMINANT: u8 = #disc;
             const NAME: &'static str = #name;
-            const DEPENDENCIES: &'static [(u8, &'static str)] = &[#(#dependencies),*];
+            const IDENTITY: &'static str = ::core::concat!(
+                ::core::env!("CARGO_PKG_NAME"),
+                "@",
+                ::core::env!("CARGO_PKG_VERSION"),
+                "::",
+                ::core::module_path!(),
+                "::",
+                ::core::stringify!(#ident),
+            );
+            const DEPENDENCIES: &'static [#private::ModuleDescriptor] = &[#(#dependencies),*];
             const STATE_LAYOUT: &'static [#private::StateItem] = &[#(#layout),*];
 
             fn id(&self) -> &#private::ModuleId {

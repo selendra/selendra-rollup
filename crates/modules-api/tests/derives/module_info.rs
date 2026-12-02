@@ -106,7 +106,26 @@ fn dependencies_known_answer() {
     type O = Outer<S>;
     assert_eq!(
         O::DEPENDENCIES,
+        [
+            ModuleDescriptor::of::<Ledger<S>>(),
+            ModuleDescriptor::of::<Codecs<S>>(),
+            ModuleDescriptor::of::<Inner<S>>(),
+        ]
+    );
+    let keys: Vec<(u8, &str)> = O::DEPENDENCIES
+        .iter()
+        .map(|dependency| (dependency.key().discriminant, dependency.key().name))
+        .collect();
+    assert_eq!(
+        keys,
         [(LEDGER, "ledger"), (CODECS, "codecs"), (INNER, "inner")]
+    );
+    // Each held module's descriptor is that module's, deeply: its identity, layout and type.
+    assert_eq!(O::DEPENDENCIES[0].identity(), Ledger::<S>::IDENTITY);
+    assert_eq!(O::DEPENDENCIES[0].state_layout(), Ledger::<S>::STATE_LAYOUT);
+    assert_eq!(
+        O::DEPENDENCIES[0].type_name(),
+        core::any::type_name::<Ledger<S>>()
     );
     assert_eq!(O::STATE_LAYOUT, [StateItem::new(0, "own")]);
     let outer = O::default();
@@ -390,7 +409,9 @@ mod shadowed {
     #![allow(dead_code, non_camel_case_types)]
 
     use ::selendra_modules_api::test_utils::TestSpec;
-    use ::selendra_modules_api::{ModuleId, ModuleInfo, Spec, StateItem};
+    use ::selendra_modules_api::{
+        ModuleDescriptor, ModuleId, ModuleInfo, ModuleKey, Spec, StateItem,
+    };
     use selendra_state::{Prefix, StateMap, StateValue};
 
     mod borsh {}
@@ -442,7 +463,14 @@ mod shadowed {
         assert_eq!(two.prefix.prefix(), &Prefix::new(246, 0));
         assert_eq!(two.module.prefix.prefix(), &Prefix::new(245, 0));
         assert_eq!(two.module.state.prefix(), &Prefix::new(245, 2));
-        assert_eq!(M2::DEPENDENCIES, [(245, "module_one")]);
+        assert_eq!(M2::DEPENDENCIES, [ModuleDescriptor::of::<M1>()]);
+        assert_eq!(
+            M2::DEPENDENCIES[0].key(),
+            ModuleKey {
+                discriminant: 245,
+                name: "module_one"
+            }
+        );
         assert_eq!(two.id(), &ModuleId::from_name("module_two"));
     }
 }
@@ -518,6 +546,39 @@ fn module_id_independent_of_rust_path() {
             0x98, 0x05, 0xc5, 0x34, 0x59, 0xc6, 0x68, 0x79, 0x73, 0x05, 0x6f, 0x79, 0xd7, 0x1f,
             0x29, 0x15, 0x77, 0x0c
         ]
+    );
+}
+
+/// The identity, unlike the id, names the Rust type: crate, version, module path and type
+/// (`module_identity!`), so the layout check tells the two apart though they share a
+/// discriminant and a name.
+#[test]
+fn module_identity_known_answer() {
+    type First = first_path::Same<S>;
+    type Second = second_path::nested::Renamed<S>;
+    assert_eq!(
+        First::IDENTITY,
+        concat!(
+            "selendra-modules-api@",
+            env!("CARGO_PKG_VERSION"),
+            "::derives::module_info::first_path::Same"
+        )
+    );
+    assert_eq!(
+        Second::IDENTITY,
+        concat!(
+            "selendra-modules-api@",
+            env!("CARGO_PKG_VERSION"),
+            "::derives::module_info::second_path::nested::Renamed"
+        )
+    );
+    assert_ne!(
+        ModuleDescriptor::of::<First>(),
+        ModuleDescriptor::of::<Second>()
+    );
+    assert_eq!(
+        ModuleDescriptor::of::<First>().key(),
+        ModuleDescriptor::of::<Second>().key()
     );
 }
 

@@ -43,3 +43,9 @@ test-counters = []
 
 [lints]
 workspace = true
+
+# The self dev-dependency turns on `native` and `test-counters` for this crate's own tests; it is
+# used through those features, never by name (there are no integration tests), which cargo-udeps
+# reports as unused.
+[package.metadata.cargo-udeps.ignore]
+development = ["selendra-primitives"]

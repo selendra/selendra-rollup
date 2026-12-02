@@ -49,6 +49,15 @@ pub enum LayoutError {
         /// The runtime's module with the dependency's discriminant (or, if none, its name).
         runtime_module: ModuleKey,
     },
+    /// A module holds a module with the discriminant and name of a module of the runtime, but
+    /// not that module: another identity, state layout or dependencies ([`check_layout`]), or
+    /// another type ([`validate_layout`]: e.g. other generic arguments).
+    DependencyTypeMismatch {
+        /// The dependent module.
+        module: ModuleKey,
+        /// The dependency (also the runtime module's key).
+        dependency: ModuleKey,
+    },
 }
 
 /// Checks the layout rules on a runtime's `modules`. A `const fn`: the runtime derives evaluate
@@ -62,19 +71,21 @@ pub enum LayoutError {
 /// - no two modules have the same discriminant, nor the same name (they would write under the
 ///   same prefixes, or a call would decode for the first of them only);
 /// - each module's dependencies ([`ModuleInfo::DEPENDENCIES`](crate::ModuleInfo::DEPENDENCIES):
-///   the modules it holds and calls) are modules of the runtime, with exactly that
-///   discriminant and name. A held module is built with its own discriminant, so it writes
-///   under the prefixes of the runtime module with that discriminant; one with a discriminant
-///   that no module of the runtime has, or that another module has, would write under prefixes
-///   nothing else checks.
+///   the descriptors of the modules it holds and calls) are modules of the runtime: the
+///   runtime's module with that discriminant has that name, and the held module is that module,
+///   deeply (the same [identity](crate::ModuleInfo::IDENTITY), state layout and dependencies).
+///   A held module is built with its own discriminant, so it writes under the prefixes of the
+///   runtime module with that discriminant: one with a discriminant that no module of the
+///   runtime has, or that another module has, would write under prefixes nothing else checks;
+///   one of another module type with the runtime module's discriminant and name (two
+///   semver-incompatible versions of one module crate, or a copy) would write under that
+///   module's prefixes with its own item layout, and hold modules nothing else checks.
 ///
-/// Only the `(discriminant, name)` pairs are compared, not the module types: a dependency is
-/// taken to be the runtime's module with its pair. When it is (the same type), its own
-/// dependencies are checked as that module's, so by induction the whole closure is. A
-/// different type that declares another module's pair (two semver-incompatible versions of
-/// one module crate, or a copy) is not detected: it shares that module's prefixes with its own
-/// item layout, and its own dependencies are never checked. Closing this is a Phase 6 TODO item
-/// (module identity in the layout check).
+/// When a held module is the runtime's module, its own dependencies are checked as that
+/// module's, so by induction the whole closure is. A constant function cannot read type names:
+/// the same generic module with other type arguments (`Bank<S, A>` held, `Bank<S, B>` in the
+/// runtime) has one identity, and passes here unless its layout or dependencies differ.
+/// [`validate_layout`], which genesis and the node run, also compares the types.
 ///
 /// Upstream checked only that the runtime's direct modules had distinct discriminants, at
 /// genesis (never again after an upgrade), and not the modules they hold (P5-25).
@@ -83,7 +94,7 @@ pub enum LayoutError {
 /// use selendra_modules_api::{LayoutError, ModuleDescriptor, ModuleKey, check_layout};
 ///
 /// const BANK: ModuleDescriptor = ModuleDescriptor::new(1, "bank", &[]);
-/// const ACCOUNTS: ModuleDescriptor = ModuleDescriptor::new(2, "accounts", &[(1, "bank")]);
+/// const ACCOUNTS: ModuleDescriptor = ModuleDescriptor::new(2, "accounts", &[BANK]);
 /// assert_eq!(check_layout(&[BANK, ACCOUNTS]), Ok(()));
 ///
 /// // Evaluated at compile time:
@@ -95,6 +106,17 @@ pub enum LayoutError {
 ///     Err(LayoutError::DuplicateDiscriminant {
 ///         first: ModuleKey { discriminant: 1, name: "bank" },
 ///         second: ModuleKey { discriminant: 1, name: "other_bank" },
+///     })
+/// );
+///
+/// // A held module with the bank's discriminant and name, but another module.
+/// const FAKE_BANK: ModuleDescriptor = BANK.with_identity("copy@0.1.0::copy::Bank");
+/// let holder = ModuleDescriptor::new(2, "accounts", &[FAKE_BANK]);
+/// assert_eq!(
+///     check_layout(&[BANK, holder]),
+///     Err(LayoutError::DependencyTypeMismatch {
+///         module: ModuleKey { discriminant: 2, name: "accounts" },
+///         dependency: ModuleKey { discriminant: 1, name: "bank" },
 ///     })
 /// );
 /// ```
@@ -136,40 +158,116 @@ pub const fn check_layout(modules: &[ModuleDescriptor]) -> Result<(), LayoutErro
         let dependencies = modules[i].dependencies();
         let mut d = 0;
         while d < dependencies.len() {
-            let (discriminant, name) = dependencies[d];
-            let dependency = ModuleKey { discriminant, name };
+            let held = &dependencies[d];
+            let dependency = held.key();
             // The runtime's module with that discriminant, or else with that name.
             let mut by_discriminant = None;
             let mut by_name = None;
             let mut j = 0;
             while j < modules.len() {
                 let candidate = modules[j].key();
-                if candidate.discriminant == discriminant {
-                    by_discriminant = Some(candidate);
+                if candidate.discriminant == dependency.discriminant {
+                    by_discriminant = Some(j);
                 }
-                if str_eq(candidate.name, name) {
-                    by_name = Some(candidate);
+                if str_eq(candidate.name, dependency.name) {
+                    by_name = Some(j);
                 }
                 j += 1;
             }
             let runtime_module = match (by_discriminant, by_name) {
-                (Some(found), _) | (None, Some(found)) => found,
+                (Some(found), _) | (None, Some(found)) => &modules[found],
                 (None, None) => {
                     return Err(LayoutError::DependencyNotInRuntime { module, dependency });
                 }
             };
-            if runtime_module.discriminant != discriminant || !str_eq(runtime_module.name, name) {
+            let runtime_key = runtime_module.key();
+            if runtime_key.discriminant != dependency.discriminant
+                || !str_eq(runtime_key.name, dependency.name)
+            {
                 return Err(LayoutError::DependencyMismatch {
                     module,
                     dependency,
-                    runtime_module,
+                    runtime_module: runtime_key,
                 });
+            }
+            if !same_module(held, runtime_module) {
+                return Err(LayoutError::DependencyTypeMismatch { module, dependency });
             }
             d += 1;
         }
         i += 1;
     }
     Ok(())
+}
+
+/// [`check_layout`], then the types: each held module's Rust type (`core::any::type_name`, generic
+/// arguments included) is the type of the runtime's module with its discriminant and name. Not a
+/// `const fn` (type names are not available to constant evaluation), so it runs at run time:
+/// [`DispatchCall::validate_layout`](crate::DispatchCall::validate_layout), which genesis calls
+/// and the node calls at startup.
+///
+/// One level is enough: a held module of the runtime module's type has that module's
+/// dependencies, which are checked as the runtime module's.
+///
+/// # Errors
+/// The first error of [`check_layout`]; else the first held module, in the order of `modules`
+/// and their dependencies, whose type is not the runtime module's
+/// ([`LayoutError::DependencyTypeMismatch`]).
+pub fn validate_layout(modules: &[ModuleDescriptor]) -> Result<(), LayoutError> {
+    check_layout(modules)?;
+    for runtime_module in modules {
+        for held in runtime_module.dependencies() {
+            let dependency = held.key();
+            // `check_layout` found the runtime module with this key.
+            let same_type = modules
+                .iter()
+                .find(|candidate| candidate.key() == dependency)
+                .is_some_and(|candidate| candidate.type_name() == held.type_name());
+            if !same_type {
+                return Err(LayoutError::DependencyTypeMismatch {
+                    module: runtime_module.key(),
+                    dependency,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether `a` and `b` describe the same module, in a `const fn`: the same key, identity, state
+/// layout and dependencies (deeply). Type names are compared at run time only
+/// ([`validate_layout`]).
+const fn same_module(a: &ModuleDescriptor, b: &ModuleDescriptor) -> bool {
+    let (key_a, key_b) = (a.key(), b.key());
+    if key_a.discriminant != key_b.discriminant
+        || !str_eq(key_a.name, key_b.name)
+        || !str_eq(a.identity(), b.identity())
+    {
+        return false;
+    }
+    let (items_a, items_b) = (a.state_layout(), b.state_layout());
+    if items_a.len() != items_b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < items_a.len() {
+        if items_a[i].item() != items_b[i].item() || !str_eq(items_a[i].name(), items_b[i].name()) {
+            return false;
+        }
+        i += 1;
+    }
+    let (held_a, held_b) = (a.dependencies(), b.dependencies());
+    if held_a.len() != held_b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < held_a.len() {
+        if !same_module(&held_a[i], &held_b[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
 }
 
 /// [`check_layout`], panicking with the error's message: the runtime derives' compile-time
@@ -227,9 +325,20 @@ impl LayoutError {
                 message.push(", but the runtime's module is ");
                 message.key(runtime_module);
             }
+            Self::DependencyTypeMismatch { module, dependency } => {
+                message.push("module ");
+                message.key(module);
+                message.push(" depends on ");
+                message.key(dependency);
+                message.push(TYPE_MISMATCH);
+            }
         }
     }
 }
+
+/// The end of [`LayoutError::DependencyTypeMismatch`]'s message.
+const TYPE_MISMATCH: &str =
+    ", which is not the runtime's module of that name: another type, state layout or dependencies";
 
 impl fmt::Display for LayoutError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -283,14 +392,29 @@ const _: () = assert!(Message::LONGEST <= Message::CAPACITY);
 impl Message {
     /// Room for the longest message ([`Message::LONGEST`]), with some to spare.
     const CAPACITY: usize = 320;
-    /// The longest message: the compile-time check's prefix, then `DependencyMismatch` (the
-    /// most fixed text and three keys), every name [`MAX_MODULE_NAME_LEN`] bytes and every
-    /// discriminant three digits.
-    const LONGEST: usize = "invalid runtime layout: ".len()
+    /// A key at its longest: a name of [`MAX_MODULE_NAME_LEN`] bytes, a three-digit
+    /// discriminant.
+    const LONGEST_KEY: usize =
+        "`".len() + MAX_MODULE_NAME_LEN + "` (".len() + "255".len() + ")".len();
+    /// `DependencyMismatch` at its longest: three keys.
+    const LONGEST_MISMATCH: usize = "invalid runtime layout: ".len()
         + "module ".len()
         + " depends on ".len()
         + ", but the runtime's module is ".len()
-        + 3 * ("`".len() + MAX_MODULE_NAME_LEN + "` (".len() + "255".len() + ")".len());
+        + 3 * Self::LONGEST_KEY;
+    /// `DependencyTypeMismatch` at its longest: two keys and the most fixed text.
+    const LONGEST_TYPE_MISMATCH: usize = "invalid runtime layout: ".len()
+        + "module ".len()
+        + " depends on ".len()
+        + TYPE_MISMATCH.len()
+        + 2 * Self::LONGEST_KEY;
+    /// The longest message: the compile-time check's prefix, then the longer of the two
+    /// dependency errors (the other errors have less text and fewer keys).
+    const LONGEST: usize = if Self::LONGEST_MISMATCH > Self::LONGEST_TYPE_MISMATCH {
+        Self::LONGEST_MISMATCH
+    } else {
+        Self::LONGEST_TYPE_MISMATCH
+    };
     const ELLIPSIS: &'static str = "…";
 
     const fn new() -> Self {
@@ -360,11 +484,12 @@ impl Message {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::StateItem;
 
     const fn module(
         discriminant: u8,
         name: &'static str,
-        dependencies: &'static [(u8, &'static str)],
+        dependencies: &'static [ModuleDescriptor],
     ) -> ModuleDescriptor {
         ModuleDescriptor::new(discriminant, name, dependencies)
     }
@@ -374,9 +499,9 @@ mod tests {
     }
 
     const BANK: ModuleDescriptor = module(1, "bank", &[]);
-    const ACCOUNTS: ModuleDescriptor = module(2, "accounts", &[(1, "bank")]);
+    const ACCOUNTS: ModuleDescriptor = module(2, "accounts", &[BANK]);
     /// Depends on a module that depends on another: the closure, by induction.
-    const PAYMASTER: ModuleDescriptor = module(255, "paymaster", &[(2, "accounts"), (1, "bank")]);
+    const PAYMASTER: ModuleDescriptor = module(255, "paymaster", &[ACCOUNTS, BANK]);
 
     /// Valid layouts pass, also evaluated at compile time (like the runtime derives' check):
     /// dependencies in any order of the modules, discriminants up to 255, no modules at all.
@@ -390,7 +515,7 @@ mod tests {
             &[ACCOUNTS, BANK, PAYMASTER],
             // Names of one length that differ in the last byte, or the first.
             &[BANK, module(2, "banj", &[])],
-            &[BANK, module(2, "tank", &[(1, "bank")])],
+            &[BANK, module(2, "tank", &[BANK])],
         ];
         const _: () = {
             let mut i = 0;
@@ -401,6 +526,7 @@ mod tests {
         };
         for modules in VALID {
             assert_eq!(check_layout(modules), Ok(()), "{modules:?}");
+            assert_eq!(validate_layout(modules), Ok(()), "{modules:?}");
             assert_layout(modules);
         }
     }
@@ -500,18 +626,18 @@ mod tests {
     /// but whose discriminant is not (it would write under another prefix), is rejected.
     #[test]
     fn layout_validator_rejects_mismatched_dependencies() {
-        let aliasing = module(2, "accounts", &[(1, "vault")]);
+        const ALIASING: ModuleDescriptor = module(2, "accounts", &[module(1, "vault", &[])]);
         assert_eq!(
-            check_layout(&[BANK, aliasing]),
+            check_layout(&[BANK, ALIASING]),
             Err(LayoutError::DependencyMismatch {
                 module: key(2, "accounts"),
                 dependency: key(1, "vault"),
                 runtime_module: key(1, "bank"),
             })
         );
-        let renumbered = module(2, "accounts", &[(9, "bank")]);
+        const RENUMBERED: ModuleDescriptor = module(2, "accounts", &[module(9, "bank", &[])]);
         assert_eq!(
-            check_layout(&[BANK, renumbered]),
+            check_layout(&[BANK, RENUMBERED]),
             Err(LayoutError::DependencyMismatch {
                 module: key(2, "accounts"),
                 dependency: key(9, "bank"),
@@ -519,9 +645,9 @@ mod tests {
             })
         );
         // Names of one length, differing in the last byte only.
-        let last_byte = module(2, "accounts", &[(1, "banj")]);
+        const LAST_BYTE: ModuleDescriptor = module(2, "accounts", &[module(1, "banj", &[])]);
         assert_eq!(
-            check_layout(&[BANK, last_byte]),
+            check_layout(&[BANK, LAST_BYTE]),
             Err(LayoutError::DependencyMismatch {
                 module: key(2, "accounts"),
                 dependency: key(1, "banj"),
@@ -529,9 +655,9 @@ mod tests {
             })
         );
         // The discriminant's module is reported when both match different modules.
-        let crossed = module(3, "crossed", &[(1, "accounts")]);
+        const CROSSED: ModuleDescriptor = module(3, "crossed", &[module(1, "accounts", &[])]);
         assert_eq!(
-            check_layout(&[BANK, ACCOUNTS, crossed]),
+            check_layout(&[BANK, ACCOUNTS, CROSSED]),
             Err(LayoutError::DependencyMismatch {
                 module: key(3, "crossed"),
                 dependency: key(1, "accounts"),
@@ -539,20 +665,127 @@ mod tests {
             })
         );
         assert_eq!(
-            check_layout(&[BANK, aliasing]).unwrap_err().to_string(),
+            check_layout(&[BANK, ALIASING]).unwrap_err().to_string(),
             "module `accounts` (2) depends on `vault` (1), but the runtime's module is `bank` (1)"
+        );
+    }
+
+    /// P5-25 residual (regression): a held module with a runtime module's discriminant and name
+    /// must be that module. Before, only the pairs were compared, so a module of another type (a
+    /// copy, another version of the crate) wrote under the runtime module's prefixes with its own
+    /// item layout, and the modules it held were never checked.
+    #[test]
+    fn layout_validator_rejects_held_modules_of_another_type() {
+        const ITEMS: &[StateItem] = &[StateItem::new(0, "balances")];
+        const REAL_BANK: ModuleDescriptor = BANK
+            .with_identity("selendra-bank@0.1.0::selendra_bank::Bank")
+            .with_state_layout(ITEMS);
+
+        // Another identity, the same layout.
+        const COPY: ModuleDescriptor = REAL_BANK.with_identity("copy@0.1.0::copy::Bank");
+        // The same identity, another layout (another version that renumbered an item).
+        const RENUMBERED: ModuleDescriptor =
+            REAL_BANK.with_state_layout(&[StateItem::new(1, "balances")]);
+        // Holding a module the runtime does not have, which nothing else would check.
+        const GHOST: ModuleDescriptor = module(77, "ghost", &[]);
+        const FAKE_BANK: ModuleDescriptor = module(1, "bank", &[GHOST])
+            .with_identity("selendra-bank@0.1.0::selendra_bank::Bank")
+            .with_state_layout(ITEMS);
+        const FAKES: [ModuleDescriptor; 3] = [COPY, RENUMBERED, FAKE_BANK];
+        const HOLDERS: [ModuleDescriptor; 3] = [
+            module(2, "accounts", &[FAKES[0]]),
+            module(2, "accounts", &[FAKES[1]]),
+            module(2, "accounts", &[FAKES[2]]),
+        ];
+        for holder in HOLDERS {
+            assert_eq!(
+                check_layout(&[REAL_BANK, holder]),
+                Err(LayoutError::DependencyTypeMismatch {
+                    module: key(2, "accounts"),
+                    dependency: key(1, "bank"),
+                }),
+                "{holder:?}"
+            );
+            assert_eq!(
+                validate_layout(&[REAL_BANK, holder]),
+                check_layout(&[REAL_BANK, holder])
+            );
+        }
+
+        // Deeply: `paymaster` holds an `accounts` holding the fake bank, while the runtime's
+        // `accounts` holds the real one.
+        const REAL_ACCOUNTS: ModuleDescriptor = module(2, "accounts", &[REAL_BANK]);
+        const PAYMASTER_OF_FAKE: ModuleDescriptor = module(255, "paymaster", &[HOLDERS[2]]);
+        assert_eq!(
+            check_layout(&[REAL_BANK, REAL_ACCOUNTS, PAYMASTER_OF_FAKE]),
+            Err(LayoutError::DependencyTypeMismatch {
+                module: key(255, "paymaster"),
+                dependency: key(2, "accounts"),
+            })
+        );
+        // The real modules pass.
+        const PAYMASTER: ModuleDescriptor = module(255, "paymaster", &[REAL_ACCOUNTS, REAL_BANK]);
+        assert_eq!(check_layout(&[PAYMASTER, REAL_ACCOUNTS, REAL_BANK]), Ok(()));
+        assert_eq!(
+            check_layout(&[REAL_BANK, HOLDERS[2]])
+                .unwrap_err()
+                .to_string(),
+            "module `accounts` (2) depends on `bank` (1), which is not the runtime's module of \
+             that name: another type, state layout or dependencies"
+        );
+    }
+
+    fn bank_u32() -> &'static str {
+        "selendra_bank::Bank<u32>"
+    }
+
+    fn bank_u64() -> &'static str {
+        "selendra_bank::Bank<u64>"
+    }
+
+    /// P5-25 residual (regression, run time): the same generic module with other type
+    /// arguments has one identity, layout and dependencies, so the compile-time check passes;
+    /// `validate_layout` compares the type names.
+    #[test]
+    fn validate_layout_compares_held_types() {
+        const BANK_U32: ModuleDescriptor = BANK.with_type_name(bank_u32);
+        const BANK_U64: ModuleDescriptor = BANK.with_type_name(bank_u64);
+        const HOLDS_U64: ModuleDescriptor = module(2, "accounts", &[BANK_U64]);
+        const HOLDS_U32: ModuleDescriptor = module(2, "accounts", &[BANK_U32]);
+
+        assert_eq!(check_layout(&[BANK_U32, HOLDS_U64]), Ok(()));
+        assert_eq!(
+            validate_layout(&[BANK_U32, HOLDS_U64]),
+            Err(LayoutError::DependencyTypeMismatch {
+                module: key(2, "accounts"),
+                dependency: key(1, "bank"),
+            })
+        );
+        assert_eq!(validate_layout(&[BANK_U32, HOLDS_U32]), Ok(()));
+        // The compile-time rules come first.
+        assert_eq!(
+            validate_layout(&[BANK_U32, BANK_U32]),
+            Err(LayoutError::DuplicateDiscriminant {
+                first: key(1, "bank"),
+                second: key(1, "bank"),
+            })
         );
     }
 
     /// The compile-time check panics with the same message (prefixed), for every rule.
     #[test]
     fn assert_layout_panics_with_the_message() {
-        let cases: [&[ModuleDescriptor]; 5] = [
+        const VAULT: ModuleDescriptor = module(1, "vault", &[]);
+        const ACCOUNTS_OF_VAULT: ModuleDescriptor = module(2, "accounts", &[VAULT]);
+        const COPY: ModuleDescriptor = BANK.with_identity("copy");
+        const ACCOUNTS_OF_COPY: ModuleDescriptor = module(2, "accounts", &[COPY]);
+        let cases: [&[ModuleDescriptor]; 6] = [
             &[module(0, "zero", &[])],
             &[BANK, module(1, "other_bank", &[])],
             &[BANK, module(3, "bank", &[])],
             &[ACCOUNTS],
-            &[BANK, module(2, "accounts", &[(1, "vault")])],
+            &[BANK, ACCOUNTS_OF_VAULT],
+            &[BANK, ACCOUNTS_OF_COPY],
         ];
         for modules in cases {
             let expected = format!(
@@ -564,9 +797,9 @@ mod tests {
         }
     }
 
-    /// A name longer than any module name is written as `…`, so the longest message (three
-    /// keys, after the compile-time check's prefix) fits whole. Before, a name that fitted
-    /// could fill the buffer, and the pieces after a later `…` were still appended (`…)`).
+    /// A name longer than any module name is written as `…`, so the longest message (after the
+    /// compile-time check's prefix) fits whole. Before, a name that fitted could fill the
+    /// buffer, and the pieces after a later `…` were still appended (`…)`).
     #[test]
     fn layout_error_messages_fit_whole() {
         let long: &'static str = "n".repeat(300).leak();
@@ -581,22 +814,41 @@ mod tests {
         );
 
         let name: &'static str = "m".repeat(MAX_MODULE_NAME_LEN).leak();
-        let error = LayoutError::DependencyMismatch {
+        let prefixed = |error: LayoutError| {
+            let mut message = Message::new();
+            message.push("invalid runtime layout: ");
+            error.write(&mut message);
+            message.as_str().to_owned()
+        };
+        let mismatch = prefixed(LayoutError::DependencyMismatch {
             module: key(255, name),
             dependency: key(254, name),
             runtime_module: key(253, name),
-        };
-        let mut message = Message::new();
-        message.push("invalid runtime layout: ");
-        error.write(&mut message);
+        });
         assert_eq!(
-            message.as_str(),
+            mismatch,
             format!(
                 "invalid runtime layout: module `{name}` (255) depends on `{name}` (254), but \
                  the runtime's module is `{name}` (253)"
             )
         );
-        assert_eq!(message.as_str().len(), Message::LONGEST);
+        assert_eq!(mismatch.len(), Message::LONGEST_MISMATCH);
+
+        let type_mismatch = prefixed(LayoutError::DependencyTypeMismatch {
+            module: key(255, name),
+            dependency: key(254, name),
+        });
+        assert_eq!(
+            type_mismatch,
+            format!(
+                "invalid runtime layout: module `{name}` (255) depends on `{name}` (254){TYPE_MISMATCH}"
+            )
+        );
+        assert_eq!(type_mismatch.len(), Message::LONGEST_TYPE_MISMATCH);
+        assert_eq!(
+            Message::LONGEST,
+            Message::LONGEST_MISMATCH.max(Message::LONGEST_TYPE_MISMATCH)
+        );
     }
 
     /// Discriminants print in decimal; a name too long for the message is replaced by `…`.

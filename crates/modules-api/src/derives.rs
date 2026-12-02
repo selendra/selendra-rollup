@@ -127,7 +127,8 @@
 ///     inner: Inner<S>,
 /// }
 ///
-/// assert_eq!(Outer::<TestSpec>::DEPENDENCIES, [(241, "inner")]);
+/// assert_eq!(Outer::<TestSpec>::DEPENDENCIES, [ModuleDescriptor::of::<Inner<TestSpec>>()]);
+/// assert_eq!(Outer::<TestSpec>::DEPENDENCIES[0].key(), ModuleKey { discriminant: 241, name: "inner" });
 /// ```
 ///
 /// Upstream read the discriminant from `constants.toml` under a key made from the struct's
@@ -552,11 +553,10 @@ pub use selendra_macros::ConsensusType;
 /// # The layout check
 /// The runtime's modules follow the layout rules ([`check_layout`](crate::check_layout)): no
 /// discriminant `0`, no two modules with one discriminant or one name, and every module's
-/// [`DEPENDENCIES`](crate::ModuleInfo::DEPENDENCIES) (the modules it holds) modules of the
-/// runtime with exactly that discriminant and name (upstream checked only that the runtime's own
-/// modules had distinct discriminants, and only at genesis: P5-25). Only the pairs are compared,
-/// not the types: a held module of another type that declares a runtime module's discriminant
-/// and name is not detected (see [`check_layout`](crate::check_layout)). The derived codecs
+/// [`DEPENDENCIES`](crate::ModuleInfo::DEPENDENCIES) (the modules it holds) the runtime's
+/// module with that discriminant and name, deeply: the same identity, state layout and
+/// dependencies (upstream checked only that the runtime's own modules had distinct
+/// discriminants, and only at genesis: P5-25). The derived codecs
 /// (borsh and serde, both ways), the JSON schema, `module_discriminant`/`module_name`, dispatch,
 /// `EncodeCall`, genesis and its configuration's codecs, event mapping and hooks evaluate
 /// [`DispatchCall`](trait@crate::DispatchCall)'s layout check, a constant: instantiating the
@@ -565,11 +565,14 @@ pub use selendra_macros::ConsensusType;
 /// `cargo check` or clippy, which do not evaluate the constants of generic code; a concrete
 /// runtime adds `const _: () = Runtime::<…>::__CHECK_LAYOUT;`, which they evaluate. Genesis
 /// checks the rules again at run time, and so does
-/// [`validate_layout`](crate::DispatchCall::validate_layout) (the node at startup).
+/// [`validate_layout`](crate::DispatchCall::validate_layout) (the node at startup); both also
+/// compare the held modules' types, which constants cannot (the same generic module held with
+/// other type arguments).
 ///
 /// Each of these fails with E0080: two modules with one discriminant, two with one name (also
 /// when the program only encodes a call to JSON, or asks a call for its module's name), a
-/// module holding a module the runtime does not have, and a hand-written module with the
+/// module holding a module the runtime does not have, a module holding another module type
+/// with a runtime module's discriminant and name, and a hand-written module with the
 /// discriminant `0` (the module derive rejects it):
 ///
 /// ```compile_fail,E0080
@@ -798,6 +801,49 @@ pub use selendra_macros::ConsensusType;
 /// #     };
 /// # }
 /// # module!(Bank, 240, "bank");
+/// # module!(Ghost, 77, "ghost");
+/// # module!(FakeBank, 240, "bank", Ghost);
+/// # module!(Accounts, 241, "accounts", FakeBank);
+/// // `Accounts` holds a `FakeBank` (hidden), which has `Bank`'s discriminant and name but holds
+/// // a `Ghost`: another module than the runtime's `bank`.
+/// #[derive(DispatchCall)]
+/// pub struct Runtime<S: Spec> {
+///     pub bank: Bank<S>,
+///     pub accounts: Accounts<S>,
+/// }
+///
+/// fn main() {
+///     let _ = Runtime::<TestSpec>::decode(&[241, 7]);
+/// }
+/// ```
+///
+/// ```compile_fail,E0080
+/// # use std::marker::PhantomData;
+/// # use selendra_modules_api::*;
+/// # use selendra_modules_api::test_utils::TestSpec;
+/// # macro_rules! module {
+/// #     ($module:ident, $discriminant:tt, $name:tt $(, $dependency:ident)?) => {
+/// #         #[derive(Clone, ModuleInfo)]
+/// #         #[module_info(discriminant = $discriminant, name = $name)]
+/// #         pub struct $module<S: Spec> {
+/// #             #[id]
+/// #             pub id: ModuleId,
+/// #             $(#[module] pub dependency: $dependency<S>,)?
+/// #             #[phantom]
+/// #             spec: ::core::marker::PhantomData<S>,
+/// #         }
+/// #         impl<S: Spec> Module for $module<S> {
+/// #             type Config = u8;
+/// #             type CallMessage = u8;
+/// #             type Event = NotInstantiable;
+/// #             type Error = anyhow::Error;
+/// #             fn call(&mut self, _: u8, _: &Context<S>, _: &mut impl TxState<S>) -> anyhow::Result<()> {
+/// #                 Ok(())
+/// #             }
+/// #         }
+/// #     };
+/// # }
+/// # module!(Bank, 240, "bank");
 /// #[derive(Clone)]
 /// pub struct Zero<S>(ModuleId, PhantomData<S>);
 ///
@@ -805,7 +851,8 @@ pub use selendra_macros::ConsensusType;
 ///     type Spec = S;
 ///     const DISCRIMINANT: u8 = 0;
 ///     const NAME: &'static str = "zero";
-///     const DEPENDENCIES: &'static [(u8, &'static str)] = &[];
+///     const IDENTITY: &'static str = module_identity!(Zero);
+///     const DEPENDENCIES: &'static [ModuleDescriptor] = &[];
 ///     const STATE_LAYOUT: &'static [StateItem] = &[];
 ///     fn id(&self) -> &ModuleId {
 ///         &self.0
@@ -871,7 +918,8 @@ pub use selendra_macros::ConsensusType;
 ///     type Spec = S;
 ///     const DISCRIMINANT: u8 = 1;
 ///     const NAME: &'static str = "one";
-///     const DEPENDENCIES: &'static [(u8, &'static str)] = &[];
+///     const IDENTITY: &'static str = module_identity!(One);
+///     const DEPENDENCIES: &'static [ModuleDescriptor] = &[];
 ///     const STATE_LAYOUT: &'static [StateItem] = &[];
 ///     fn id(&self) -> &ModuleId {
 ///         &self.0

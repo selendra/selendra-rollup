@@ -29,7 +29,7 @@ pub use spec::{CryptoSpecExt, SelendraSpec, Spec};
 
 use crate::state::{EventContainer, TxStateError};
 use crate::transaction::AuthenticatedTransactionData;
-use crate::{BlockState, GenesisState, ModuleError, ModuleId, TxState};
+use crate::{BlockState, GenesisState, ModuleDescriptor, ModuleError, ModuleId, TxState};
 
 /// The longest module name ([`ModuleInfo::NAME`]), in bytes: names are
 /// `^[a-z][a-z0-9_]{0,31}$`.
@@ -83,27 +83,60 @@ impl StateItem {
 ///   a runtime: the key of the module's calls and events in JSON, the first half of its event
 ///   keys, and what its [`ModuleId`] is derived from ([`ModuleId::from_name`]). Moving or
 ///   renaming the Rust type changes none of these.
-/// - [`DEPENDENCIES`](Self::DEPENDENCIES) are the `(DISCRIMINANT, NAME)` of the modules this
-///   one holds and calls (its `#[module]` fields). Their genesis runs first
+/// - [`IDENTITY`](Self::IDENTITY) says which Rust type the module is:
+///   `{crate}@{version}::{module path}::{type}` ([`module_identity!`](crate::module_identity)).
+///   It is in no encoding and no state; only the runtime's layout check reads it, to tell two
+///   module types that declare the same discriminant and name apart.
+/// - [`DEPENDENCIES`](Self::DEPENDENCIES) are the descriptors of the modules this one holds and
+///   calls (its `#[module]` fields: [`ModuleDescriptor::of`] each). Their genesis runs first
 ///   ([`sort_values_by_modules_dependencies`](crate::sort_values_by_modules_dependencies)), and
-///   each must be a module of the runtime, with that discriminant and that name (a nested
-///   module with another discriminant would write under another module's prefixes).
+///   each must be the runtime's module with that discriminant and name: the same identity,
+///   state layout and dependencies, and the same type (a nested module with another
+///   discriminant would write under another module's prefixes; another module type under the
+///   runtime module's prefixes, with its own item layout).
 /// - [`STATE_LAYOUT`](Self::STATE_LAYOUT) lists the module's state items.
 ///
 /// The derive enforces the rules of one module at compile time: a discriminant other than `0`,
 /// a valid name, unique item ids, a [`STATE_LAYOUT`](Self::STATE_LAYOUT) that lists the
-/// prefixes its constructor builds, and an [`id`](Self::id) that is
-/// `ModuleId::from_name(Self::NAME)`. Nothing checks the name, the item ids, the layout or the
-/// id of a hand-written impl: it must keep them itself. The rules between modules apply to
-/// derived and hand-written modules alike: the runtime's layout check
+/// prefixes its constructor builds, an [`IDENTITY`](Self::IDENTITY) built where the module is
+/// defined, and an [`id`](Self::id) that is `ModuleId::from_name(Self::NAME)`. Nothing checks
+/// the name, the item ids, the layout, the identity or the id of a hand-written impl: it must
+/// keep them itself (its identity with [`module_identity!`](crate::module_identity)). The rules
+/// between modules apply to derived and hand-written modules alike: the runtime's layout check
 /// ([`check_layout`](crate::check_layout) of [`DispatchCall::MODULES`]) rejects discriminant
-/// `0`, a repeated discriminant or name, and a dependency that is not one of the runtime's
-/// modules with that discriminant and name, at compile time wherever a runtime is used (a
-/// compile error, E0080, in every build that generates code: see
-/// [`DispatchCall`](macro@crate::DispatchCall)'s derive) and again at run time in its genesis;
-/// genesis's dependency sort
-/// ([`sort_values_by_modules_dependencies`](crate::sort_values_by_modules_dependencies)) also
-/// rejects cycles.
+/// `0`, a repeated discriminant or name, and a dependency that is not the runtime's module with
+/// that discriminant and name, at compile time wherever a runtime is used (a compile error,
+/// E0080, in every build that generates code: see [`DispatchCall`](macro@crate::DispatchCall)'s
+/// derive), and again at run time in its genesis, where
+/// [`validate_layout`](crate::validate_layout) also compares the held modules' types (generic
+/// arguments included). Modules cannot depend on each other in a cycle: a module type cannot
+/// hold itself, and descriptors that refer to each other fail to compile (E0391):
+///
+/// ```compile_fail,E0391
+/// use selendra_modules_api::*;
+/// use selendra_modules_api::test_utils::TestSpec;
+///
+/// macro_rules! cyclic {
+///     ($module:ident, $discriminant:literal, $name:literal, $other:ident) => {
+///         pub struct $module<S>(ModuleId, core::marker::PhantomData<S>);
+///         impl<S: Spec> ModuleInfo for $module<S> {
+///             type Spec = S;
+///             const DISCRIMINANT: u8 = $discriminant;
+///             const NAME: &'static str = $name;
+///             const IDENTITY: &'static str = module_identity!($module);
+///             const DEPENDENCIES: &'static [ModuleDescriptor] = &[ModuleDescriptor::of::<$other<S>>()];
+///             const STATE_LAYOUT: &'static [StateItem] = &[];
+///             fn id(&self) -> &ModuleId { &self.0 }
+///         }
+///     };
+/// }
+/// cyclic!(Ping, 237, "ping", Pong);
+/// cyclic!(Pong, 238, "pong", Ping);
+///
+/// fn main() {
+///     let _ = ModuleDescriptor::of::<Ping<TestSpec>>();
+/// }
+/// ```
 ///
 /// Upstream's `ModuleInfo` named a module three ways (its `prefix()` from its Rust path, the
 /// module byte of its state prefixes from a `constants.toml` discriminant, its call tag from
@@ -121,8 +154,14 @@ pub trait ModuleInfo {
     /// bytes).
     const NAME: &'static str;
 
-    /// The `(DISCRIMINANT, NAME)` of each module this one depends on.
-    const DEPENDENCIES: &'static [(u8, &'static str)];
+    /// Which Rust type the module is: `{crate}@{version}::{module path}::{type}`, built where the
+    /// type is defined ([`module_identity!`](crate::module_identity); the derive builds the
+    /// same). Not stored or encoded anywhere: the layout check compares it.
+    const IDENTITY: &'static str;
+
+    /// The descriptor of each module this one holds ([`ModuleDescriptor::of`] each, in field
+    /// order).
+    const DEPENDENCIES: &'static [ModuleDescriptor];
 
     /// The module's state items (derived: in item-id order).
     const STATE_LAYOUT: &'static [StateItem];
@@ -134,9 +173,41 @@ pub trait ModuleInfo {
     fn dependencies(&self) -> Vec<ModuleId> {
         Self::DEPENDENCIES
             .iter()
-            .map(|&(_, name)| ModuleId::from_name(name))
+            .map(|dependency| ModuleId::from_name(dependency.key().name))
             .collect()
     }
+}
+
+/// A module type's [`ModuleInfo::IDENTITY`], for a hand-written `ModuleInfo`:
+/// `module_identity!(Bank)` is `"{crate}@{version}::{module path}::Bank"`, read where the macro
+/// is invoked (`CARGO_PKG_NAME`, `CARGO_PKG_VERSION`, `module_path!()`), so invoke it in the
+/// module that defines the type. [`#[derive(ModuleInfo)]`](macro@crate::ModuleInfo) builds the
+/// same string.
+///
+/// Two versions of one module crate, or a copy of a module in another crate or module, get
+/// different identities. Two types with one name in one Rust module (only possible inside
+/// functions) share one; the run-time check also compares type names.
+///
+/// ```
+/// // In this crate's doctests, the crate is `selendra-modules-api`.
+/// assert_eq!(
+///     selendra_modules_api::module_identity!(Bank),
+///     format!("selendra-modules-api@{}::{}::Bank", env!("CARGO_PKG_VERSION"), module_path!()),
+/// );
+/// ```
+#[macro_export]
+macro_rules! module_identity {
+    ($type:ident) => {
+        ::core::concat!(
+            ::core::env!("CARGO_PKG_NAME"),
+            "@",
+            ::core::env!("CARGO_PKG_VERSION"),
+            "::",
+            ::core::module_path!(),
+            "::",
+            ::core::stringify!($type),
+        )
+    };
 }
 
 /// A module: its genesis, the calls it takes, the events it emits, and its hooks.
@@ -183,7 +254,8 @@ pub trait ModuleInfo {
 /// #     type Spec = S;
 /// #     const DISCRIMINANT: u8 = 231;
 /// #     const NAME: &'static str = "clock";
-/// #     const DEPENDENCIES: &'static [(u8, &'static str)] = &[];
+/// #     const IDENTITY: &'static str = module_identity!(Clock);
+/// #     const DEPENDENCIES: &'static [ModuleDescriptor] = &[];
 /// #     const STATE_LAYOUT: &'static [StateItem] = &[];
 /// #     fn id(&self) -> &ModuleId { &self.0 }
 /// # }
@@ -224,7 +296,8 @@ pub trait ModuleInfo {
 /// #     type Spec = S;
 /// #     const DISCRIMINANT: u8 = 231;
 /// #     const NAME: &'static str = "clock";
-/// #     const DEPENDENCIES: &'static [(u8, &'static str)] = &[];
+/// #     const IDENTITY: &'static str = module_identity!(Clock);
+/// #     const DEPENDENCIES: &'static [ModuleDescriptor] = &[];
 /// #     const STATE_LAYOUT: &'static [StateItem] = &[];
 /// #     fn id(&self) -> &ModuleId { &self.0 }
 /// # }
@@ -441,7 +514,8 @@ impl<T: Module> Genesis for T {
 /// #     type Spec = TestSpec;
 /// #     const DISCRIMINANT: u8 = 230;
 /// #     const NAME: &'static str = "quiet";
-/// #     const DEPENDENCIES: &'static [(u8, &'static str)] = &[];
+/// #     const IDENTITY: &'static str = module_identity!(Quiet);
+/// #     const DEPENDENCIES: &'static [ModuleDescriptor] = &[];
 /// #     const STATE_LAYOUT: &'static [StateItem] = &[];
 /// #     fn id(&self) -> &ModuleId { &self.0 }
 /// # }
@@ -472,7 +546,8 @@ impl<T: Module> Genesis for T {
 /// #     type Spec = TestSpec;
 /// #     const DISCRIMINANT: u8 = 230;
 /// #     const NAME: &'static str = "quiet";
-/// #     const DEPENDENCIES: &'static [(u8, &'static str)] = &[];
+/// #     const IDENTITY: &'static str = module_identity!(Quiet);
+/// #     const DEPENDENCIES: &'static [ModuleDescriptor] = &[];
 /// #     const STATE_LAYOUT: &'static [StateItem] = &[];
 /// #     fn id(&self) -> &ModuleId { &self.0 }
 /// # }

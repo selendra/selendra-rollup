@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::{Context, Module, Spec};
-use crate::{LayoutError, ModuleDescriptor, ModuleError, ModuleId, TxState, check_layout};
+use crate::{LayoutError, ModuleDescriptor, ModuleError, ModuleId, TxState};
 
 /// A runtime-level message, a runtime's call or event: one module's message, tagged with that
 /// module. Implemented by the runtime's call and event types (derived; upstream used strum's
@@ -34,16 +34,19 @@ pub trait ModuleMessage {
 ///
 /// # Layout
 /// The runtime's modules ([`MODULES`](Self::MODULES)) must follow the layout rules
-/// ([`check_layout`]: no discriminant `0`, no two modules with one discriminant or one name,
-/// every dependency a module of the runtime with its discriminant and name). The derive checks
-/// them at compile time wherever the runtime is used: its call and event codecs, its dispatch,
+/// ([`check_layout`](crate::check_layout): no discriminant `0`, no two modules with one
+/// discriminant or one name, every held module the runtime's module with its discriminant and
+/// name: the same identity, state layout and dependencies). The derive checks them at compile
+/// time wherever the runtime is used: its call and event codecs, its dispatch,
 /// genesis and hooks evaluate the hidden constant `__CHECK_LAYOUT`, which fails to compile
 /// (E0080, with the rule broken) when the runtime is instantiated with modules that break them.
 /// That happens in every build that generates code (`cargo build`, `cargo test`, doctests),
 /// not under `cargo check` or clippy, which do not evaluate constants of generic code; a
 /// concrete runtime also adds `const _: () = Runtime::<…>::__CHECK_LAYOUT;`, which they do
 /// evaluate (Phase 8). Genesis checks them again at run time, and so does the node at startup
-/// ([`validate_layout`](Self::validate_layout)): an upgrade does not rerun genesis.
+/// ([`validate_layout`](Self::validate_layout)): an upgrade does not rerun genesis. The run-time
+/// check also compares the held modules' types, which constant evaluation cannot (the same
+/// generic module with other type arguments).
 pub trait DispatchCall: Send + Sync {
     /// The spec.
     type Spec: Spec;
@@ -104,13 +107,14 @@ pub trait DispatchCall: Send + Sync {
     /// The id of the module `call` goes to.
     fn module_id(&self, call: &Self::Decodable) -> &ModuleId;
 
-    /// Checks the runtime's layout ([`check_layout`] of [`MODULES`](Self::MODULES)) at run
-    /// time: genesis does, and the node at startup (an upgrade does not rerun genesis).
+    /// Checks the runtime's layout at run time ([`validate_layout`](crate::validate_layout) of
+    /// [`MODULES`](Self::MODULES): [`check_layout`](crate::check_layout), and the held modules'
+    /// types): genesis does, and the node at startup (an upgrade does not rerun genesis).
     ///
     /// # Errors
     /// The first layout rule the runtime's modules break.
     fn validate_layout() -> Result<(), LayoutError> {
-        check_layout(Self::MODULES)
+        crate::layout::validate_layout(Self::MODULES)
     }
 }
 

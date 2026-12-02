@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use crate::{ErrorContext, ErrorDetail, ModuleId, ModuleInfo, err_detail};
+use crate::{ErrorContext, ErrorDetail, ModuleId, ModuleInfo, StateItem, err_detail};
 
 /// A module named by its discriminant and its name ([`ModuleInfo::DISCRIMINANT`],
 /// [`ModuleInfo::NAME`]). Shown as `` `name` (discriminant) ``.
@@ -22,34 +22,86 @@ impl fmt::Display for ModuleKey {
     }
 }
 
-/// A module's discriminant, name and dependencies ([`ModuleInfo`]'s constants) as a value, for
-/// code that handles modules of different types together (the dependency sort).
+/// A module as a value: [`ModuleInfo`]'s constants (discriminant, name, identity, state layout,
+/// the descriptors of the modules it holds) and its Rust type's name. For code that handles
+/// modules of different types together: the runtime's layout check
+/// ([`check_layout`](crate::check_layout), [`validate_layout`](crate::validate_layout)) and the
+/// dependency sort.
 ///
-/// ([`ModuleInfo`] has associated constants, so it cannot be a trait object; upstream sorted
-/// `&dyn ModuleInfo`s.)
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Descriptors are recursive: a module's [`dependencies`](Self::dependencies) are the full
+/// descriptors of the modules it holds, so the layout check can compare a held module with the
+/// runtime's module of the same discriminant and name deeply, not by the pair alone. A module
+/// type cannot hold itself, and descriptors that depend on each other in a cycle fail to compile
+/// (a cycle in constant evaluation, E0391).
+///
+/// Two descriptors are equal when their keys, identities, state layouts, dependencies (deeply)
+/// and type names are. ([`ModuleInfo`] has associated constants, so it cannot be a trait object;
+/// upstream sorted `&dyn ModuleInfo`s.)
+#[derive(Clone, Copy)]
 pub struct ModuleDescriptor {
     key: ModuleKey,
-    dependencies: &'static [(u8, &'static str)],
+    identity: &'static str,
+    state_layout: &'static [StateItem],
+    dependencies: &'static [ModuleDescriptor],
+    /// `core::any::type_name` of the module type (not a `const fn`, so a pointer: the layout
+    /// check compares type names at run time only).
+    type_name: fn() -> &'static str,
 }
 
 impl ModuleDescriptor {
     /// The descriptor of `M`.
     pub const fn of<M: ModuleInfo>() -> Self {
-        Self::new(M::DISCRIMINANT, M::NAME, M::DEPENDENCIES)
+        Self {
+            key: ModuleKey {
+                discriminant: M::DISCRIMINANT,
+                name: M::NAME,
+            },
+            identity: M::IDENTITY,
+            state_layout: M::STATE_LAYOUT,
+            dependencies: M::DEPENDENCIES,
+            type_name: core::any::type_name::<M>,
+        }
     }
 
-    /// The module `(discriminant, name)`, which depends on the modules `dependencies`
-    /// (`(discriminant, name)` each).
+    /// A descriptor built by hand (documentation, tests): the module `(discriminant, name)`,
+    /// holding the modules `dependencies`, with an empty identity, no state items and an empty
+    /// type name. [`with_identity`](Self::with_identity) and
+    /// [`with_state_layout`](Self::with_state_layout) set the others. A runtime's descriptors
+    /// come from [`of`](Self::of).
     pub const fn new(
         discriminant: u8,
         name: &'static str,
-        dependencies: &'static [(u8, &'static str)],
+        dependencies: &'static [ModuleDescriptor],
     ) -> Self {
         Self {
             key: ModuleKey { discriminant, name },
+            identity: "",
+            state_layout: &[],
             dependencies,
+            type_name: no_type_name,
         }
+    }
+
+    /// This descriptor with the identity `identity`.
+    #[must_use]
+    pub const fn with_identity(self, identity: &'static str) -> Self {
+        Self { identity, ..self }
+    }
+
+    /// This descriptor with the state items `state_layout`.
+    #[must_use]
+    pub const fn with_state_layout(self, state_layout: &'static [StateItem]) -> Self {
+        Self {
+            state_layout,
+            ..self
+        }
+    }
+
+    /// This descriptor with the type name `type_name()` (tests of the run-time check).
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn with_type_name(self, type_name: fn() -> &'static str) -> Self {
+        Self { type_name, ..self }
     }
 
     /// The module's discriminant and name.
@@ -57,14 +109,60 @@ impl ModuleDescriptor {
         self.key
     }
 
-    /// The `(discriminant, name)` of each module it depends on.
-    pub const fn dependencies(&self) -> &'static [(u8, &'static str)] {
+    /// The module's identity ([`ModuleInfo::IDENTITY`]).
+    pub const fn identity(&self) -> &'static str {
+        self.identity
+    }
+
+    /// The module's state items ([`ModuleInfo::STATE_LAYOUT`]).
+    pub const fn state_layout(&self) -> &'static [StateItem] {
+        self.state_layout
+    }
+
+    /// The descriptors of the modules it holds ([`ModuleInfo::DEPENDENCIES`]).
+    pub const fn dependencies(&self) -> &'static [ModuleDescriptor] {
         self.dependencies
+    }
+
+    /// The name of the module's Rust type (`core::any::type_name`, generic arguments included;
+    /// empty for a descriptor built by [`new`](Self::new)). Only for comparing within one build:
+    /// it is not a stable identifier.
+    pub fn type_name(&self) -> &'static str {
+        (self.type_name)()
     }
 
     /// The module's id ([`ModuleId::from_name`] of its name).
     pub fn id(&self) -> ModuleId {
         ModuleId::from_name(self.key.name)
+    }
+}
+
+/// The type name of a descriptor built by hand.
+fn no_type_name() -> &'static str {
+    ""
+}
+
+impl PartialEq for ModuleDescriptor {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key
+            && self.identity == other.identity
+            && self.state_layout == other.state_layout
+            && self.dependencies == other.dependencies
+            && self.type_name() == other.type_name()
+    }
+}
+
+impl Eq for ModuleDescriptor {}
+
+impl fmt::Debug for ModuleDescriptor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ModuleDescriptor")
+            .field("key", &self.key)
+            .field("identity", &self.identity)
+            .field("state_layout", &self.state_layout)
+            .field("dependencies", &self.dependencies)
+            .field("type_name", &self.type_name())
+            .finish()
     }
 }
 
@@ -135,6 +233,12 @@ impl fmt::Display for CyclePath<'_> {
 /// values of the modules it depends on; otherwise in the given order (a depth-first walk of the
 /// modules in that order, each module's dependencies in the order it lists them). The runtime's
 /// genesis runs the modules in this order.
+///
+/// Dependencies are matched by discriminant and name only: the runtime's layout check
+/// ([`validate_layout`](crate::validate_layout), which genesis runs first) compares the rest.
+/// So a cycle reaches this function only from descriptors that disagree with each other (a
+/// descriptor's dependency differs from the module listed with that key), which the layout
+/// check rejects; it is still detected here.
 ///
 /// Deterministic: it uses no hash collections (upstream's used `HashMap`/`HashSet`), and the
 /// order depends only on the input.
@@ -219,15 +323,16 @@ impl Walk<'_> {
         self.visited[index] = true;
         self.path.push(index);
         let descriptor = self.descriptors[index];
-        for &(discriminant, name) in descriptor.dependencies {
+        for held in descriptor.dependencies {
+            let key = held.key;
             let dependency = self
                 .by_discriminant
-                .get(&discriminant)
+                .get(&key.discriminant)
                 .copied()
-                .filter(|&i| self.descriptors[i].key.name == name)
+                .filter(|&i| self.descriptors[i].key.name == key.name)
                 .ok_or(DependencyError::MissingDependency {
                     module: descriptor.key,
-                    dependency: ModuleKey { discriminant, name },
+                    dependency: key,
                 })?;
             self.visit(dependency)?;
         }
@@ -243,12 +348,20 @@ mod tests {
 
     use super::*;
 
+    /// The module `(discriminant, name)` depending on the modules `dependencies`, each a stub
+    /// descriptor with that key and no dependencies. Matched by key, as the sort does; stubs also
+    /// make cycles expressible (descriptors of real modules cannot form one: they would not
+    /// compile).
     fn module(
         discriminant: u8,
         name: &'static str,
-        dependencies: &'static [(u8, &'static str)],
+        dependencies: &[(u8, &'static str)],
     ) -> ModuleDescriptor {
-        ModuleDescriptor::new(discriminant, name, dependencies)
+        let stubs: Vec<ModuleDescriptor> = dependencies
+            .iter()
+            .map(|&(discriminant, name)| ModuleDescriptor::new(discriminant, name, &[]))
+            .collect();
+        ModuleDescriptor::new(discriminant, name, stubs.leak())
     }
 
     const A: (u8, &str) = (1, "a");
@@ -419,7 +532,7 @@ mod tests {
                             .filter(|&below| bits[usize::from(d - 1)] & (1 << (below - 1)) != 0)
                             .map(|below| (below, NAMES[usize::from(below)]))
                             .collect();
-                        module(d, NAMES[usize::from(d)], dependencies.leak())
+                        module(d, NAMES[usize::from(d)], &dependencies)
                     })
                     .collect()
             })
@@ -437,8 +550,11 @@ mod tests {
             prop_assert_eq!(seen, (1..=8).collect::<Vec<u8>>());
             for module in &modules {
                 let position = |d: u8| sorted.iter().position(|&v| v == d).unwrap();
-                for &(dependency, _) in module.dependencies() {
-                    prop_assert!(position(dependency) < position(module.key().discriminant));
+                for dependency in module.dependencies() {
+                    prop_assert!(
+                        position(dependency.key().discriminant)
+                            < position(module.key().discriminant)
+                    );
                 }
             }
         }
@@ -459,7 +575,45 @@ mod tests {
     #[test]
     fn descriptor_of_module_info() {
         assert_eq!(module(1, "bank", &[]).id(), ModuleId::from_name("bank"));
-        assert_eq!(module(7, "x", &[A]).dependencies(), &[A]);
+        assert_eq!(
+            module(7, "x", &[A]).dependencies(),
+            &[ModuleDescriptor::new(1, "a", &[])]
+        );
         assert_eq!(module(7, "x", &[]).key(), key((7, "x")));
+    }
+
+    /// A hand-built descriptor has an empty identity, no state items and an empty type name;
+    /// equality covers every part, dependencies deeply.
+    #[test]
+    fn descriptor_parts_and_equality() {
+        const ITEMS: &[StateItem] = &[StateItem::new(0, "total")];
+        let bank = ModuleDescriptor::new(1, "bank", &[]);
+        assert_eq!(bank.identity(), "");
+        assert_eq!(bank.state_layout(), &[]);
+        assert_eq!(bank.type_name(), "");
+
+        let with = bank.with_identity("bank@1::Bank").with_state_layout(ITEMS);
+        assert_eq!(with.identity(), "bank@1::Bank");
+        assert_eq!(with.state_layout(), ITEMS);
+        assert_eq!(with.key(), bank.key());
+        assert_ne!(with, bank);
+        assert_ne!(bank.with_identity("other"), bank);
+        assert_ne!(bank.with_state_layout(ITEMS), bank);
+        assert_ne!(bank.with_type_name(|| "Bank<u32>"), bank);
+        assert_eq!(bank.with_type_name(|| "Bank<u32>").type_name(), "Bank<u32>");
+
+        // A difference two levels down.
+        const GHOST: ModuleDescriptor = ModuleDescriptor::new(77, "ghost", &[]);
+        const FAKE_BANK: ModuleDescriptor = ModuleDescriptor::new(1, "bank", &[GHOST]);
+        const BANK: ModuleDescriptor = ModuleDescriptor::new(1, "bank", &[]);
+        assert_ne!(
+            ModuleDescriptor::new(2, "accounts", &[FAKE_BANK]),
+            ModuleDescriptor::new(2, "accounts", &[BANK])
+        );
+        assert_eq!(
+            ModuleDescriptor::new(2, "accounts", &[BANK]),
+            ModuleDescriptor::new(2, "accounts", &[BANK])
+        );
+        assert!(format!("{BANK:?}").contains("type_name: \"\""));
     }
 }

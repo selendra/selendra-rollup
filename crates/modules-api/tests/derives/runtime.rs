@@ -994,11 +994,14 @@ fn genesis_checks_the_layout_at_run_time() {
     assert_eq!(storage.root(), TestStorage::default().root());
 }
 
-/// Modules whose dependencies form a cycle (possible with hand-written `ModuleInfo`s only: a
-/// derived module cannot hold itself) follow the layout rules, but their genesis cannot be
-/// ordered: an error.
+/// Hand-written modules that declare each other as dependencies (a cycle; a derived module
+/// cannot hold itself). Their descriptors cannot refer to each other (that fails to compile,
+/// E0391), so each names the other through a stub descriptor, which the layout check rejects:
+/// the stub is not the runtime's module. (Before descriptors were compared deeply, this layout
+/// passed and genesis's dependency sort reported the cycle; the sort still checks for cycles,
+/// tested in its unit tests.)
 #[test]
-fn genesis_rejects_cycles() {
+fn hand_written_cycles_fail_the_layout_check() {
     macro_rules! cyclic_module {
         ($module:ident, $discriminant:literal, $name:literal, $dependency:expr) => {
             #[derive(Clone)]
@@ -1014,7 +1017,8 @@ fn genesis_rejects_cycles() {
                 type Spec = S;
                 const DISCRIMINANT: u8 = $discriminant;
                 const NAME: &'static str = $name;
-                const DEPENDENCIES: &'static [(u8, &'static str)] = &[$dependency];
+                const IDENTITY: &'static str = module_identity!($module);
+                const DEPENDENCIES: &'static [ModuleDescriptor] = &[$dependency];
                 const STATE_LAYOUT: &'static [StateItem] = &[];
                 fn id(&self) -> &ModuleId {
                     &self.0
@@ -1038,29 +1042,211 @@ fn genesis_rejects_cycles() {
             }
         };
     }
-    cyclic_module!(Ping, 237, "ping", (238, "pong"));
-    cyclic_module!(Pong, 238, "pong", (237, "ping"));
+    cyclic_module!(Ping, 237, "ping", ModuleDescriptor::new(238, "pong", &[]));
+    cyclic_module!(Pong, 238, "pong", ModuleDescriptor::new(237, "ping", &[]));
 
-    #[derive(Default, DispatchCall, Genesis)]
+    // The derived `DispatchCall` would not compile (its layout check is a constant the derived
+    // code evaluates), so it is written by hand, skipping that check, as a binary built against
+    // other modules would: genesis still checks the layout at run time.
+    #[derive(Default, Genesis)]
     pub struct CyclicRt<S: Spec> {
         pub ping: Ping<S>,
         pub pong: Pong<S>,
     }
 
-    assert_eq!(CyclicRt::<S>::validate_layout(), Ok(()));
-    let (result, _) = genesis(
+    impl<S: Spec> DispatchCall for CyclicRt<S> {
+        type Spec = S;
+        type Decodable = two_runtimes::OneCall<S>;
+
+        const MODULES: &'static [ModuleDescriptor] = &[
+            ModuleDescriptor::of::<Ping<S>>(),
+            ModuleDescriptor::of::<Pong<S>>(),
+        ];
+        const __CHECK_LAYOUT: () = ();
+
+        fn dispatch_call<T: TxState<S>>(
+            &mut self,
+            _call: Self::Decodable,
+            _state: &mut T,
+            _context: &Context<S>,
+        ) -> Result<(), ModuleError> {
+            Ok(())
+        }
+
+        fn module_id(&self, _call: &Self::Decodable) -> &ModuleId {
+            self.ping.id()
+        }
+    }
+
+    let expected = LayoutError::DependencyTypeMismatch {
+        module: ModuleKey {
+            discriminant: 237,
+            name: "ping",
+        },
+        dependency: ModuleKey {
+            discriminant: 238,
+            name: "pong",
+        },
+    };
+    assert_eq!(check_layout(CyclicRt::<S>::MODULES), Err(expected));
+    assert_eq!(CyclicRt::<S>::validate_layout(), Err(expected));
+    let (result, storage) = genesis(
         &mut CyclicRt::<S>::default(),
         &CyclicRtGenesisConfig { ping: (), pong: () },
     );
     let error = result.unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "cyclic dependency of length 2: `ping` (237) -> `pong` (238) -> `ping` (237)"
-    );
+    assert_eq!(error.to_string(), expected.to_string());
     assert_eq!(
         error.error_detail().unwrap()["error_code"],
-        "invalid_module_dependencies"
+        "invalid_runtime_layout"
     );
+    assert_eq!(storage.root(), TestStorage::default().root());
+}
+
+// -------------------------------------------------------------------------------------------
+// Module identity in the layout check (P5-25 residual)
+
+/// Never in a runtime: held by `FakeFirst` only, so nothing but the deep comparison of
+/// descriptors would ever check it.
+#[derive(Clone, ModuleInfo)]
+#[module_info(discriminant = 77, name = "ghost")]
+pub struct Ghost<S: Spec> {
+    #[id]
+    id: ModuleId,
+    #[state(item = 0)]
+    value: StateValue<u8>,
+    #[phantom]
+    spec: PhantomData<S>,
+}
+
+/// Declares `First`'s discriminant and name (250, `first`) with another state layout, and
+/// holds `Ghost`: a copy of `First`, or another version of its crate.
+#[derive(Clone, ModuleInfo)]
+#[module_info(discriminant = 250, name = "first")]
+pub struct FakeFirst<S: Spec> {
+    #[id]
+    id: ModuleId,
+    #[state(item = 7)]
+    other: StateValue<u64>,
+    #[module]
+    ghost: Ghost<S>,
+}
+
+/// Holds `FakeFirst`, as `Reader` holds the real `First`.
+#[derive(Clone, ModuleInfo)]
+#[module_info(discriminant = 246, name = "fake_reader")]
+pub struct FakeReader<S: Spec> {
+    #[id]
+    id: ModuleId,
+    #[module]
+    first: FakeFirst<S>,
+}
+
+/// A runtime with the real `First` and a module holding `FakeFirst` breaks the layout rules:
+/// at compile time (`check_layout`, the constant the runtime derives evaluate: E0080, see
+/// `DispatchCall`'s doctests) and at run time. Before, only the `(250, "first")` pairs were
+/// compared: `FakeFirst` wrote under `First`'s prefixes with its own items, and `Ghost` (77),
+/// in no runtime, went unchecked.
+#[test]
+fn layout_rejects_a_held_module_of_another_type() {
+    let modules = [
+        ModuleDescriptor::of::<First<S>>(),
+        ModuleDescriptor::of::<FakeReader<S>>(),
+    ];
+    let expected = LayoutError::DependencyTypeMismatch {
+        module: ModuleKey {
+            discriminant: 246,
+            name: "fake_reader",
+        },
+        dependency: ModuleKey {
+            discriminant: 250,
+            name: "first",
+        },
+    };
+    assert_eq!(check_layout(&modules), Err(expected));
+    assert_eq!(validate_layout(&modules), Err(expected));
+    // What the check prevents: the held fake writes under `First`'s module byte (250) with its
+    // own item, and holds `Ghost` (77), which no runtime module is.
+    let fake = FakeReader::<S>::default();
+    assert_eq!(fake.first.other.prefix(), &Prefix::new(250, 7));
+    assert_eq!(fake.first.ghost.value.prefix(), &Prefix::new(77, 0));
+    // With the real `First` held, as `Reader` does, the layout passes.
+    let modules = [
+        ModuleDescriptor::of::<First<S>>(),
+        ModuleDescriptor::of::<Reader<S>>(),
+    ];
+    assert_eq!(check_layout(&modules), Ok(()));
+    assert_eq!(validate_layout(&modules), Ok(()));
+}
+
+impl Payload for u64 {}
+
+/// Holds `Third<S, u64>`.
+#[derive(Clone, ModuleInfo)]
+#[module_info(discriminant = 245, name = "third_holder")]
+pub struct ThirdHolder<S: Spec> {
+    #[id]
+    id: ModuleId,
+    #[module]
+    third: Third<S, u64>,
+}
+
+impl<S: Spec> Module for ThirdHolder<S> {
+    type Config = ();
+    type CallMessage = NotInstantiable;
+    type Event = NotInstantiable;
+    type Error = anyhow::Error;
+
+    fn call(
+        &mut self,
+        message: NotInstantiable,
+        _context: &Context<S>,
+        _state: &mut impl TxState<S>,
+    ) -> anyhow::Result<()> {
+        match message {}
+    }
+}
+
+/// The runtime has `Third<S, u32>`; `ThirdHolder` holds `Third<S, u64>`: one identity, state
+/// layout and dependencies, so the compile-time check passes (it compiles), but the held
+/// module stores a `u64` under the runtime module's `u32` item. The run-time check compares
+/// the types: `validate_layout` and genesis fail.
+#[test]
+fn validate_layout_rejects_a_held_module_with_other_type_arguments() {
+    #[derive(Default, DispatchCall, Genesis)]
+    pub struct TypeArgRt<S: Spec> {
+        pub third: Third<S, u32>,
+        pub holder: ThirdHolder<S>,
+    }
+
+    let expected = LayoutError::DependencyTypeMismatch {
+        module: ModuleKey {
+            discriminant: 245,
+            name: "third_holder",
+        },
+        dependency: ModuleKey {
+            discriminant: 249,
+            name: "third",
+        },
+    };
+    // What the check prevents: the held `Third<S, u64>` stores under the runtime's
+    // `Third<S, u32>` item.
+    assert_eq!(
+        ThirdHolder::<S>::default().third.value.prefix(),
+        Third::<S, u32>::default().value.prefix()
+    );
+    assert_eq!(check_layout(TypeArgRt::<S>::MODULES), Ok(()));
+    let () = TypeArgRt::<S>::__CHECK_LAYOUT;
+    assert_eq!(TypeArgRt::<S>::validate_layout(), Err(expected));
+    let (result, storage) = genesis(
+        &mut TypeArgRt::<S>::default(),
+        &TypeArgRtGenesisConfig {
+            third: (),
+            holder: (),
+        },
+    );
+    assert_eq!(result.unwrap_err().to_string(), expected.to_string());
+    assert_eq!(storage.root(), TestStorage::default().root());
 }
 
 // -------------------------------------------------------------------------------------------

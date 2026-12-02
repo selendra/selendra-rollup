@@ -24,7 +24,9 @@
 //!   type, [`Hooks`](macro@Hooks)) and [`ConsensusType`](macro@ConsensusType) (a type allowed in
 //!   consensus data);
 //! - [`check_layout`]: the rules between a runtime's modules ([`LayoutError`]), which the
-//!   runtime derives check at compile time;
+//!   runtime derives check at compile time, and [`validate_layout`], which genesis and the node
+//!   check at run time (also the held modules' types); a module's identity for them
+//!   ([`module_identity!`]);
 //! - [`hooks`]: a runtime's hooks ([`TxHooks`], [`BlockHooks`], [`FinalizeHook`]);
 //! - [`sort_values_by_modules_dependencies`]: the order of the modules' genesis (dependencies
 //!   first, [`ModuleDescriptor`]);
@@ -118,7 +120,7 @@ pub use gas::{
     PREFERRED_DATA_FRACTION, SlotGasMeter, SlotOutOfGasDetails, TxMeter, UnlimitedGasMeter,
 };
 pub use hooks::{BlockHooks, FinalizeHook, TxHooks};
-pub use layout::{LayoutError, check_layout};
+pub use layout::{LayoutError, check_layout, validate_layout};
 pub use module::{
     AccountAddress, CallMessage, Context, Credential, CryptoSpecExt, DispatchCall, EncodeCall,
     EventEmitter, GasSchedule, Genesis, MAX_EVENT_NAME_LEN, MAX_MODULE_NAME_LEN, Module,
