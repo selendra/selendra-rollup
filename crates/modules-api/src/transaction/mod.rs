@@ -37,7 +37,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 pub use auth_data::{AuthorizationData, UniquenessData};
-pub(crate) use data::required_option;
+pub use data::required_option;
 pub use data::{
     AuthenticatedTransactionData, PriorityFeeApplyOverflowError, PriorityFeeBips, TxDetails,
 };

@@ -31,7 +31,7 @@
 //! - [`sort_values_by_modules_dependencies`]: the order of the modules' genesis (dependencies
 //!   first, [`ModuleDescriptor`]);
 //! - [`common`]: token amounts ([`Amount`]), 32-byte ids shown as bech32m ([`hash32_id!`],
-//!   [`ModuleId`]), module errors ([`ModuleError`], [`ErrorDetail`]) and the cryptography
+//!   [`ModuleId`], [`TokenId`]), module errors ([`ModuleError`], [`ErrorDetail`]) and the cryptography
 //!   bounds of the module system ([`PublicKeyExt`], [`SignatureExt`]);
 //! - [`runtime`] ([`OperatingMode`]);
 //! - [`transaction`]: a transaction's details ([`TxDetails`], [`AuthenticatedTransactionData`],
@@ -103,7 +103,7 @@ pub use common::PrivateKeyExt;
 pub use common::{
     Amount, CoreModuleError, ErrorContext, ErrorDetail, ErrorDetailError, InvalidIdLength,
     ModuleError, ModuleId, NotInstantiable, ParseAmountError, PublicKeyExt, SequencerType,
-    SignatureExt, to_json_object,
+    SignatureExt, TokenId, to_json_object,
 };
 pub use dependencies::{
     DependencyError, ModuleDescriptor, ModuleKey, sort_values_by_modules_dependencies,
@@ -149,6 +149,7 @@ pub use state::{
 };
 pub use transaction::{
     AuthenticatedTransactionData, PriorityFeeApplyOverflowError, PriorityFeeBips, TxDetails,
+    required_option,
 };
 
 /// What the macros of this crate (and the module system's derives) expand to. Not public API.

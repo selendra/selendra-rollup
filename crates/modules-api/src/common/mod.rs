@@ -1,4 +1,4 @@
-//! Types shared by modules: token amounts, 32-byte ids, errors, the module system's key and
+//! Types shared by modules: token amounts, 32-byte ids (modules, tokens), errors, the module system's key and
 //! signature bounds, and the sequencer kinds.
 
 mod amount;
@@ -7,6 +7,7 @@ mod error;
 mod hash32_id;
 mod module_id;
 mod module_utils;
+mod token_id;
 
 use borsh::{BorshDeserialize, BorshSerialize};
 use serde::{Deserialize, Serialize};
@@ -25,6 +26,7 @@ pub use hash32_id::{__encode, __is_valid_prefix, __json_schema, __parse};
 pub use hash32_id::{InvalidIdLength, MAX_HASH32_ID_PREFIX_LEN};
 pub use module_id::ModuleId;
 pub use module_utils::NotInstantiable;
+pub use token_id::TokenId;
 
 /// The kind of sequencer that published a blob.
 ///

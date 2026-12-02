@@ -125,8 +125,12 @@ impl<S: Spec> ConsensusType for TxDetails<S> {}
 
 /// An `Option` field that must be present (`null` for `None`): one JSON form per value. (Serde's
 /// derive treats a missing `Option` field as `None` unless the field has its own
-/// deserializer.)
-pub(crate) fn required_option<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+/// deserializer.) Use it on every `Option` field of a type read from JSON:
+/// `#[serde(deserialize_with = "selendra_modules_api::required_option")]`.
+///
+/// # Errors
+/// The deserializer's error (a missing field included).
+pub fn required_option<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: Deserializer<'de>,
     T: Deserialize<'de>,
