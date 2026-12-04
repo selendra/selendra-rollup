@@ -102,8 +102,8 @@ selendra_interface::__if_native! {
 pub use common::PrivateKeyExt;
 pub use common::{
     Amount, CoreModuleError, ErrorContext, ErrorDetail, ErrorDetailError, InvalidIdLength,
-    ModuleError, ModuleId, NotInstantiable, ParseAmountError, PublicKeyExt, SequencerType,
-    SignatureExt, TokenId, to_json_object,
+    ModuleError, ModuleId, NotInstantiable, ParseAmountError, Percent, PercentOutOfRange,
+    PublicKeyExt, SequencerType, SignatureExt, TokenId, to_json_object,
 };
 pub use dependencies::{
     DependencyError, ModuleDescriptor, ModuleKey, sort_values_by_modules_dependencies,

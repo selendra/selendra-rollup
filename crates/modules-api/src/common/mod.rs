@@ -7,6 +7,7 @@ mod error;
 mod hash32_id;
 mod module_id;
 mod module_utils;
+mod percent;
 mod token_id;
 
 use borsh::{BorshDeserialize, BorshSerialize};
@@ -26,6 +27,7 @@ pub use hash32_id::{__encode, __is_valid_prefix, __json_schema, __parse};
 pub use hash32_id::{InvalidIdLength, MAX_HASH32_ID_PREFIX_LEN};
 pub use module_id::ModuleId;
 pub use module_utils::NotInstantiable;
+pub use percent::{Percent, PercentOutOfRange};
 pub use token_id::TokenId;
 
 /// The kind of sequencer that published a blob.

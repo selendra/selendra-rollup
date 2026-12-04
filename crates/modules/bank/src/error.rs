@@ -39,6 +39,10 @@ pub enum BankError {
     /// A token's name or symbol is empty.
     #[error("a token's name and symbol must not be empty")]
     EmptyNameOrSymbol,
+    /// The bank's module account was named as the payer of `reserve_from` or the holder of
+    /// `release_to`: reserving from or releasing to itself would move nothing.
+    #[error("the bank's module account cannot reserve from or release to itself")]
+    ModuleAccountAsHolder,
     /// The same admin is listed twice.
     #[error("{admin} is listed twice as an admin")]
     DuplicateAdmin {

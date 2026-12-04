@@ -26,6 +26,8 @@ thiserror = { workspace = true }
 # in the guest configuration (`make guest`).
 [dev-dependencies]
 selendra-bank = { path = ".", features = ["test-utils"] }
+# The supply invariant's model-based test.
+proptest = { workspace = true }
 # The genesis configuration's and the calls' JSON.
 serde_json = { workspace = true }
 

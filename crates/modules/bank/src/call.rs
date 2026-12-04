@@ -239,14 +239,28 @@ impl<S: Spec> Bank<S> {
         coins: Coins,
         state: &mut impl TxState<S>,
     ) -> Result<(), BankError> {
+        self.burn_coins(owner, coins, state)?;
+        self.emit_event(state, Event::TokenBurned { owner, coins })
+            .map_err(BankError::state)
+    }
+
+    /// Lowers `holder`'s balance of `coins.token_id` and the token's total supply by
+    /// `coins.amount`: every check, then the token write, then the balance write. No event
+    /// (shared by [`burn`](Self::burn) and [`burn_from_module`](Self::burn_from_module)).
+    pub(crate) fn burn_coins(
+        &mut self,
+        holder: TokenHolder<S>,
+        coins: Coins,
+        state: &mut impl StateAccessor,
+    ) -> Result<(), BankError> {
         let mut token = self.read_token(&coins.token_id, state)?;
-        let key = BalanceKey::new(owner, coins.token_id);
+        let key = BalanceKey::new(holder, coins.token_id);
         let balance = self.read_balance(&key, state)?;
         let new_balance =
             balance
                 .checked_sub(coins.amount)
                 .ok_or_else(|| BankError::InsufficientBalance {
-                    holder: owner.to_string(),
+                    holder: holder.to_string(),
                     token_id: coins.token_id.to_string(),
                     balance,
                     amount: coins.amount,
@@ -260,9 +274,7 @@ impl<S: Spec> Bank<S> {
         self.tokens
             .set(&coins.token_id, &token, state)
             .map_err(BankError::state)?;
-        self.write_balance(&key, new_balance, state)?;
-        self.emit_event(state, Event::TokenBurned { owner, coins })
-            .map_err(BankError::state)
+        self.write_balance(&key, new_balance, state)
     }
 
     /// Mints `coins` to `mint_to`, authorized by `authorizer`: an admin of the token, or for SEL
@@ -491,4 +503,76 @@ pub(crate) fn check_unique_admins<S: Spec>(admins: &[TokenHolder<S>]) -> Result<
         }
     }
     Ok(())
+}
+
+/// The balance-overflow checks, which the bank alone never reaches (the balances of a token sum
+/// to its supply, at most `u128::MAX`): the state is seeded inconsistently, directly.
+#[cfg(test)]
+mod tests {
+    use selendra_governance::Governance;
+    use selendra_modules_api::test_utils::{TestRunner, TestSpec, standard_address};
+    use selendra_modules_api::{DispatchCall, Genesis, Hooks, MessageCodec};
+
+    use super::*;
+
+    type S = TestSpec;
+
+    #[derive(Clone, Default, DispatchCall, MessageCodec, Genesis, Hooks)]
+    struct Rt<S: Spec> {
+        governance: Governance<S>,
+        bank: Bank<S>,
+    }
+
+    fn user(byte: u8) -> TokenHolder<S> {
+        TokenHolder::User(standard_address::<S>(byte))
+    }
+
+    fn sel(amount: u128) -> Coins {
+        Coins {
+            amount: Amount::new(amount),
+            token_id: GAS_TOKEN_ID,
+        }
+    }
+
+    #[test]
+    fn balance_overflow_is_rejected() {
+        let config = RtGenesisConfig {
+            governance: selendra_governance::GovernanceConfig {
+                admin: standard_address::<S>(1),
+            },
+            bank: crate::BankConfig {
+                gas_token_balances: vec![(standard_address::<S>(1), Amount::new(1000))],
+                tokens: Vec::new(),
+            },
+        };
+        let mut runner = TestRunner::<S, Rt<S>>::new(Rt::default(), &config).unwrap();
+        runner.query(|rt, state| {
+            // Seed: user 3 holds `u128::MAX` SEL although the supply is 1000.
+            let seeded = BalanceKey::new(user(3), GAS_TOKEN_ID);
+            rt.bank.balances.set(&seeded, &Amount::MAX, state).unwrap();
+            let sender = BalanceKey::new(user(1), GAS_TOKEN_ID);
+            let state_of = |rt: &Rt<S>, state: &mut _| {
+                (
+                    rt.bank.balances.get(&sender, state).unwrap(),
+                    rt.bank.balances.get(&seeded, state).unwrap(),
+                    rt.bank
+                        .read_token(&GAS_TOKEN_ID, state)
+                        .unwrap()
+                        .total_supply,
+                )
+            };
+            let before = state_of(rt, state);
+            // transfer_from (and so reserve_from / release_to).
+            let error = rt
+                .bank
+                .transfer_from(user(1), user(3), sel(1), state)
+                .unwrap_err();
+            assert!(matches!(error, BankError::BalanceOverflow { .. }));
+            assert_eq!(state_of(rt, state), before);
+            // mint, by the governance admin.
+            let error = rt.bank.mint(user(1), sel(1), user(3), state).unwrap_err();
+            assert!(matches!(error, BankError::BalanceOverflow { .. }));
+            assert_eq!(state_of(rt, state), before);
+        });
+    }
 }

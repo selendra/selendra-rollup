@@ -620,7 +620,7 @@ commitment) and the guest decodes them. Every public borsh type is a consensus t
 
 `selendra-modules-api` (Phase 5). Every public borsh type is a consensus type (`Amount`,
 `GasUnit<N>`, `GasPrice<N>`, `BlockGasInfo<G>`, `ModuleId` and every `hash32_id!` type,
-`OperatingMode`, `SequencerType`, `PriorityFeeBips`, `TxDetails<S>`, `NotInstantiable`,
+`OperatingMode`, `SequencerType`, `PriorityFeeBips`, `Percent`, `TxDetails<S>`, `NotInstantiable`,
 `SelendraSpec`, and the transaction types below: `Transaction`, `Version0`, `Version1`,
 `PubKeyAndSignature`, `UnsignedTransaction`, the signing payloads, `UniquenessData`,
 `RuntimeCommitment`; the authenticator's envelope `AuthenticatorInput`; the sequencer
@@ -638,6 +638,7 @@ registry's `AllowedSequencer<S>`), and a spec's `Gas` and `Address`, a module's 
 | `OperatingMode` | one byte, explicit tags: `1` = `Zk`, `2` = `Operator` (`0` never assigned) | `"zk"` / `"operator"` | the variant index |
 | `SequencerType` | one byte: `0` = `Preferred`, `1` = `NonPreferred` | `"Preferred"` / `"NonPreferred"` | the variant index |
 | `PriorityFeeBips` (basis points: `100` = 1%) | `u64` LE | a number | `u64` |
+| `Percent` (a whole percentage) | one byte, `0` to `100`; a larger byte is rejected (`InvalidData`) | a number `0` to `100`; another number, a string, a fraction or a negative one is rejected. Schema: integer, minimum 0, maximum 100 | `u8` |
 | `TxDetails<S>` (a transaction's fees, gas limit and runtime version) | `max_priority_fee_bips` (`u64`), `max_fee` (`u128`), `gas_limit` (`Option<S::Gas>`: tag `0`, or tag `1` and the gas), `runtime_version` (`u32`), all LE: 29 bytes without a gas limit, 45 with one (`GasUnit<2>`) | an object with exactly these four fields: `gas_limit` an array or `null` (never missing), `max_fee` an amount string, the others numbers; unknown fields (upstream's `chain_hash_fragment` included) rejected | the fields in order |
 | `NotInstantiable` (call message of a module without calls) | never decodes (no values) | never decodes; schema `false` (no value matches), inlined where used, so a runtime's call or event schema admits nothing under the name of a module without calls or events (it was `null`, which `null` matched); as a root schema `{"not": {}}` | never decodes |
 | `SelendraSpec` (a marker) | no bytes | `null` | nothing |
@@ -655,6 +656,10 @@ registry's `AllowedSequencer<S>`), and a spec's `Gas` and `Address`, a module's 
   fields are private. A transaction meter keeps `remaining + used == initial` and the value of
   the gas used computable at its price. The slot meter gives the preferred sequencer
   `⌊limit / 10⌋ · 9` of each dimension.
+- **`Percent`:** `apply(a) = ⌊a · p / 100⌋`, exact for every `u128` and infallible (upstream's
+  `BurnRate` panicked out of range). `apply` rounds down; upstream's `BurnRate::apply` returned the
+  reward `⌊(100 − rate)% · amount⌋`, which is `rate.complement().apply(amount)` here (the rounding
+  unit goes to the burn).
 - **Priority fee:** `apply(quantity) = ⌊quantity · bips / 10_000⌋`, exact for every `u128`
   quantity (upstream dropped a remainder above `2^64`), an error if it does not fit;
   `from_percentage` is checked.
@@ -689,11 +694,37 @@ its position in the runtime.
 | Range | For |
 |---|---|
 | 0 | reserved (rejected by the module derive and the runtime's checks) |
-| 1–127 | Selendra's runtime modules (allocated in Phase 6, each pinned by a known-answer test) |
+| 1–127 | Selendra's runtime modules (allocated below, each pinned by a known-answer test) |
 | 128–223 | other modules (future, applications) |
 | 224–255 | test modules |
 
 Only `0` is enforced: nothing can tell a test module from a production one.
+
+Selendra's runtime modules (Phase 6 plan, §2). A discriminant is the first byte of every state
+prefix of its module and the tag of its calls and events, so once a network has a genesis it is
+never reused or renumbered; reserved entries keep their number for the module named. Each
+module crate pins its row (`test_utils::assert_module_layout`).
+
+| Discriminant | Name | Crate | Phase |
+|---|---|---|---|
+| 1 | `governance` | `selendra-governance` | 6 |
+| 2 | `bank` | `selendra-bank` | 6 |
+| 3 | `accounts` | `selendra-accounts` | 6 |
+| 4 | `uniqueness` | `selendra-uniqueness` | 6 |
+| 5 | `fee_params` | `selendra-fee-params` | 6 |
+| 6 | `sequencer_registry` | `selendra-sequencer-registry` | 6 |
+| 7 | `operator_incentives` | `selendra-operator-incentives` | 6 |
+| 8 | `prover_incentives` | `selendra-prover-incentives` | 6 (proof processing: 8) |
+| 9 | `operating_mode` | `selendra-operating-mode` | 6 |
+| 10 | `price_oracle` | `selendra-price-oracle` | 6 (Part B) |
+| 11 | `fee_tokens` | `selendra-fee-tokens` | 6 (Part B) |
+| 12 | `fee_sponsor` | `selendra-fee-sponsor` | 6 (Part B) |
+| 13 | `chain_state` | reserved | 8 |
+| 14 | `blob_storage` | reserved | 8 |
+| 15 | `evm` | reserved | 7 |
+| 16 | `sequencing_params` | reserved | 11 |
+| 17 | `timelock` | reserved | later |
+| 18–127 | | free | |
 
 **`#[derive(ModuleInfo)]`** (`selendra-modules-api` re-exports it; it also implements
 `Default`, the module's constructor) reads the identity from
@@ -706,7 +737,8 @@ Anything else (a missing or repeated attribute or key, an unknown key, discrimin
 invalid name, an item id outside 0..=255 or used twice, an enum or tuple struct) is a compile
 error spanned at the input. A hand-written `ModuleInfo` gets none of these per-module checks:
 it must itself keep a valid name, unique item ids, a `STATE_LAYOUT` that lists the prefixes it
-builds and an id that is `ModuleId::from_name(NAME)`. The checks between modules (unique
+builds, an `IDENTITY` built with `module_identity!` where the type is defined, and an id that is
+`ModuleId::from_name(NAME)`. The checks between modules (unique
 discriminants and names, dependencies, discriminant `0`: the runtime's layout check, below)
 apply to it as to a derived module.
 
@@ -717,10 +749,15 @@ apply to it as to a derived module.
   limits). `ModuleInfo::STATE_LAYOUT` lists each item's id (the second prefix byte) and field
   name (without `r#`), in item-id order; each module pins it with a known-answer test, so
   renumbering, renaming or dropping an item fails a test.
-- **Dependencies:** `ModuleInfo::DEPENDENCIES` lists the `(DISCRIMINANT, NAME)` of the modules
-  a module holds (its `#[module]` fields, in field order); each must be a module of the runtime
-  with exactly that pair. A held module keeps its own discriminant, so it reads and writes the
-  same prefixes as the runtime's instance of that module. The runtime's
+- **Identity:** `ModuleInfo::IDENTITY` is `{crate}@{version}::{module path}::{type}`, built
+  where the type is defined (the derive; `module_identity!` for a hand-written impl). It is in
+  no encoding and no state: the layout check (below) reads it to tell module types apart.
+- **Dependencies:** `ModuleInfo::DEPENDENCIES` lists the descriptors of the modules a module
+  holds (its `#[module]` fields, in field order: `ModuleDescriptor::of` each, carrying that
+  module's discriminant, name, identity, state layout, dependencies and type name). Each must be
+  the runtime's module with that discriminant and name. A held module keeps its own
+  discriminant, so it reads and writes the same prefixes as the runtime's instance of that
+  module. The runtime's
   genesis runs each module after its dependencies (`sort_values_by_modules_dependencies`:
   duplicates, a missing or mismatched dependency and cycles are errors; the order is
   deterministic, no hash collections).
@@ -761,14 +798,18 @@ Upstream tagged calls and events with the module's position in the runtime (a re
 fork), derived strum discriminant enums and names, and named every generated type the same.
 
 - **Layout check.** Within a runtime: no module has the discriminant `0`; no two modules have
-  the same discriminant or the same name; every module's `DEPENDENCIES` are modules of the
-  runtime with exactly that `(DISCRIMINANT, NAME)`. Only the pairs are compared, not the
-  module types: a dependency is taken to be the runtime's module with its pair, and when it is
-  (the same type) its own dependencies are checked as that module's (by induction, the whole
-  closure). A different type declaring a runtime module's pair (two semver-incompatible
-  versions of one module crate, or a copy) is not detected: it writes under that module's
-  prefixes with its own item layout, and its own dependencies go unchecked (TODO Phase 6:
-  module identity in the layout check). `check_layout` (a `const fn`) checks it on
+  the same discriminant or the same name; every module's `DEPENDENCIES` are the runtime's
+  modules with their `(DISCRIMINANT, NAME)`, deeply: the same identity, state layout and
+  dependencies (`LayoutError::DependencyTypeMismatch` otherwise). A held module of another type
+  with a runtime module's pair (two semver-incompatible versions of one module crate, or a
+  copy) would write under that module's prefixes with its own item layout, and hold modules
+  nothing else checks. When the held module is the runtime's, its own dependencies are checked
+  as that module's (by induction, the whole closure). Constants cannot read type names, so the
+  same generic module with other type arguments (`Third<S, u64>` held, `Third<S, u32>` in the
+  runtime: one identity) passes the compile-time check; the run-time check
+  (`validate_layout`) also compares `core::any::type_name` of each held module with the
+  runtime module's. Descriptors cannot form a cycle (it fails to compile, E0391).
+  `check_layout` (a `const fn`) checks it on
   `DispatchCall::MODULES` (each module's descriptor, in field order); the runtime derives
   evaluate it as a constant wherever the runtime is used (its codecs both ways, JSON
   included, its JSON schema, `module_discriminant`/`module_name`, dispatch, `EncodeCall`,
@@ -777,8 +818,8 @@ fork), derived strum discriminant enums and names, and named every generated typ
   (`cargo build`, `cargo test`, the node and guest binaries; not `cargo check`/clippy, which do
   not evaluate constants of generic code: a concrete runtime adds a free
   `const _: () = Runtime::<…>::__CHECK_LAYOUT;`, Phase 8). Genesis checks it again at run time,
-  and so does `DispatchCall::validate_layout` (the node at startup, Phase 8/10: an upgrade does
-  not rerun genesis). Upstream checked only that the runtime's own modules had distinct
+  with the types, and so does `DispatchCall::validate_layout` (the node at startup, Phase 8/10:
+  an upgrade does not rerun genesis). Upstream checked only that the runtime's own modules had distinct
   discriminants, and only at genesis.
 - **Genesis** runs each module's genesis after its dependencies'
   (`sort_values_by_modules_dependencies`, deterministic; a cycle is an error), otherwise in field
@@ -984,6 +1025,85 @@ version, `chainId` = the chain ID, `salt` = the runtime commitment; Ethereum RLP
 **Test support** (`test-utils`): `MockCapabilities` implements every capability over in-memory
 maps (and `HasCapabilities`, for runtimes overriding one capability); `TestUser` (with `native`)
 signs native transactions and gives the account the authenticator assigns them.
+
+## Runtime modules
+
+The encodings of each runtime module's own types (Phase 6). Every call message is tagged by
+an explicit borsh discriminant and externally tagged in JSON by its variant's `snake_case` name;
+addresses are in their string form (`sel1…` or `0x…`) in JSON. Each crate pins its layout, tags
+and round trips in tests (`crates/modules/README.md`).
+
+### `governance` (1)
+
+| Item | Name | Type |
+|---|---|---|
+| 0 | `admin` | the admin's address |
+| 1 | `pending_admin` | the proposed admin's address, while a handover is in progress |
+
+| Tag | Call | JSON |
+|---|---|---|
+| 0 | `ProposeAdmin { new_admin }` | `{"propose_admin": {"new_admin": "sel1…"}}` |
+| 1 | `AcceptAdmin` | `"accept_admin"` |
+| 2 | `CancelAdminProposal` | `"cancel_admin_proposal"` |
+
+Events (borsh: declaration order): `AdminProposed { admin, proposed }`,
+`AdminChanged { previous, admin }`, `AdminProposalCancelled { proposed }`. Genesis:
+`{"admin": "sel1…"}` (unknown fields rejected). Errors: `{"error_code": "not_admin" |
+"not_proposed_admin" | "no_proposal" | "already_admin" | "missing_admin" | "state", …}`.
+
+### `bank` (2)
+
+| Item | Name | Key → value |
+|---|---|---|
+| 0 | `tokens` | `TokenId` → `Token { name, symbol, total_supply, supply_cap, admins }` |
+| 1 | `balances` | `BalanceKey { holder, token_id }` → `Amount` (a zero balance has no entry) |
+
+- **`TokenId`** (`selendra_modules_api::TokenId`, `token_1…`): 32 bytes whose last byte is the
+  token's decimals (at most 18). A created token's id is
+  `SHA-256("SELENDRA/token-id/v1" ‖ borsh(creator) ‖ borsh(name) ‖ borsh(symbol))` with the last
+  byte replaced by the decimals. SEL's is `SHA-256("SELENDRA/gas-token/v1")` with the last byte
+  18: `token_1e60n8tjy4suum47z4rd6qf2tv355x02lv2lh8f0np6uadyx4yufqjwgh0q`. Genesis tokens have
+  chosen ids, which must end in their decimals too.
+- **`TokenHolder`**: borsh tag `0` user (then the address's borsh), `1` module (`ModuleId`), `2`
+  derived (`DerivedHolder`, `derived_1…`); JSON and `Display`: the string form (`sel1…`, `0x…`,
+  `module_1…`, `derived_1…`), at most 128 bytes. A balance key's string form is
+  `{holder}:{token_id}`.
+- **`Token`**: name `SizedSafeString<64>`, symbol `SizedSafeString<16>` (printable ASCII, not
+  empty), `Amount`s, `admins: SafeVec<TokenHolder, 20>` (empty: frozen). The decimals are the
+  id's. SEL: `Selendra`, `SEL`, cap `Amount::MAX`, no admins.
+
+- **Fees.** The bank's own account (`TokenHolder::Module`, `module_1hudzpucnkw7pzx8eye8am5g00y7xtduwfr5dcuepvnkhwrkwa07shpzs2t`)
+  holds reserved fees. `reserve_from(payer, coins)` moves coins into it, `release_to(holder,
+  coins)` out of it (refunds, rewards), `burn_from_module(coins)` burns them: its balance and the
+  token's `total_supply` fall, so a token's balances still sum to its supply. (Upstream's fee
+  "burn" left the burned share in the module account and the supply never fell.) None emits an
+  event (the fee enforcer decides what it emits); `reserve_from` with the module account as payer
+  and `release_to` with it as holder fail `module_account_as_holder` (they would move nothing); each checks everything before its first write
+  and works on any state accessor, an infallible one included.
+
+| Tag | Call | Fields (JSON names) |
+|---|---|---|
+| 0 | `CreateToken` | `name`, `symbol`, `decimals` (required; at most 18), `initial_balance`, `mint_to_address`, `admins` (≤ 20, no duplicates), `supply_cap` (`null`: none; required) |
+| 1 | `Transfer` | `to`, `coins` (`{"amount": …, "token_id": …}`) |
+| 2 | `Burn` | `coins` |
+| 3 | `Mint` | `coins`, `mint_to_address` (a token admin; for SEL, the governance admin) |
+| 4 | `Freeze` | `token_id` |
+| 5 | `UpdateAdmin` | `new_admin` (`null`: leave; required), `token_id` |
+| 6 | `TransferWithMemo` | `to`, `coins`, `memo` (`SizedSafeString<512>`) |
+
+Events (borsh: declaration order): `TokenCreated`, `TokenTransferred` (`memo` optional),
+`TokenBurned`, `TokenMinted`, `TokenFrozen`, `TokenAdminUpdated` (new: upstream emitted none). The
+functions other modules call (`transfer_from`, …) emit nothing. Errors:
+`{"error_code": "token_not_found" | "insufficient_balance" | "not_token_admin" | …, …}`, one flat
+enum (`BankError`); a failed call or function writes nothing. Genesis:
+`{"gas_token_balances": [["sel1…", "1000"], …], "tokens": [TokenConfig, …]}`, strict; an
+address listed twice for one token is an error.
+
+**`Scheduled<T>`** (a governed value that changes at a rollup height; other modules store it):
+borsh `current` then `Option<Activation<T>>`, an activation being the height (`u64` LE) then
+the value; JSON `{"current": …, "next": null | {"at": 10, "value": …}}`, unknown fields
+rejected. A change is scheduled at least one block ahead, so every reader within a block sees
+one value.
 
 ## Checking
 

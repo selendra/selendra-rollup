@@ -515,4 +515,5 @@ fn consensus_roundtrip_check_fails_on_a_stricter_decoder() {
 crate::consensus_roundtrip_tests! {
     tally_call_round_trips: TallyCall,
     amount_round_trips: Amount,
+    percent_round_trips: Percent,
 }

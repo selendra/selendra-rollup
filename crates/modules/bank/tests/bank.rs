@@ -3,8 +3,8 @@
 //!
 //! Covers upstream `sov-bank`'s integration tests (`create_token_test.rs`, `transfer_test.rs`,
 //! `burn_test.rs`, `mint_test.rs`, `freeze_test.rs`, `update_admin.rs`, `init.rs`), rewritten
-//! for the runner; the gas capability tests (`capability_test.rs`) come with Phase 6's S5/S13,
-//! the archival query and wallet tests with Phase 13.
+//! for the runner; the gas capability tests (`capability_test.rs`) are S13's (`tests/gas.rs` says why),
+//! the archival query and wallet tests Phase 13's.
 
 use selendra_bank::{
     BalanceKey, Bank, BankConfig, CallMessage, Coins, DerivedHolder, GAS_TOKEN_DECIMALS,
@@ -748,6 +748,22 @@ fn transfer_to_self_and_of_zero() {
     assert_eq!(balance(&mut runner, user(C), GAS_TOKEN_ID), 0);
 }
 
+/// A holder with no balance cannot send itself coins either (upstream `transfer_test.rs`:319).
+#[test]
+fn transfer_to_self_with_no_balance_fails() {
+    let mut runner = runner();
+    let result = call(
+        &mut runner,
+        C,
+        CallMessage::Transfer {
+            to: addr(C),
+            coins: sel(1),
+        },
+    );
+    assert_eq!(error_code(&result), "insufficient_balance");
+    assert_eq!(balance(&mut runner, user(C), GAS_TOKEN_ID), 0);
+}
+
 /// Other modules move coins between any holders (a module's account, a derived one).
 #[test]
 fn transfer_from_between_holders() {
@@ -833,6 +849,24 @@ fn burn_needs_the_balance() {
     );
     assert_eq!(supply(&mut runner, GAS_TOKEN_ID), Some(1500));
     assert_eq!(balance(&mut runner, user(B), GAS_TOKEN_ID), 500);
+}
+
+/// A holder with no balance cannot burn, and neither can one asking for more than the whole
+/// supply: both fail `insufficient_balance` (upstream `burn_test.rs`:66, :129; upstream's second
+/// failed on the supply, ours checks the balance first), and nothing changes.
+#[test]
+fn burn_without_balance_or_above_the_supply_fails() {
+    let mut runner = runner();
+    for (sender, amount) in [(C, 1), (A, 1501), (A, u128::MAX)] {
+        let result = call(
+            &mut runner,
+            sender,
+            CallMessage::Burn { coins: sel(amount) },
+        );
+        assert_eq!(error_code(&result), "insufficient_balance");
+    }
+    assert_eq!(supply(&mut runner, GAS_TOKEN_ID), Some(1500));
+    assert_eq!(balance(&mut runner, user(A), GAS_TOKEN_ID), 1000);
 }
 
 /// A module that calls `burn` and handles its error keeps a consistent state: the failed burn
@@ -926,6 +960,23 @@ fn mint_rejections() {
             Some(Amount::new(100))
         );
     });
+}
+
+/// The creator who is not among the admins cannot mint (upstream `mint_test.rs`:99).
+#[test]
+fn creator_who_is_not_an_admin_cannot_mint() {
+    let mut runner = runner();
+    let id = create(&mut runner, A, "Token", 6, 10, &[B], None);
+    let mint = |amount| CallMessage::Mint {
+        coins: coins(amount, id),
+        mint_to_address: addr(A),
+    };
+    assert_eq!(
+        error_code(&call(&mut runner, A, mint(1))),
+        "not_token_admin"
+    );
+    assert_eq!(supply(&mut runner, id), Some(10));
+    call(&mut runner, B, mint(1)).expect_committed();
 }
 
 /// Only the governance admin mints SEL (it has no token admins); not a module either.

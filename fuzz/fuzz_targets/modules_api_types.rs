@@ -17,7 +17,7 @@ use selendra_modules_api::test_utils::{DistinctCostSpec, MockAddress, TestSpec, 
 use selendra_modules_api::{
     Amount, BasicGasMeter, BlockGasInfo, Gas, GasArray, GasMeter, GasPrice, GasUnit,
     MeteredBorshDeserialize, MeteredBorshDeserializeError, MeteredHasher, MeteredReader,
-    ModuleId, NotInstantiable, OperatingMode, PriorityFeeBips, SequencerType, SlotGasMeter,
+    ModuleId, NotInstantiable, OperatingMode, Percent, PriorityFeeBips, SequencerType, SlotGasMeter,
     TxDetails, WorkingSet,
 };
 use selendra_state::{StateCheckpoint, TxScratchpad};
@@ -90,6 +90,11 @@ fn binary(data: &[u8]) {
         round_trips(&amount);
         assert_eq!(Amount::from_str(&amount.to_string()).unwrap(), amount);
     }
+    if let Some(percent) = borsh_canonical::<Percent>(data) {
+        assert_eq!(data.len(), 1);
+        assert!(percent.get() <= 100);
+        round_trips(&percent);
+    }
     let module = borsh_canonical::<ModuleId>(data);
     assert_eq!(module.is_some(), data.len() == 32);
     assert_eq!(ModuleId::try_from(data).ok(), module);
@@ -145,6 +150,9 @@ fn text(s: &str) {
     }
     let _ = str_canonical::<TokenId>(s);
     let _ = json_canonical::<Amount>(s);
+    if let Some(percent) = json_canonical::<Percent>(s) {
+        assert!(percent.get() <= 100);
+    }
     let _ = json_canonical::<ModuleId>(s);
     let _ = json_canonical::<GasUnit<2>>(s);
     let _ = json_canonical::<GasPrice<2>>(s);
@@ -197,6 +205,22 @@ fn arithmetic(data: &[u8]) {
         .and_then(|(p, q)| p.checked_add(q))
         .map(Amount::new);
     assert_eq!(x.checked_value(price), expected);
+
+    // `Percent`: from a `u8`, `apply` is exact when `a · p` fits and never exceeds `a`.
+    let byte = data.first().copied().unwrap_or(0);
+    match Percent::try_from(byte) {
+        Ok(percent) => {
+            assert!(byte <= 100 && percent.get() == byte && u8::from(percent) == byte);
+            let amount = u128::from(u64_at(data, 6)) << (data.len() % 72);
+            let applied = percent.apply(Amount::new(amount)).get();
+            assert!(applied <= amount);
+            if let Some(product) = amount.checked_mul(u128::from(byte)) {
+                assert_eq!(applied, product / 100);
+            }
+            assert_eq!(percent.complement().get(), 100 - byte);
+        }
+        Err(error) => assert!(byte > 100 && error.0 == byte),
+    }
 
     let bips = PriorityFeeBips(u64_at(data, 4));
     let quantity = u128::from(u64_at(data, 5)) << (data.len() % 72);

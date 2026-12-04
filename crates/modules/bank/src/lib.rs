@@ -13,8 +13,16 @@
 //! - **Holders** ([`TokenHolder`]): users, modules (their own accounts) and accounts modules
 //!   derive ([`DerivedHolder`]).
 //!
+//! - **Fees.** The bank's own module account ([`Bank::module_account`]) holds reserved fees:
+//!   [`Bank::reserve_from`] moves coins into it, [`Bank::release_to`] moves them out (refunds,
+//!   rewards) and [`Bank::burn_from_module`] burns them, lowering the token's total supply
+//!   (upstream's "burn" left the coins in the module account, so the supply never fell). They
+//!   emit no events (the fee enforcer decides what it emits) and work on any
+//!   [`StateAccessor`](selendra_modules_api::StateAccessor), infallible ones included.
+//!
 //! Every operation checks everything before it writes, also the functions other modules call
-//! ([`Bank::transfer_from`], [`Bank::burn`], [`Bank::mint`], [`Bank::create_token`]): a failed
+//! ([`Bank::transfer_from`], [`Bank::burn`], [`Bank::mint`], [`Bank::create_token`], the fee
+//! functions above): a failed
 //! one changes nothing, so a caller that handles the error keeps a consistent state. No
 //! operation panics.
 //!
@@ -30,6 +38,7 @@
 mod call;
 mod error;
 mod event;
+mod gas;
 mod genesis;
 mod holder;
 mod token;
@@ -45,10 +54,10 @@ use selendra_governance::Governance;
 use selendra_interface::common::SafeVec;
 use selendra_interface::da::DaSpec;
 use selendra_modules_api::{
-    Amount, Context, GenesisState, Module, ModuleId, ModuleInfo, Spec, StateAccessor, TokenId,
+    Amount, Context, GenesisState, Module, ModuleId, ModuleInfo, Spec, StateReader, TokenId,
     TxState,
 };
-use selendra_state::StateMap;
+use selendra_state::{StateMap, User};
 pub use token::{
     Coins, MAX_MEMO_LEN, MAX_TOKEN_NAME_LEN, MAX_TOKEN_SYMBOL_LEN, Memo, TOKEN_ID_DOMAIN, Token,
     TokenName, TokenSymbol, token_decimals, token_id,
@@ -174,7 +183,7 @@ impl<S: Spec> Bank<S> {
     ///
     /// # Errors
     /// The read failed.
-    pub fn token<A: StateAccessor>(
+    pub fn token<A: StateReader<User>>(
         &self,
         token_id: &TokenId,
         state: &mut A,
@@ -189,7 +198,7 @@ impl<S: Spec> Bank<S> {
     ///
     /// # Errors
     /// The read failed.
-    pub fn balance_of<A: StateAccessor>(
+    pub fn balance_of<A: StateReader<User>>(
         &self,
         holder: TokenHolder<S>,
         token_id: &TokenId,
@@ -206,7 +215,7 @@ impl<S: Spec> Bank<S> {
     ///
     /// # Errors
     /// The read failed.
-    pub fn total_supply<A: StateAccessor>(
+    pub fn total_supply<A: StateReader<User>>(
         &self,
         token_id: &TokenId,
         state: &mut A,
