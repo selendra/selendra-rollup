@@ -20,8 +20,10 @@ tree_lacks = tree="$$(cargo tree $(1))" && ! printf '%s\n' "$$tree" | grep -E '$
 # (`test32`), doctests without default features (`doctest-codes`). Each has `native`,
 # `arbitrary` and `test-utils` features and a self dev-dependency turning on `test-utils` only.
 # Add each crate here when it is written (`crates/modules/README.md`).
-MODULE_CRATES := selendra-governance selendra-bank selendra-accounts selendra-uniqueness selendra-capabilities
+MODULE_CRATES := selendra-governance selendra-bank selendra-accounts selendra-uniqueness selendra-fee-params selendra-capabilities
 comma := ,
+empty :=
+space := $(empty) $(empty)
 # One recipe line per crate: `$(call each_module,<name of a per-crate command below>)`.
 define each_module
 $(foreach crate,$(MODULE_CRATES),$(call $(1),$(crate))
@@ -63,7 +65,8 @@ test:
 # `selendra-interface/native` makes each crate's `native` mandatory (its `__if_native!` guard).
 # Cargo builds proc-macro crates for the host, so `selendra-macros`' tests build and run on the
 # host here; what its derives generate is tested 32-bit by `selendra-modules-api`'s tests.
-TEST32_FEATURES := selendra-interface/native,selendra-interface/arbitrary,selendra-primitives/native,selendra-state/native,selendra-state/arbitrary,selendra-mock-da/native,selendra-mock-zkvm/native,selendra-modules-api/native,selendra-modules-api/arbitrary$(foreach crate,$(MODULE_CRATES),$(comma)$(crate)/native$(comma)$(crate)/arbitrary)
+# `foreach` joins its results with spaces: strip them, or the shell splits the value.
+TEST32_FEATURES := $(subst $(space),,selendra-interface/native,selendra-interface/arbitrary,selendra-primitives/native,selendra-state/native,selendra-state/arbitrary,selendra-mock-da/native,selendra-mock-zkvm/native,selendra-modules-api/native,selendra-modules-api/arbitrary$(foreach crate,$(MODULE_CRATES),$(comma)$(crate)/native$(comma)$(crate)/arbitrary))
 test32:
 	rustup target add i686-unknown-linux-musl
 	cargo test --workspace --exclude rockbound --exclude selendra-db --features $(TEST32_FEATURES) --locked --target i686-unknown-linux-musl

@@ -1,0 +1,55 @@
+[package]
+name = "selendra-fee-params"
+description = "Selendra's fee_params module: the EIP-1559 fee parameters (block gas limit, transaction gas caps, base-fee floor, denominator, elasticity, burn share) in kernel state, changed by the governance admin at a chosen height, and the pure base-fee functions the chain-state module calls."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+# `U256`: the exact intermediate of the base-fee update (already in the tree through
+# `selendra-primitives`).
+alloy-primitives = { workspace = true }
+anyhow = { workspace = true }
+arbitrary = { workspace = true, optional = true }
+borsh = { workspace = true }
+proptest = { workspace = true, optional = true }
+schemars = { workspace = true }
+# The parameters change at a height chosen in advance (`Scheduled`), by the admin (`ensure_admin`).
+selendra-governance = { workspace = true }
+# `RollupHeight` and the strict object-only JSON decoding.
+selendra-interface = { workspace = true }
+selendra-modules-api = { workspace = true }
+# The kernel state container (`KernelStateValue`) and the accessor traits.
+selendra-state = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+# The self dev-dependency turns on `test-utils` only, never `native`: the tests also build and run
+# in the guest configuration (`make guest`).
+[dev-dependencies]
+selendra-fee-params = { path = ".", features = ["test-utils"] }
+# The binary serde format round-trips.
+postcard = { workspace = true }
+# The base-fee properties.
+proptest = { workspace = true }
+# The genesis configuration's and the calls' JSON.
+serde_json = { workspace = true }
+
+[features]
+default = []
+# Node-only code (never in the zk guest); it also keeps emitted events.
+native = ["selendra-modules-api/native", "selendra-governance/native"]
+# `arbitrary::Arbitrary` and proptest strategies for this crate's types (the round-trip tests).
+arbitrary = [
+    "dep:arbitrary",
+    "dep:proptest",
+    "selendra-modules-api/arbitrary",
+    "selendra-governance/arbitrary",
+]
+# Test support. Never in a node or guest build.
+test-utils = ["selendra-modules-api/test-utils", "selendra-governance/test-utils"]
+
+[lints]
+workspace = true

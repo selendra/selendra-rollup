@@ -13,8 +13,12 @@ use serde::de::DeserializeOwned;
 
 use crate::Amount;
 
-/// The number of gas dimensions (expected: native execution and zk proving; Phase 6 confirms
-/// and documents them). A plain constant: upstream read it from `constants.toml`.
+/// The number of gas dimensions. A plain constant: upstream read it from `constants.toml`.
+///
+/// Dimension 0 is native execution and dimension 1 zk proving, as upstream's charges imply. But
+/// upstream charges EVM gas only to dimension 0 (`DEFAULT_GAS_TO_CHARGE_PER_EVM_GAS = [1, 0]`),
+/// which conflicts with that reading: flagged for Phase 7, to be measured in the Phase 12
+/// benchmark (`docs/serialization.md`, `fee_params`).
 pub const GAS_DIMENSIONS: usize = 2;
 
 /// A value per gas dimension: [`GasUnit`](crate::GasUnit) (gas, `u64`s) and

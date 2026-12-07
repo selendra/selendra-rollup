@@ -1191,6 +1191,110 @@ Errors: `{"error_code": "bad_nonce" | "nonce_exhausted" | "generation_too_far_ah
 "window_nonce_too_far_ahead" | "window_nonce_outdated" | "window_nonce_duplicate" |
 "window_corrupt" | "state", "credential_id": …, …numbers}`.
 
+### `fee_params` (5)
+
+Holds `governance`. Both items are **kernel** state: Phase 8's kernel reads them before a block's
+transactions, and the admin's call writes them through the transaction's kernel write right
+(`TxRights`; Phase 8's least-privilege review must keep this one writer).
+
+| Item | Name | Value |
+|---|---|---|
+| 0 | `params` | `Scheduled<FeeParams<Gas>>` (the current parameters, and at most one next set with its activation height) |
+| 1 | `initial_base_fee_per_gas` | `GasPrice<2>`: the first block's base fee (Phase 8's first `BlockGasInfo`) |
+
+**`FeeParams`** (`GasUnit<2>` and `GasPrice<2>` are `2 × u64` and `2 × u128`, little-endian,
+without length prefixes). borsh, in this order, 83 bytes:
+
+| Field | Type | Devnet value |
+|---|---|---|
+| `block_gas_limit` | `GasUnit<2>` | `[1e11, 1e11]` |
+| `max_tx_gas` | `GasUnit<2>` | `[1e9, 1e9]` |
+| `max_forced_tx_gas` | `GasUnit<2>` | `[5e5, 5e5]` |
+| `min_base_fee_per_gas` | `GasPrice<2>` | `[1e8, 1e8]` (0.1 gwei) |
+| `base_fee_max_change_denominator` (`D`) | `u8` | 48 |
+| `elasticity_multiplier` (`E`) | `u8` | 2 |
+| `percent_base_fee_to_burn` | `Percent` (one byte, at most 100) | 10 |
+
+JSON: an object with exactly these fields (gas as arrays of numbers, prices as arrays of decimal
+strings; no unknown fields, no array form). Every way of decoding validates, so a call or a
+genesis config carrying invalid parameters does not decode (`InvalidData` in borsh). The rules
+validate correctness, not policy; per dimension unless said:
+
+1. `D ≥ 1`; 2. `E ≥ 1`;
+3. `block_gas_limit ≥ E` (the gas target `limit / E` is at least 1: upstream divided by zero when
+   the target was 0 and the block used gas);
+4. `max_forced_tx_gas ≤ max_tx_gas ≤ block_gas_limit`;
+5. `max_tx_gas ≥ MIN_MAX_TX_GAS = [10_000_000, 10_000_000]` (1 % of the devnet value; a
+   placeholder until the Phase 12 benchmark): every transaction, the admin's fix included, is
+   capped at `max_tx_gas`, so a mistaken value near zero would leave no transaction able to
+   change it back;
+6. `1 ≤ min_base_fee_per_gas ≤ MAX_MIN_BASE_FEE_PER_GAS = [10^15, 10^15]` (0.001 SEL per gas,
+   10^7 × the devnet floor; a placeholder recalibrated with `MIN_MAX_TX_GAS` in Phase 12): a floor
+   with no upper bound lets one mistaken call (a units typo, `u128::MAX`) price every transaction
+   above the total supply from the next block on, the admin's fix included.
+
+Tightening any rule (a higher `MIN_MAX_TX_GAS`, a lower `MAX_MIN_BASE_FEE_PER_GAS`) needs a state
+migration, or a release that rewrites the stored value, in the same upgrade: the stored
+`Scheduled<FeeParams>` is decoded through the validating borsh decoder, so a stored value that
+breaks the new rule would make every read fail, and `SetFeeParams` (which reads it first) could not
+repair it. The same holds for every validated type stored in state.
+
+Not rules: upstream's `(limit / E) × D ≤ u64::MAX` (P6-01: the update below is exact for every
+input, so nothing needs it), and the TODO's "`min_base_fee ≤ current base fee`" (a raised floor
+applies from its activation height: `next = max(computed, floor)`).
+
+| Tag | Call | JSON |
+|---|---|---|
+| 0 | `SetFeeParams { params, activate_at }` | `{"set_fee_params": {"params": {…}, "activate_at": 7}}` |
+
+`SetFeeParams`: the sender must be the governance admin (`not_admin`), and `activate_at` at least
+`MIN_ACTIVATION_LEAD = 1` block after the current height (`too_early`, or `no_height_left`). It
+replaces a change still pending (how a mistake is undone before it activates; there is no cancel
+call). Event `FeeParamsScheduled { params, activate_at, replaced }` (tag 0; `replaced`: the
+activation height of the pending change it replaced, an `Option`). Errors: `{"error_code":
+"not_admin" | "governance" | "too_early" | "no_height_left" | "params_unset" |
+"initial_base_fee_unset" | "initial_base_fee_below_floor" | "state", …}` (`too_early` and
+`no_height_left` carry the schedule error's fields: `at`, `earliest`, or `height`).
+
+Reads (`params_at(height)`, `pending_params(height)`, `initial_base_fee_per_gas`) are for the
+current block's height or a later one: a write folds an activated change into the current value.
+
+Genesis: `{"params": {…}, "initial_base_fee_per_gas": ["1000000000", "1000000000"]}` (unknown
+fields rejected). Rule 7: per dimension `initial_base_fee_per_gas ≥ min_base_fee_per_gas`
+(`initial_base_fee_below_floor`). The devnet values are the table's, with the initial fee
+`[1e9, 1e9]` (1 gwei); the devnet `genesis.json` is Phase 8's.
+
+**The base fee** (`next_base_fee`, `base_fee_after_empty_slots`; Phase 8's chain-state calls
+them with the parameters in effect at the new block's height). Per dimension, from the parent
+block's `limit`, `used` and `base` fee:
+
+```text
+target = limit / E
+if target == 0 or used == target:  next = base
+else:
+  change = ⌊ base · |used − target| / (target · D) ⌋       exact, a 256-bit intermediate
+  used > target:  next = base + max(change, 1)              saturating at u128::MAX
+  used < target:  next = base − change
+return max(next, floor)
+```
+
+Each dimension updates alone, with the parent's own `gas_limit` and `gas_used`. After `n` slots
+with no block, per dimension `fee = max(fee − ⌊fee / D⌋, floor)` is repeated at most `n` times
+and stops once the fee stops changing (at the floor, or when `fee < D`), so at most about
+`89 · D` steps (about 22 700 at `D = 255`) whatever `n` is. Differences from upstream's
+`sov-chain-state/src/gas.rs`: upstream's limb arithmetic floored two partial quotients, so its
+change could be one below the exact floor (base `2^64 + 1`, limit 100, used 1, `D = 8`, `E = 2`:
+upstream's change is 2259726149029420072, the exact 2259726149029420073); it asserted
+`target · D ≤ u64::MAX` on every block (P6-01); it divided by zero on a zero target; its floor
+was 1 (ours is `min_base_fee_per_gas`); it looped once per empty slot (P6-02); and its
+`NonZeroRatio` panicked on zero (P6-03; validated `FeeParams` replaces it). Our functions panic
+on no input: a zero target, `D` or `E` leaves the fee unchanged (raised to the floor).
+
+**The gas dimensions.** Dimension 0 is native execution and dimension 1 zk proving, as upstream's
+charges imply. But upstream charges EVM gas only to dimension 0
+(`DEFAULT_GAS_TO_CHARGE_PER_EVM_GAS = [1, 0]`), which conflicts with that reading: flagged for
+Phase 7, to be measured in the Phase 12 benchmark.
+
 ## Checking
 
 - `make test` (`cargo test --workspace --all-features`) — unit tests, including known-answer
