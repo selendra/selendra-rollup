@@ -154,13 +154,13 @@ fn register_with_too_little_keeps_the_bank_error() {
     assert_eq!(held(&mut runner), GENESIS_BOND);
 }
 
-/// P5-58: a gas limit that runs out inside the bond transfer makes the call fail out of gas (a
-/// failed state access poisons the phase), not with a registry error. The limit is what a call
-/// that fails just before the transfer (a bond below the minimum) uses, so the transfer's first
-/// access runs out; with its own gas the call commits.
+/// A gas limit that runs out in the call makes it fail out of gas (a failed state access poisons
+/// the phase), not with a registry error. The limit is what a call that fails just before the bond
+/// transfer (a bond below the minimum) uses; with its own gas the call commits.
 ///
-/// The bank's `State` error is also kept a `State` error and not wrapped as a bank cause
-/// (`error::tests`).
+/// This does not guard the P5-58 mapping of a bank access error to `State`: the outcome is
+/// poisoned whichever error `register` returns. That mapping is pinned by
+/// `register_maps_a_failed_bank_access_to_state` (in-crate `tests.rs`).
 #[test]
 fn register_out_of_gas_is_out_of_gas() {
     let rejected_early = register(&mut runner(), U, 5, MINIMUM_BOND - 1);

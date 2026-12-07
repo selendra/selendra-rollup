@@ -63,6 +63,24 @@ fn genesis_bond_below_minimum_rejected() {
     assert_eq!(balance(&mut runner, user(SEQ)), 1500 - MINIMUM_BOND);
 }
 
+/// Review finding 8 (S8): a minimum bond of 0 is rejected at genesis, before any write (it would
+/// let `Register { amount: 0 }` make an active sequencer with no stake). Fails without the check:
+/// genesis would succeed. A minimum of 1 passes.
+#[test]
+fn genesis_minimum_bond_zero_rejected() {
+    let mut zero = config();
+    zero.sequencer_registry.minimum_bond = amount(0);
+    let error = TestRunner::<S, Rt<S>>::new(Rt::default(), &zero).unwrap_err();
+    assert_eq!(error.to_string(), "the minimum bond must be at least 1");
+    // Checked first: before the bond (here also zero, so not below the minimum) is moved.
+    zero.sequencer_registry.seq_bond = amount(0);
+    let error = TestRunner::<S, Rt<S>>::new(Rt::default(), &zero).unwrap_err();
+    assert_eq!(error.to_string(), "the minimum bond must be at least 1");
+    let mut one = config();
+    one.sequencer_registry.minimum_bond = amount(1);
+    TestRunner::<S, Rt<S>>::new(Rt::default(), &one).unwrap();
+}
+
 /// A bond the first sequencer cannot pay fails genesis, with the bank's error.
 #[test]
 fn genesis_bond_without_funds_fails() {

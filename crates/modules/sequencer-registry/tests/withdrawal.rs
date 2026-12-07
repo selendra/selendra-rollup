@@ -175,7 +175,8 @@ fn withdraw_waits_for_the_delay() {
     initiate(&mut runner, SEQ, 7, 0).expect_committed();
     let ready = now + 121;
 
-    // Straight away, then one slot and two before ready: rejected, naming `ready_at`.
+    // Straight away, then 119 and 120 slots after initiating (the last is one before ready, the
+    // delay being 121 visible slots): rejected, naming `ready_at`.
     for blocks in [0, 119, 1] {
         runner.advance_blocks(blocks);
         assert_rejected(
@@ -273,4 +274,81 @@ fn withdraw_without_a_pending_withdrawal_or_by_another_sender_is_rejected() {
     );
     assert_eq!(stake(&mut runner, 0), Some(GENESIS_BOND));
     assert_eq!(balance(&mut runner, user(SEQ)), 500);
+}
+
+/// What `preferred_sequencer()` returns, as the DA address.
+fn preferred(runner: &mut Runner) -> Option<Da> {
+    runner.query(|rt, state| {
+        rt.sequencer_registry
+            .preferred_sequencer(state)
+            .unwrap()
+            .map(|(da, _)| da)
+    })
+}
+
+/// Review finding 7 (S8): a preferred sequencer must be active. Starting a withdrawal makes
+/// `preferred_sequencer()` `None` at once (not only at `Withdraw`); a deposit, which cancels the
+/// withdrawal, makes it preferred again. Fails without the check: it would stay `da(0)`.
+#[test]
+fn a_preferred_sequencer_with_a_pending_withdrawal_is_not_preferred() {
+    let mut runner = runner();
+    assert_eq!(preferred(&mut runner), Some(da(0)));
+    initiate(&mut runner, SEQ, 7, 0).expect_committed();
+    assert_eq!(preferred(&mut runner), None);
+    runner.advance_blocks(121);
+    assert_eq!(preferred(&mut runner), None);
+    // A deposit cancels the withdrawal.
+    call(
+        &mut runner,
+        SEQ,
+        7,
+        CallMessage::Deposit {
+            da_address: da(0),
+            amount: amount(1),
+        },
+    )
+    .expect_committed();
+    assert_eq!(preferred(&mut runner), Some(da(0)));
+    // After `Withdraw` too.
+    initiate(&mut runner, SEQ, 7, 0).expect_committed();
+    runner.advance_blocks(121);
+    withdraw(&mut runner, SEQ, 7, 0).expect_committed();
+    assert_eq!(preferred(&mut runner), None);
+}
+
+/// Review finding 7 (S8): another sequencer's pending withdrawal does not affect the preferred one.
+#[test]
+fn another_sequencers_pending_withdrawal_leaves_the_preferred_one() {
+    let mut runner = runner();
+    register(&mut runner, U, 5, 600).expect_committed();
+    initiate(&mut runner, U, 7, 5).expect_committed();
+    assert_eq!(preferred(&mut runner), Some(da(0)));
+}
+
+/// Review finding 3 (S8), upstream's behaviour kept: `Withdraw` leaves the `preferred_sequencer`
+/// item, so a preferred sequencer that withdrew and registers the same DA address again is
+/// preferred again.
+#[test]
+fn a_preferred_sequencer_that_withdrew_and_registers_again_is_preferred_again() {
+    let mut runner = runner();
+    initiate(&mut runner, SEQ, 7, 0).expect_committed();
+    runner.advance_blocks(121);
+    withdraw(&mut runner, SEQ, 7, 0).expect_committed();
+    assert_eq!(preferred(&mut runner), None);
+    register(&mut runner, SEQ, 0, 600).expect_committed();
+    assert_eq!(preferred(&mut runner), Some(da(0)));
+}
+
+/// Review finding 3 (S8): a slashed preferred sequencer that registers again is not preferred
+/// (the slash deleted the item).
+#[test]
+fn a_slashed_preferred_sequencer_that_registers_again_is_not_preferred() {
+    let mut runner = runner();
+    runner
+        .transact(|rt, state| rt.sequencer_registry.slash_sequencer(&da(0), state))
+        .unwrap();
+    // `SEQ` has 500 left after the burned bond: exactly the minimum.
+    register(&mut runner, SEQ, 0, MINIMUM_BOND).expect_committed();
+    assert_eq!(known(&mut runner, 0), Some(active(addr(SEQ), MINIMUM_BOND)));
+    assert_eq!(preferred(&mut runner), None);
 }

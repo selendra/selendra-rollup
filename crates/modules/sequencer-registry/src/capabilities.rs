@@ -51,6 +51,39 @@ impl<S: Spec> SequencerRegistry<S> {
             .map_err(SequencerRegistryError::state)
     }
 
+    /// Burns `amount` of a sequencer's stake: the SEL moves to the bank's module account and is
+    /// burned there, so the stake and the total supply fall by `amount`. The sequencer stays
+    /// registered (it may be preferred and is still active).
+    ///
+    /// Called by Phase 8's blob storage for a blob's decoding cost (upstream sent it to the
+    /// registry's account, where it was stranded: no SEL is ever stranded there).
+    ///
+    /// # Errors
+    /// Not registered, not active (a withdrawal is pending), the stake is below `amount`, the
+    /// bank refuses the transfer or the burn (the supply below `amount`: corrupt state), or a
+    /// state access failed; nothing is written then. `amount` 0 changes nothing.
+    pub fn burn_part_of_the_stake<A: RegistryState>(
+        &mut self,
+        da_address: &DaAddress<S>,
+        amount: Amount,
+        state: &mut A,
+    ) -> Result<(), SequencerRegistryError> {
+        let updated = self.stake_minus(da_address, amount, state)?;
+        self.check_supply_covers(amount, state)?;
+        let bank_account = self.bank.module_account();
+        self.check_payouts(&[(bank_account, amount)], state)?;
+        let registry = self.account();
+        self.bank
+            .transfer_from(registry, bank_account, sel(amount), state)
+            .map_err(SequencerRegistryError::from_bank)?;
+        self.bank
+            .burn_from_module(sel(amount), state)
+            .map_err(SequencerRegistryError::from_bank)?;
+        self.known_sequencers
+            .set(da_address, &updated, state)
+            .map_err(SequencerRegistryError::state)
+    }
+
     /// Moves `amount` of a sequencer's stake into the escrow entry of `holder` (a deferred
     /// blob's reservation). The SEL stays in the registry's account: only the records change.
     ///
@@ -220,23 +253,7 @@ impl<S: Spec> SequencerRegistry<S> {
                 da_address: da_address.to_string(),
             }
         })?;
-        // The burn comes after the transfer: check what it needs first.
-        let supply = self
-            .bank
-            .total_supply(&GAS_TOKEN_ID, state)
-            .map_err(SequencerRegistryError::from_bank)?
-            .ok_or_else(|| {
-                SequencerRegistryError::from_bank(BankError::TokenNotFound {
-                    token_id: GAS_TOKEN_ID.to_string(),
-                })
-            })?;
-        if supply < sequencer.balance {
-            return Err(SequencerRegistryError::from_bank(
-                BankError::SupplyUnderflow {
-                    token_id: GAS_TOKEN_ID.to_string(),
-                },
-            ));
-        }
+        self.check_supply_covers(sequencer.balance, state)?;
         let bank_account = self.bank.module_account();
         self.check_payouts(&[(bank_account, sequencer.balance)], state)?;
         let registry = self.account();
@@ -259,6 +276,32 @@ impl<S: Spec> SequencerRegistry<S> {
             self.preferred_sequencer
                 .delete(state)
                 .map_err(SequencerRegistryError::state)?;
+        }
+        Ok(())
+    }
+
+    /// Checks that the SEL supply is at least `amount`, which a burn needs (it comes after a
+    /// transfer, so it is checked first). Reads only.
+    fn check_supply_covers<A: RegistryState>(
+        &mut self,
+        amount: Amount,
+        state: &mut A,
+    ) -> Result<(), SequencerRegistryError> {
+        let supply = self
+            .bank
+            .total_supply(&GAS_TOKEN_ID, state)
+            .map_err(SequencerRegistryError::from_bank)?
+            .ok_or_else(|| {
+                SequencerRegistryError::from_bank(BankError::TokenNotFound {
+                    token_id: GAS_TOKEN_ID.to_string(),
+                })
+            })?;
+        if supply < amount {
+            return Err(SequencerRegistryError::from_bank(
+                BankError::SupplyUnderflow {
+                    token_id: GAS_TOKEN_ID.to_string(),
+                },
+            ));
         }
         Ok(())
     }

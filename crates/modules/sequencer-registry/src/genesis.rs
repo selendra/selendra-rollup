@@ -41,7 +41,7 @@ pub struct SequencerRegistryConfig<S: Spec> {
     /// Its bond: at least `minimum_bond` (upstream wrote the minimum after registering, so the
     /// genesis sequencer skipped it).
     pub seq_bond: Amount,
-    /// The least a sequencer bonds when it registers.
+    /// The least a sequencer bonds when it registers: at least 1 (`MinimumBondZero`).
     pub minimum_bond: Amount,
     /// Whether the first sequencer is the preferred one: its batches are processed first in a
     /// block, so it can guarantee soft-confirmation time.
@@ -54,6 +54,11 @@ impl<S: Spec> SequencerRegistry<S> {
         config: &SequencerRegistryConfig<S>,
         state: &mut impl GenesisState<S>,
     ) -> anyhow::Result<()> {
+        // A zero minimum would let `Register { amount: 0 }` make an active sequencer with no
+        // stake.
+        if config.minimum_bond == Amount::ZERO {
+            Err(SequencerRegistryError::MinimumBondZero)?;
+        }
         if config.seq_bond < config.minimum_bond {
             Err(SequencerRegistryError::BondTooSmall {
                 amount: config.seq_bond,

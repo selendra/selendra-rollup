@@ -1308,7 +1308,7 @@ bank account, `TokenHolder::Module(<the module's id>)`.
 | Item | Name | Namespace | Key → value |
 |---|---|---|---|
 | 0 | `known_sequencers` | kernel | DA address → `KnownSequencer` |
-| 1 | `preferred_sequencer` | user | the preferred sequencer's DA address (set at genesis only) |
+| 1 | `preferred_sequencer` | user | the preferred DA address (genesis sets it, a slash clears it) |
 | 2 | `minimum_bond` | user | `Amount` |
 | 3 | `escrow` | kernel | `DerivedHolder` → `Amount`: how much of the registry's SEL is escrowed for each holder (a deferred blob's reserved stake) |
 
@@ -1358,7 +1358,8 @@ borsh: the tag, the 32-byte DA address, then (calls 0 and 1) the amount (`u128` 
   the entry (P6-11: upstream deleted, then `expect`ed the payout).
 - **A bank error keeps its cause** (P5-58: upstream reported every transfer failure as
   "insufficient funds"): `{"error_code": "bank", "error": {"error_code": "insufficient_balance",
-  …}}`. A failed state access (out of gas) stays `state`, and the outcome is out of gas.
+  …}}`. A failed state access (out of gas) stays `state` (pinned in-crate by
+  `register_maps_a_failed_bank_access_to_state`), and the outcome is out of gas.
 - **Events** (borsh: declaration order, tags 0 to 3): `Registered { sequencer, amount }`,
   `InitiatedWithdrawal { sequencer }`, `Withdrew { sequencer, amount_withdrawn }`, `Deposited {
   sequencer, amount }` (`sequencer` is the rollup address; upstream's `Deposited.amount` was a
@@ -1367,33 +1368,39 @@ borsh: the tag, the 32-byte DA address, then (calls 0 and 1) the amount (`u128` 
   "minimum_bond": "500", "is_preferred_sequencer": true}`, strict, all five required. The bond
   is moved from `seq_rollup_address` through the bank (a bank error fails genesis: the bank comes
   first in the runtime) and must be at least `minimum_bond` (`bond_too_small`; upstream wrote the
-  minimum after registering, so the genesis sequencer skipped it).
+  minimum after registering, so the genesis sequencer skipped it). `minimum_bond` must be at least
+  1 (`minimum_bond_zero`, checked first: with 0, `Register { amount: 0 }` would make an active
+  sequencer with no stake).
 - **Errors**: `{"error_code": "da_address_not_sender" | "already_registered" |
-  "minimum_bond_unset" | "bond_too_small" | "not_registered" | "sender_mismatch" |
-  "balance_overflow" | "cannot_withdraw_during_own_batch" | "withdrawal_already_pending" |
-  "no_pending_withdrawal" | "withdrawal_not_ready" | "slot_overflow" | "not_active" |
-  "stake_too_low" | "escrow_holder_in_use" | "escrow_not_found" | "escrow_too_low" |
-  "registry_account_as_holder" | "bank" | "state", …}`; `AddToStakeError` (`sequencer_not_registered` |
-  `balance_overflow` | `registry_account_as_payer` | `bank` | `state`) and `NotAllowed`
-  (`not_registered` | `not_active` | `state`) are separate.
+  "minimum_bond_unset" | "minimum_bond_zero" | "bond_too_small" | "not_registered" |
+  "sender_mismatch" | "balance_overflow" | "cannot_withdraw_during_own_batch" |
+  "withdrawal_already_pending" | "no_pending_withdrawal" | "withdrawal_not_ready" |
+  "slot_overflow" | "not_active" | "stake_too_low" | "escrow_holder_in_use" | "escrow_not_found" |
+  "escrow_too_low" | "registry_account_as_holder" | "bank" | "state", …}`; `AddToStakeError`
+  (`sequencer_not_registered` | `balance_overflow` | `registry_account_as_payer` | `bank` |
+  `state`) and `NotAllowed` (`not_registered` | `not_active` | `state`) are separate.
 
 **Functions for other modules** (Phase 8 wires them; they run on an accessor of user and kernel
-state, read and write, and every one checks before its first write, the balances the bank would
-find short included): `is_sender_allowed(da)` (known and active), `is_sender_known`,
-`sender_balance`, `sequencer_address`, `preferred_sequencer` (the preferred sequencer if still
-registered), `escrowed`, `minimum_bond`; `remove_part_of_the_stake(da, amount, beneficiary)`
-(stake down, SEL to the beneficiary); `reserve_part_of_the_stake(da, amount, holder)` (stake down,
-escrow entry, no transfer; a holder with an entry is `escrow_holder_in_use`, upstream
-`assert!`ed); `retrieve_funds_from_escrow(holder, needed, recipient, beneficiary)` (`needed` to the
-beneficiary, the rest to the recipient, then the entry is deleted: P6-11); `refund_all_reserved_gas(holder,
-recipient)` (the whole entry to the recipient; no entry is a no-op, upstream's); `add_to_stake(da,
-amount, from)` (any state of sequencer, so a refund lands during a pending withdrawal);
-`slash_sequencer(da)` (removes the sequencer, clears the preferred sequencer if it is this one,
-and **burns the stake**: SEL goes to the bank's module account and is burned there, so the supply
-falls and the account ends as it was; P6-18: upstream left it in the registry's account for good).
-The slashed sequencer's escrow entries are untouched: they belong to its deferred blobs. None of
-these accepts the registry's own account as payer or payee (`registry_account_as_holder`): the
-transfer would move nothing while the records changed.
+state, read and write, and every one checks before its first write, the balances the bank would find
+short included): `is_sender_allowed(da)` (known and active), `is_sender_known`, `sender_balance`,
+`sequencer_address`, `preferred_sequencer` (the preferred sequencer if still registered and active:
+`None` from `InitiateWithdrawal` on; `Withdraw` leaves the stored item, so registering the same DA
+address again makes it preferred again, as upstream, and a slash deletes it), `escrowed`,
+`minimum_bond`; `remove_part_of_the_stake(da, amount, beneficiary)` (stake down, SEL to the
+beneficiary); `burn_part_of_the_stake(da, amount)` (stake down, the SEL burned as in a slash, for
+Phase 8's blob decoding cost: upstream paid it to the registry's own account, where it was stranded;
+no SEL is ever stranded there); `reserve_part_of_the_stake(da, amount, holder)` (stake down, escrow
+entry, no transfer; a holder with an entry is `escrow_holder_in_use`, upstream `assert!`ed);
+`retrieve_funds_from_escrow(holder, needed, recipient, beneficiary)` (`needed` to the beneficiary,
+the rest to the recipient, then the entry is deleted: P6-11);
+`refund_all_reserved_gas(holder, recipient)` (the whole entry to the recipient; no entry is a no-op,
+upstream's); `add_to_stake(da, amount, from)` (any state of sequencer, so a refund lands during a
+pending withdrawal); `slash_sequencer(da)` (removes the sequencer, clears the preferred sequencer if
+it is this one, and **burns the stake**: SEL goes to the bank's module account and is burned there,
+so the supply falls and the account ends as it was; P6-18: upstream left it in the registry's
+account for good). The slashed sequencer's escrow entries are untouched: they belong to its deferred
+blobs. None of these accepts the registry's own account as payer or payee
+(`registry_account_as_holder`): the transfer would move nothing while the records changed.
 
 ## Checking
 

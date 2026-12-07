@@ -59,7 +59,8 @@ pub enum CallMessage<S: Spec> {
         da_address: DaAddress<S>,
     } = 2,
     /// Pays the stake out to the sender (the rollup address) once the withdrawal is ready, and
-    /// removes the sequencer.
+    /// removes the sequencer. A preferred sequencer's `preferred_sequencer` item stays (upstream's;
+    /// only a slash clears it): registering the same DA address again makes it preferred again.
     Withdraw {
         /// The DA address of the sequencer.
         da_address: DaAddress<S>,

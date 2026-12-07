@@ -259,6 +259,7 @@ fn error_details() {
             SequencerRegistryError::MinimumBondUnset,
             "minimum_bond_unset",
         ),
+        (SequencerRegistryError::MinimumBondZero, "minimum_bond_zero"),
         (SequencerRegistryError::SlotOverflow, "slot_overflow"),
         (
             SequencerRegistryError::RegistryAccountAsHolder,

@@ -660,7 +660,8 @@ fn slash_burns_the_stake() {
     assert_eq!(known(&mut runner, 5), None);
     assert_eq!(balance(&mut runner, user(U)), 10_000 - 600);
 
-    // The preferred sequencer, slashed: cleared.
+    // The preferred sequencer, slashed: counts as none (that the raw item is deleted too is
+    // checked in `src/tests.rs`: the reader filters unknown sequencers anyway).
     runner
         .transact(|rt, state| rt.sequencer_registry.slash_sequencer(&da(0), state))
         .unwrap();
@@ -671,7 +672,6 @@ fn slash_burns_the_stake() {
     assert_eq!(after.stakes, [None, None]);
     assert_eq!(after.preferred, None);
     runner.query(|rt, state| {
-        // The stored preferred address is gone, not just hidden.
         assert_eq!(
             rt.sequencer_registry.is_sender_allowed(&da(0), state),
             Err(NotAllowed::NotRegistered)
@@ -742,6 +742,96 @@ fn slash_of_an_unknown_sequencer_is_an_error() {
     fails_cleanly(&mut runner, not_registered(9), |rt, state| {
         rt.sequencer_registry.slash_sequencer(&da(9), state)
     });
+}
+
+// -------------------------------------------------------------------------------------------
+// burn_part_of_the_stake
+
+/// Review finding 6 (S8): the stake, the registry's account and the SEL supply fall by exactly
+/// `amount`; the bank's module account ends where it began, other stakes are untouched, and the
+/// registry's account still holds the sum of the stakes and the escrow. Fails without the burn
+/// (a payment to the registry's account instead): the registry's balance and supply would stay.
+#[test]
+fn burn_part_of_the_stake_burns_exactly_the_amount() {
+    let mut runner = with_u();
+    runner
+        .transact(|rt, state| {
+            rt.sequencer_registry
+                .reserve_part_of_the_stake(&da(5), amount(100), holder(1), state)
+        })
+        .unwrap();
+    let before = snap(&mut runner);
+    runner
+        .transact(|rt, state| {
+            rt.sequencer_registry
+                .burn_part_of_the_stake(&da(5), amount(150), state)
+        })
+        .unwrap();
+    let after = snap(&mut runner);
+    assert_eq!(after.stakes, [Some(GENESIS_BOND), Some(350)]);
+    assert_eq!(after.registry, before.registry - 150);
+    assert_eq!(after.supply, before.supply - 150);
+    assert_eq!(after.bank_account, before.bank_account);
+    assert_eq!(after.escrow, [Some(100), None]);
+    assert_eq!(after.preferred, Some(da(0)));
+    // The registry's account holds the stakes and the escrow, exactly.
+    assert_eq!(after.registry, GENESIS_BOND + 350 + 100);
+    // The whole remaining stake, down to zero, may be burned.
+    runner
+        .transact(|rt, state| {
+            rt.sequencer_registry
+                .burn_part_of_the_stake(&da(5), amount(350), state)
+        })
+        .unwrap();
+    assert_eq!(snap(&mut runner).stakes[1], Some(0));
+}
+
+/// Review finding 6 (S8): `amount` 0 succeeds and changes nothing (as `remove_part_of_the_stake`).
+#[test]
+fn burn_part_of_the_stake_of_zero_changes_nothing() {
+    let mut runner = with_u();
+    let before = snap(&mut runner);
+    runner
+        .transact(|rt, state| {
+            rt.sequencer_registry
+                .burn_part_of_the_stake(&da(5), amount(0), state)
+        })
+        .unwrap();
+    assert_eq!(snap(&mut runner), before);
+}
+
+/// Review finding 6 (S8): an unknown sequencer, a pending withdrawal and a stake below the amount
+/// are errors that write nothing.
+#[test]
+fn burn_part_of_the_stake_errors_write_nothing() {
+    let mut runner = with_u();
+    fails_cleanly(&mut runner, not_registered(9), |rt, state| {
+        rt.sequencer_registry
+            .burn_part_of_the_stake(&da(9), amount(1), state)
+    });
+    fails_cleanly(
+        &mut runner,
+        SequencerRegistryError::StakeTooLow {
+            da_address: da(5).to_string(),
+            stake: amount(600),
+            amount: amount(601),
+        },
+        |rt, state| {
+            rt.sequencer_registry
+                .burn_part_of_the_stake(&da(5), amount(601), state)
+        },
+    );
+    start_withdrawal(&mut runner, 5);
+    fails_cleanly(
+        &mut runner,
+        SequencerRegistryError::NotActive {
+            da_address: da(5).to_string(),
+        },
+        |rt, state| {
+            rt.sequencer_registry
+                .burn_part_of_the_stake(&da(5), amount(1), state)
+        },
+    );
 }
 
 // -------------------------------------------------------------------------------------------

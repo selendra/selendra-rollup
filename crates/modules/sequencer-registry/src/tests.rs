@@ -319,3 +319,81 @@ fn a_bank_state_error_stays_a_state_error() {
         AddToStakeError::Bank { error: cause }
     );
 }
+
+/// Review finding 1 (S8): slashing the preferred sequencer deletes the raw `preferred_sequencer`
+/// item. `preferred_sequencer()` filters unknown sequencers, so only the item itself shows the
+/// delete. Fails without it: the item would still name the slashed sequencer.
+#[test]
+fn slashing_the_preferred_sequencer_clears_the_raw_item() {
+    let mut runner = runner();
+    runner
+        .transact(|rt, state| {
+            assert_eq!(
+                rt.sequencer_registry
+                    .preferred_sequencer
+                    .get(state)
+                    .unwrap(),
+                Some(da(0))
+            );
+            rt.sequencer_registry.slash_sequencer(&da(0), state)?;
+            assert_eq!(
+                rt.sequencer_registry
+                    .preferred_sequencer
+                    .get(state)
+                    .unwrap(),
+                None
+            );
+            Ok::<_, SequencerRegistryError>(())
+        })
+        .unwrap();
+}
+
+/// Review finding 1 (S8): slashing another sequencer leaves the raw `preferred_sequencer` item.
+#[test]
+fn slashing_another_sequencer_leaves_the_raw_preferred_item() {
+    let mut runner = runner();
+    runner
+        .transact(|rt, state| {
+            rt.sequencer_registry
+                .register(&da(5), Amount::new(600), &ctx(2, 5), state)?;
+            rt.sequencer_registry.slash_sequencer(&da(5), state)?;
+            assert_eq!(
+                rt.sequencer_registry
+                    .preferred_sequencer
+                    .get(state)
+                    .unwrap(),
+                Some(da(0))
+            );
+            Ok::<_, SequencerRegistryError>(())
+        })
+        .unwrap();
+}
+
+/// Review finding 2 (S8): a failed state access inside the bond transfer (here: out of gas) is
+/// `State` in `register`'s result, not a `Bank` error wrapping it (P5-58). The gas limit is what a
+/// call that fails just before the transfer (a bond below the minimum) uses, so the transfer's
+/// first access runs out. Fails if `register` mapped the bank error without `from_bank`.
+#[test]
+fn register_maps_a_failed_bank_access_to_state() {
+    let mut runner = runner();
+    let early = runner.call_module::<SequencerRegistry<S>>(
+        crate::CallMessage::Register {
+            da_address: da(5),
+            amount: Amount::new(499),
+        },
+        &ctx(2, 5),
+    );
+    let used: [u64; 2] = early.gas_used.into();
+    runner.set_gas(
+        <S as Spec>::Gas::from(used),
+        <<S as Spec>::Gas as Gas>::Price::from([Amount::new(1); 2]),
+    );
+    let result = runner.query(|rt, state| {
+        rt.sequencer_registry
+            .register(&da(5), Amount::new(600), &ctx(2, 5), state)
+    });
+    assert!(
+        matches!(result, Err(SequencerRegistryError::State { .. })),
+        "{result:?}"
+    );
+}

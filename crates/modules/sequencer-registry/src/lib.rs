@@ -247,8 +247,14 @@ impl<S: Spec> SequencerRegistry<S> {
             .map_err(SequencerRegistryError::state)
     }
 
-    /// The preferred sequencer's DA and rollup addresses, if one is set and still registered (a
-    /// preferred sequencer that left or was slashed counts as none).
+    /// The preferred sequencer's DA and rollup addresses, if one is set, still registered and
+    /// active: one that started its withdrawal, withdrew or was slashed counts as none (upstream:
+    /// "not currently authorized, act like there is no preferred sequencer", but its code only
+    /// checked that the entry exists).
+    ///
+    /// The `preferred_sequencer` item is cleared by a slash only, not by [`CallMessage::Withdraw`]
+    /// (upstream's): a preferred sequencer that withdrew and registers the same DA address again
+    /// is preferred again, as upstream; a slashed one is not.
     ///
     /// # Errors
     /// A read failed.
@@ -265,6 +271,7 @@ impl<S: Spec> SequencerRegistry<S> {
         };
         Ok(self
             .known_sequencer(&da_address, state)?
+            .filter(|sequencer| sequencer.balance_state.is_active())
             .map(|sequencer| (da_address, sequencer.address)))
     }
 

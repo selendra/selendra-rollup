@@ -39,6 +39,10 @@ pub enum SequencerRegistryError {
     /// corrupt (upstream's error was "no minimum bond set").
     #[error("the minimum bond is not set (genesis sets it): the state is corrupt")]
     MinimumBondUnset,
+    /// The minimum bond in the genesis configuration is zero: `Register { amount: 0 }` would then
+    /// make an active sequencer with no stake.
+    #[error("the minimum bond must be at least 1")]
+    MinimumBondZero,
     /// The bond is below the minimum (at registration, or at genesis).
     #[error("the bond {amount} is below the minimum {minimum_bond}")]
     BondTooSmall {

@@ -136,8 +136,8 @@ pub enum InvalidFeeParams {
 ///    registers: a smaller limit would disable it).
 ///
 /// A later runtime that tightens a rule (a higher [`MIN_MAX_TX_GAS`] or
-/// [`MIN_MAX_FORCED_TX_GAS`], a lower [`MAX_MIN_BASE_FEE_PER_GAS`]) needs a state migration, or a release that rewrites the stored
-/// value, in the same upgrade: the stored `Scheduled<FeeParams>` is decoded through the
+/// [`MIN_MAX_FORCED_TX_GAS`], a lower [`MAX_MIN_BASE_FEE_PER_GAS`]) needs a state migration, or a
+/// release that rewrites the stored value, in the same upgrade: the stored `Scheduled<FeeParams>` is decoded through the
 /// validating borsh decoder, so a stored value that breaks the new rule would make every read
 /// fail, and `SetFeeParams` (which reads it first) could not repair it. The same holds for every
 /// validated type stored in state.
