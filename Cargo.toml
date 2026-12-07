@@ -5,12 +5,15 @@ resolver = "2"
 members = [
     "crates/adapters/mock-da",
     "crates/adapters/mock-zkvm",
+    "crates/capabilities",
     "crates/db",
     "crates/interface",
     "crates/macros",
     "crates/modules-api",
+    "crates/modules/accounts",
     "crates/modules/bank",
     "crates/modules/governance",
+    "crates/modules/uniqueness",
     "crates/primitives",
     "crates/rockbound",
     "crates/state",
@@ -47,7 +50,9 @@ mem_forget = "deny"
 
 [workspace.dependencies]
 # Add `selendra-<name> = { path = "crates/<name>", default-features = false }` with each new crate.
+selendra-accounts = { path = "crates/modules/accounts", default-features = false }
 selendra-bank = { path = "crates/modules/bank", default-features = false }
+selendra-capabilities = { path = "crates/capabilities", default-features = false }
 selendra-db = { path = "crates/db", default-features = false }
 selendra-governance = { path = "crates/modules/governance", default-features = false }
 selendra-interface = { path = "crates/interface", default-features = false }
@@ -57,6 +62,7 @@ selendra-mock-zkvm = { path = "crates/adapters/mock-zkvm", default-features = fa
 selendra-modules-api = { path = "crates/modules-api", default-features = false }
 selendra-primitives = { path = "crates/primitives", default-features = false }
 selendra-state = { path = "crates/state", default-features = false }
+selendra-uniqueness = { path = "crates/modules/uniqueness", default-features = false }
 # Vendored (Apache-2.0) with fixes: crates/rockbound/README.md.
 rockbound = { path = "crates/rockbound" }
 

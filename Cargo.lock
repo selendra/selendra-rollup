@@ -2740,6 +2740,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "selendra-accounts"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "arbitrary",
+ "borsh",
+ "schemars 1.2.3",
+ "selendra-accounts",
+ "selendra-interface",
+ "selendra-modules-api",
+ "selendra-primitives",
+ "selendra-state",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "selendra-bank"
 version = "0.1.0"
 dependencies = [
@@ -2756,6 +2774,20 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "selendra-capabilities"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "selendra-accounts",
+ "selendra-capabilities",
+ "selendra-interface",
+ "selendra-modules-api",
+ "selendra-primitives",
+ "selendra-state",
+ "selendra-uniqueness",
 ]
 
 [[package]]
@@ -2936,6 +2968,23 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "test-strategy",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "selendra-uniqueness"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "arbitrary",
+ "borsh",
+ "proptest",
+ "selendra-interface",
+ "selendra-modules-api",
+ "selendra-state",
+ "selendra-uniqueness",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 

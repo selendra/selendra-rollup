@@ -1,0 +1,49 @@
+[package]
+name = "selendra-capabilities"
+description = "Selendra's capabilities: AccountsAuthorizer, the transaction authorizer over the accounts and uniqueness modules."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+selendra-accounts = { workspace = true }
+# `Bytes` and the DA types.
+selendra-interface = { workspace = true }
+selendra-modules-api = { workspace = true }
+# The accessor traits and the `User` namespace.
+selendra-state = { workspace = true }
+selendra-uniqueness = { workspace = true }
+
+# The self dev-dependency turns on `test-utils` only, never `native`: the tests also build and run
+# in the guest configuration (`make guest`).
+[dev-dependencies]
+selendra-capabilities = { path = ".", features = ["test-utils"] }
+# The test users' public keys (`Ed25519PublicKey`, `EthereumPublicKey`).
+selendra-primitives = { workspace = true }
+
+[features]
+default = []
+# Node-only code (never in the zk guest).
+native = [
+    "selendra-accounts/native",
+    "selendra-modules-api/native",
+    "selendra-uniqueness/native",
+]
+# `arbitrary::Arbitrary` for the types of the crates below.
+arbitrary = [
+    "selendra-accounts/arbitrary",
+    "selendra-modules-api/arbitrary",
+    "selendra-uniqueness/arbitrary",
+]
+# Test support. Never in a node or guest build.
+test-utils = [
+    "selendra-accounts/test-utils",
+    "selendra-modules-api/test-utils",
+    "selendra-uniqueness/test-utils",
+]
+
+[lints]
+workspace = true

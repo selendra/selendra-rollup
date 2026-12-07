@@ -410,6 +410,37 @@ fn query_drops_writes() {
     assert_eq!(total(&mut runner), Some(5));
 }
 
+/// `transact` keeps the working set's writes when the closure returns `Ok`, and drops them when
+/// it returns `Err` (a `query` drops them always), whatever the closure returns with.
+#[test]
+fn transact_keeps_writes_only_on_ok() {
+    let mut runner = runner(5);
+    let root = runner.root();
+
+    let error = runner
+        .transact(|rt, state| {
+            rt.tally.total.set(&99, state).unwrap();
+            Err::<(), _>("refused")
+        })
+        .unwrap_err();
+    assert_eq!(error, "refused");
+    assert_eq!(total(&mut runner), Some(5));
+
+    let value = runner
+        .transact(|rt, state| {
+            rt.tally.total.set(&42, state).unwrap();
+            Ok::<_, &str>("kept")
+        })
+        .unwrap();
+    assert_eq!(value, "kept");
+    assert_eq!(total(&mut runner), Some(42));
+    // The writes are in the block's state, as a call's are: the root changes with the next block.
+    assert_eq!(runner.root(), root);
+    runner.next_block();
+    assert_ne!(runner.root(), root);
+    assert_eq!(total(&mut runner), Some(42));
+}
+
 /// The address helpers: 28 bytes are a `Standard` address, 20 a `Vm` one.
 #[test]
 fn address_helpers() {

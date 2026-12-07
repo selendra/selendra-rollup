@@ -14,12 +14,13 @@ clippy:
 # output matches the regex (a bare `! cargo tree ... | grep ...` passes when `cargo tree` fails).
 tree_lacks = tree="$$(cargo tree $(1))" && ! printf '%s\n' "$$tree" | grep -E '$(2)'
 
-# The runtime's module crates (`crates/modules/*`, Phase 6), checked like `selendra-modules-api`:
+# The runtime's module crates (`crates/modules/*`, Phase 6) and `selendra-capabilities`, checked
+# like `selendra-modules-api`:
 # lint and tests in the guest configuration (`guest`), 32-bit tests in both configurations
 # (`test32`), doctests without default features (`doctest-codes`). Each has `native`,
 # `arbitrary` and `test-utils` features and a self dev-dependency turning on `test-utils` only.
 # Add each crate here when it is written (`crates/modules/README.md`).
-MODULE_CRATES := selendra-governance selendra-bank
+MODULE_CRATES := selendra-governance selendra-bank selendra-accounts selendra-uniqueness selendra-capabilities
 comma := ,
 # One recipe line per crate: `$(call each_module,<name of a per-crate command below>)`.
 define each_module

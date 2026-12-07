@@ -1,0 +1,42 @@
+[package]
+name = "selendra-accounts"
+description = "Selendra's accounts module: which credentials may act as which addresses (explicit entries, the credential lifecycle calls) and the admission rule that resolves a transaction's sender."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+arbitrary = { workspace = true, optional = true }
+borsh = { workspace = true }
+schemars = { workspace = true }
+# `CredentialId`.
+selendra-interface = { workspace = true }
+selendra-modules-api = { workspace = true }
+# The state containers (`StateMap`, `StateValue`) and the accessor traits.
+selendra-state = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+# The self dev-dependency turns on `test-utils` only, never `native`: the tests also build and run
+# in the guest configuration (`make guest`).
+[dev-dependencies]
+selendra-accounts = { path = ".", features = ["test-utils"] }
+# The test users' public keys (`Ed25519PublicKey`, `EthereumPublicKey`).
+selendra-primitives = { workspace = true }
+# The genesis configuration's JSON and the errors' codes.
+serde_json = { workspace = true }
+
+[features]
+default = []
+# Node-only code (never in the zk guest); it also keeps emitted events.
+native = ["selendra-modules-api/native"]
+# `arbitrary::Arbitrary` for this crate's types (the round-trip tests).
+arbitrary = ["dep:arbitrary", "selendra-modules-api/arbitrary"]
+# Test support. Never in a node or guest build.
+test-utils = ["selendra-modules-api/test-utils"]
+
+[lints]
+workspace = true

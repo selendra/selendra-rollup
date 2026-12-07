@@ -40,9 +40,9 @@ jobs:
   # The zk guest builds without `native`: lint that configuration, and make sure no OS
   # randomness (`getrandom`) reaches it. `--all-targets` and tests for `selendra-state`, the
   # mocks, `selendra-modules-api` (the derives' integration tests included) and the runtime's
-  # module crates (`MODULE_CRATES` in the Makefile); the other crates' tests turn `native` on
-  # through a self dev-dependency, while modules-api's and the module crates' turn on only
-  # `test-utils`. `selendra-macros` is a host-only proc-macro crate.
+  # module crates and the capabilities crate (`MODULE_CRATES` in the Makefile); the other
+  # crates' tests turn `native` on through a self dev-dependency, while modules-api's and the
+  # module crates' turn on only `test-utils`. `selendra-macros` is a host-only proc-macro crate.
   guest:
     runs-on: ubuntu-24.04
     if: hashFiles('crates/**/Cargo.toml') != ''

@@ -45,7 +45,8 @@ impl<S: Spec, R> TestRuntime<S> for R where
 ///   the storage (a new root), advances the rollup height and the visible slot number by one
 ///   ([`MockKernel`]) and starts the next (`begin_rollup_block_hook`, with the new root);
 /// - [`query`](Self::query) reads state through the runtime, on a working set whose writes are
-///   dropped.
+///   dropped; [`transact`](Self::transact) is the same but keeps the writes if the closure
+///   returns `Ok`.
 ///
 /// Not an STF: no batches, no authentication, no gas reservation or refund (no capabilities), no
 /// blob selection, no finalize hook. Module tests use it for what a module does with its calls,
@@ -231,6 +232,31 @@ where
         let finalized = state.finalize(Err::<(), _>(()));
         self.checkpoint = Some(finalized.scratchpad.commit());
         value
+    }
+
+    /// Runs `f` on the runtime and a working set over the current state (with the runner's gas
+    /// limit), like [`query`](Self::query), but keeps the working set's writes when `f` returns
+    /// `Ok` and no state access failed (the same finalize and commit as [`call`](Self::call));
+    /// they are dropped otherwise. For a test that sets state up or runs a module's functions
+    /// (not calls) that write, which no call exposes. No transaction hooks run, and the events
+    /// `f` emitted are dropped.
+    ///
+    /// `f`'s own result is returned either way, so a failed access that `f` ignored and
+    /// returned `Ok` for drops the writes without telling.
+    ///
+    /// # Errors
+    /// What `f` returns.
+    pub fn transact<T, E>(
+        &mut self,
+        f: impl FnOnce(&mut R, &mut WorkingSet<S>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let scratchpad = TxScratchpad::new(self.take_checkpoint());
+        let meter = BasicGasMeter::new_with_gas(self.gas_limit, self.gas_price);
+        let mut state = WorkingSet::new(scratchpad, meter);
+        let result = f(&mut self.runtime, &mut state);
+        let finalized = state.finalize(result.as_ref().map(|_| ()).map_err(|_| ()));
+        self.checkpoint = Some(finalized.scratchpad.commit());
+        result
     }
 
     /// Ends the current block and starts the next (see [`TestRunner`]).

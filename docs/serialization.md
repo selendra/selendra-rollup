@@ -1105,6 +1105,92 @@ the value; JSON `{"current": …, "next": null | {"at": 10, "value": …}}`, unk
 rejected. A change is scheduled at least one block ahead, so every reader within a block sees
 one value.
 
+### `accounts` (3)
+
+| Item | Name | Key → value |
+|---|---|---|
+| 0 | `account_owners` | `AccountOwnerKey { address, credential_id }` → `bool` |
+| 1 | `enable_custom_account_mappings` | `bool` (set at genesis, never changed) |
+
+- **Entries.** The key is the address's borsh (`MultiAddressEvm`: tag `0` `Standard` then 28 bytes,
+  tag `1` `Vm` then 20), then the 32 bytes of the `CredentialId`; its string form is
+  `{address}/{credential_id}`. A value `true`: the credential may act as the address; `false`: it
+  was revoked (the default path is closed too); no entry: never touched. Only genesis and the
+  calls write entries.
+- **Admission** (`Accounts::resolve_sender`; the flag does not gate it): with no address
+  override, the credential's default address unless the entry for `(default, id)` is `false`; with
+  an override `x`, `x` if the entry for `(x, id)` is `true`, else rejected. `Some(default)` is not
+  `None`: it needs an explicit entry.
+- **The caller's own canonical pair** is the only pair the calls know without an entry: the default
+  address of the credential that signed (`AccountAddress::default_for`) and that credential's id.
+  A call never derives an address from a `CredentialId`.
+
+| Tag | Call | Fields (JSON names) |
+|---|---|---|
+| 0 | `InsertCredentialId` | the `credential_id` (a newtype: `{"insert_credential_id": "0x…"}`) |
+| 1 | `AddCredentialToAddress` | `address` (the sender), `credential_id` |
+| 2 | `RemoveCredentialFromAddress` | `address` (the sender), `credential_id` |
+| 3 | `RotateCredentialOnAddress` | `address` (the sender), `old_credential_id`, `new_credential_id` |
+
+Tag 4 is free (`CreateSyntheticAddress`, Later). Every call checks the flag first
+(`custom_mappings_disabled`), then the sender (`not_owner`), then its own conditions
+(`already_authorized`, `already_revoked`, `same_credential`), then writes: a failed call writes
+nothing. Removing a pair with no entry writes `false`; removing the last credential leaves the
+address unusable (no orphan guard).
+
+Gas: besides the state accesses and the event, a call whose check finds no entry for the pair
+derives the caller's canonical pair (calls 0, 1, 3, for the new credential), and for a secp256k1
+caller charges `pubkey_decode.secp256k1` first (the point decompression and keccak256 that
+cost covers); ed25519 and multisig callers, pairs with an entry and removals pay nothing extra.
+Out of gas fails the call (nothing written).
+
+Events (borsh: declaration order): `CredentialAdded { address, credential_id }`,
+`CredentialRemoved { address, credential_id }`, `CredentialRotated { address, old_credential_id,
+new_credential_id }` (upstream's `authorizer_address` is dropped: it equalled `address`). Genesis:
+`{"accounts": [{"address": "sel1…", "credential_id": "0x…"}, …], "enable_custom_account_mappings":
+true}`, strict, the flag required; entries need the flag, and a pair listed twice is an error.
+Errors: `{"error_code": "custom_mappings_disabled" | "mappings_flag_unset" | "not_owner" |
+"already_authorized" | "already_revoked" | "same_credential" | "override_not_authorized" |
+"default_address_revoked" | "genesis_entries_while_disabled" | "genesis_duplicate_entry" |
+"state", …}`.
+
+### `uniqueness` (4)
+
+| Item | Name | Key → value |
+|---|---|---|
+| 0 | `generations` | `CredentialId` → `BTreeMap<u64, BTreeSet<TxHash>>` (hashes by generation) |
+| 1 | `nonces` | `CredentialId` → `u64` (the nonce the next `Nonce` transaction carries) |
+| 2 | `window` | `CredentialId` → `Window` |
+
+No calls and no events. Everything is keyed by the credential id, for every address the
+credential acts as. `UniquenessData` (a transaction's `Nonce`, `Generation` or `Window`, above)
+selects the mode; the constants are `PAST_TRANSACTION_GENERATIONS` 5000,
+`PAST_TRANSACTIONS_WINDOW` 1000, `MAX_STORED_TX_HASHES_PER_CREDENTIAL` 1700 (at most `1700 × 44 +
+4` bytes, about 75 KB, per credential).
+
+- **`Window`**: borsh `start_nonce` (`u64` LE), then `bits` (`u32` LE length, then the bytes: the
+  same bytes as upstream's `VecDeque<u8>`). Byte `j`, bit `i` (least significant first) is nonce
+  `start_nonce + 8j + i`. Invariants, kept by the writes and not enforced on decoding (a read
+  treats an out-of-range index as unseen): `start_nonce % 8 == 0`, at most `ceil(1000 / 8) = 125`
+  bytes. A nonce at or above `start_nonce + 1000` moves the window: the new start is
+  `round_up_8(nonce - 999)` and the bytes below it are dropped.
+- **Generations**: a map length, then per generation its `u64` LE key and a set of 32-byte hashes
+  (a length, then the hashes in order; borsh rejects an unsorted or repeated one). The hash is the
+  transaction's non-malleable one.
+- **Nonce**: the stored nonce, zero if none; the check needs it equal (at least, when the
+  sequencer warms up its cache), and marking adds one. At `u64::MAX` it is `nonce_exhausted`.
+- **Limits.** A generation above `max(latest × 2, latest + 5000 + 1)` is too far ahead, and one
+  below `latest - 4999` is too old; a credential with nothing stored accepts any generation. A
+  window nonce above `max(2 × highest seen, 1000)` is too far ahead (with none seen: 1000, so a
+  first nonce near `u64::MAX` is rejected).
+- **Check and mark.** `mark_tx_attempted` re-runs the check on the value it read and returns its
+  error instead of writing: a check that passes means the mark succeeds, and neither panics.
+
+Errors: `{"error_code": "bad_nonce" | "nonce_exhausted" | "generation_too_far_ahead" |
+"generation_too_old" | "duplicate_transaction" | "generation_full" | "generation_exhausted" |
+"window_nonce_too_far_ahead" | "window_nonce_outdated" | "window_nonce_duplicate" |
+"window_corrupt" | "state", "credential_id": …, …numbers}`.
+
 ## Checking
 
 - `make test` (`cargo test --workspace --all-features`) — unit tests, including known-answer
