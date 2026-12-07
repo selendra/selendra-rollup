@@ -47,7 +47,9 @@ pub use call::CallMessage;
 pub use error::FeeParamsError;
 pub use event::Event;
 pub use genesis::FeeParamsConfig;
-pub use params::{FeeParams, InvalidFeeParams, MAX_MIN_BASE_FEE_PER_GAS, MIN_MAX_TX_GAS};
+pub use params::{
+    FeeParams, InvalidFeeParams, MAX_MIN_BASE_FEE_PER_GAS, MIN_MAX_FORCED_TX_GAS, MIN_MAX_TX_GAS,
+};
 use selendra_governance::{Activation, Governance, Scheduled};
 use selendra_interface::common::RollupHeight;
 use selendra_interface::da::DaSpec;

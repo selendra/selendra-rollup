@@ -66,7 +66,7 @@ pub fn other_params() -> Params {
     FeeParams::new(
         GasUnit::from([200_000_000_000, 300_000_000_000]),
         GasUnit::from([20_000_000, 30_000_000]),
-        GasUnit::from([1_000, 2_000]),
+        GasUnit::from([100_000, 200_000]),
         GasPrice::from([Amount::new(5), Amount::new(7)]),
         8,
         3,

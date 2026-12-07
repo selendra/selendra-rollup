@@ -1231,9 +1231,14 @@ validate correctness, not policy; per dimension unless said:
 6. `1 ≤ min_base_fee_per_gas ≤ MAX_MIN_BASE_FEE_PER_GAS = [10^15, 10^15]` (0.001 SEL per gas,
    10^7 × the devnet floor; a placeholder recalibrated with `MIN_MAX_TX_GAS` in Phase 12): a floor
    with no upper bound lets one mistaken call (a units typo, `u128::MAX`) price every transaction
-   above the total supply from the next block on, the admin's fix included.
+   above the total supply from the next block on, the admin's fix included;
+7. `max_forced_tx_gas ≥ MIN_MAX_FORCED_TX_GAS = [100_000, 100_000]` (upstream's
+   `GAS_FORCED_SEQUENCER_REGISTRATION_COST`, defined there and read nowhere; a placeholder until
+   the Phase 12 benchmark): the forced path is how a new sequencer registers
+   (`sequencer_registry`, below), so a smaller limit (even 0) would close the way into the
+   sequencer set. The `InvalidFeeParams` variant is `MaxForcedTxGasBelowMinimum`.
 
-Tightening any rule (a higher `MIN_MAX_TX_GAS`, a lower `MAX_MIN_BASE_FEE_PER_GAS`) needs a state
+Tightening any rule (a higher `MIN_MAX_TX_GAS` or `MIN_MAX_FORCED_TX_GAS`, a lower `MAX_MIN_BASE_FEE_PER_GAS`) needs a state
 migration, or a release that rewrites the stored value, in the same upgrade: the stored
 `Scheduled<FeeParams>` is decoded through the validating borsh decoder, so a stored value that
 breaks the new rule would make every read fail, and `SetFeeParams` (which reads it first) could not
@@ -1294,6 +1299,101 @@ on no input: a zero target, `D` or `E` leaves the fee unchanged (raised to the f
 charges imply. But upstream charges EVM gas only to dimension 0
 (`DEFAULT_GAS_TO_CHARGE_PER_EVM_GAS = [1, 0]`), which conflicts with that reading: flagged for
 Phase 7, to be measured in the Phase 12 benchmark.
+
+### `sequencer_registry` (6)
+
+Holds `bank` (and so `governance`). All stake and escrowed tokens are SEL in the registry's own
+bank account, `TokenHolder::Module(<the module's id>)`.
+
+| Item | Name | Namespace | Key → value |
+|---|---|---|---|
+| 0 | `known_sequencers` | kernel | DA address → `KnownSequencer` |
+| 1 | `preferred_sequencer` | user | the preferred sequencer's DA address (set at genesis only) |
+| 2 | `minimum_bond` | user | `Amount` |
+| 3 | `escrow` | kernel | `DerivedHolder` → `Amount`: how much of the registry's SEL is escrowed for each holder (a deferred blob's reserved stake) |
+
+The key of item 0 is the DA layer's address type (the mock's: 32 bytes; JSON `"0x…"`). Phase 9:
+the DA layer's address type must be the canonical form the layer reports as a blob's sender.
+
+- **`KnownSequencer`**: borsh `address` (the rollup address), `balance` (`u128` LE, the stake),
+  `balance_state`: tag `0` `Active`, or tag `1` `PendingWithdrawal` then `ready_at` (a visible slot
+  number, `u64` LE). JSON: `{"address": "sel1…", "balance": "1000", "balance_state": "active"}`, or
+  `"balance_state": {"pending_withdrawal": {"ready_at": 300}}`; no unknown fields.
+- **The stake and the escrow** add up: the registry's account holds exactly the sum of the stakes
+  and the sum of the escrow entries (a supply-invariant test).
+
+| Tag | Call | JSON |
+|---|---|---|
+| 0 | `Register { da_address, amount }` | `{"register": {"da_address": "0x…", "amount": "1000"}}` |
+| 1 | `Deposit { da_address, amount }` | `{"deposit": {…}}` |
+| 2 | `InitiateWithdrawal { da_address }` | `{"initiate_withdrawal": {"da_address": "0x…"}}` |
+| 3 | `Withdraw { da_address }` | `{"withdraw": {"da_address": "0x…"}}` |
+
+borsh: the tag, the 32-byte DA address, then (calls 0 and 1) the amount (`u128` LE).
+
+- **The DA-address binding (P6-17).** `Register`'s `da_address` must be the DA address of the blob
+  that carries the call (`Context::sequencer_da_address`; `da_address_not_sender`), so the DA
+  layer's signature proves the owner of the address registers it. Upstream took any address:
+  anyone could register someone else's DA address with their own rollup address and bond, and the
+  owner could not register it (`already_registered`) while the squatter collected the rewards of
+  the owner's batches. A new sequencer registers by posting its own blob (Phase 8's forced path,
+  which runs the call under `max_forced_tx_gas ≥ MIN_MAX_FORCED_TX_GAS`) or at genesis; it can no
+  longer register through another sequencer's batch.
+- **One key, one registration (D7).** The registry is keyed by DA address alone and relies on no
+  rollup-address or credential uniqueness (one rollup address may own several DA registrations,
+  as upstream). With the binding, a DA address is registered only by the holder of its DA key, so
+  no ed25519 prime-order check is needed (the mixed-order note on `Ed25519PublicKey`).
+- **Order of checks.** `Register`: the binding, not registered yet (`already_registered`), the
+  minimum bond set (`minimum_bond_unset`) and `amount ≥ minimum_bond` (`bond_too_small`), then
+  the transfer, then the write. `Deposit`, `InitiateWithdrawal`, `Withdraw`: registered
+  (`not_registered`), the sender is the registered rollup address (`sender_mismatch`), then the
+  call's own checks, the transfer, the write. `Deposit` re-activates a pending withdrawal
+  (`balance_overflow` if the stake would pass `u128::MAX`). `InitiateWithdrawal` not in a batch of
+  the sequencer's own DA address (`cannot_withdraw_during_own_batch`), only when active
+  (`withdrawal_already_pending`): `ready_at = current visible slot + 121`
+  (`DEFERRED_SLOTS_COUNT = 120`, plus one; Phase 8's blob storage uses the same constant;
+  `slot_overflow` if the sum passes `u64::MAX`, upstream panicked). `Withdraw` needs a pending
+  withdrawal (`no_pending_withdrawal`) and `ready_at ≤` the current visible slot
+  (`withdrawal_not_ready`, with `ready_at`), pays the stake to the sender **first**, then deletes
+  the entry (P6-11: upstream deleted, then `expect`ed the payout).
+- **A bank error keeps its cause** (P5-58: upstream reported every transfer failure as
+  "insufficient funds"): `{"error_code": "bank", "error": {"error_code": "insufficient_balance",
+  …}}`. A failed state access (out of gas) stays `state`, and the outcome is out of gas.
+- **Events** (borsh: declaration order, tags 0 to 3): `Registered { sequencer, amount }`,
+  `InitiatedWithdrawal { sequencer }`, `Withdrew { sequencer, amount_withdrawn }`, `Deposited {
+  sequencer, amount }` (`sequencer` is the rollup address; upstream's `Deposited.amount` was a
+  bare `u128`). The functions below emit none.
+- **Genesis**: `{"seq_rollup_address": "sel1…", "seq_da_address": "0x…", "seq_bond": "1000",
+  "minimum_bond": "500", "is_preferred_sequencer": true}`, strict, all five required. The bond
+  is moved from `seq_rollup_address` through the bank (a bank error fails genesis: the bank comes
+  first in the runtime) and must be at least `minimum_bond` (`bond_too_small`; upstream wrote the
+  minimum after registering, so the genesis sequencer skipped it).
+- **Errors**: `{"error_code": "da_address_not_sender" | "already_registered" |
+  "minimum_bond_unset" | "bond_too_small" | "not_registered" | "sender_mismatch" |
+  "balance_overflow" | "cannot_withdraw_during_own_batch" | "withdrawal_already_pending" |
+  "no_pending_withdrawal" | "withdrawal_not_ready" | "slot_overflow" | "not_active" |
+  "stake_too_low" | "escrow_holder_in_use" | "escrow_not_found" | "escrow_too_low" |
+  "registry_account_as_holder" | "bank" | "state", …}`; `AddToStakeError` (`sequencer_not_registered` |
+  `balance_overflow` | `registry_account_as_payer` | `bank` | `state`) and `NotAllowed`
+  (`not_registered` | `not_active` | `state`) are separate.
+
+**Functions for other modules** (Phase 8 wires them; they run on an accessor of user and kernel
+state, read and write, and every one checks before its first write, the balances the bank would
+find short included): `is_sender_allowed(da)` (known and active), `is_sender_known`,
+`sender_balance`, `sequencer_address`, `preferred_sequencer` (the preferred sequencer if still
+registered), `escrowed`, `minimum_bond`; `remove_part_of_the_stake(da, amount, beneficiary)`
+(stake down, SEL to the beneficiary); `reserve_part_of_the_stake(da, amount, holder)` (stake down,
+escrow entry, no transfer; a holder with an entry is `escrow_holder_in_use`, upstream
+`assert!`ed); `retrieve_funds_from_escrow(holder, needed, recipient, beneficiary)` (`needed` to the
+beneficiary, the rest to the recipient, then the entry is deleted: P6-11); `refund_all_reserved_gas(holder,
+recipient)` (the whole entry to the recipient; no entry is a no-op, upstream's); `add_to_stake(da,
+amount, from)` (any state of sequencer, so a refund lands during a pending withdrawal);
+`slash_sequencer(da)` (removes the sequencer, clears the preferred sequencer if it is this one,
+and **burns the stake**: SEL goes to the bank's module account and is burned there, so the supply
+falls and the account ends as it was; P6-18: upstream left it in the registry's account for good).
+The slashed sequencer's escrow entries are untouched: they belong to its deferred blobs. None of
+these accepts the registry's own account as payer or payee (`registry_account_as_holder`): the
+transfer would move nothing while the records changed.
 
 ## Checking
 

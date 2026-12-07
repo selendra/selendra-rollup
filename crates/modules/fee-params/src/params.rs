@@ -10,6 +10,13 @@ use serde::{Deserialize, Serialize};
 /// `max_tx_gas`, so a mistaken value near zero would leave no transaction able to change it back.
 pub const MIN_MAX_TX_GAS: [u64; GAS_DIMENSIONS] = [10_000_000, 10_000_000];
 
+/// The least `max_forced_tx_gas` per dimension: 100 000 (upstream's
+/// `GAS_FORCED_SEQUENCER_REGISTRATION_COST`, defined there but read nowhere; a placeholder until
+/// the Phase 12 benchmark). The forced path is how a new sequencer registers (its `Register` call
+/// must be the blob's sender's own, `selendra-sequencer-registry`), so a smaller limit would
+/// disable it: the admin could close the way into the sequencer set by mistake.
+pub const MIN_MAX_FORCED_TX_GAS: [u64; GAS_DIMENSIONS] = [100_000, 100_000];
+
 /// The most `min_base_fee_per_gas` per dimension: 10^15 base units, 0.001 SEL per gas, 10^7
 /// times the devnet floor (a placeholder, recalibrated with [`MIN_MAX_TX_GAS`] in Phase 12). A
 /// floor with no upper bound lets one mistaken call (a units typo, `u128::MAX`) price every
@@ -79,6 +86,18 @@ pub enum InvalidFeeParams {
         /// [`MIN_MAX_TX_GAS`] of the dimension.
         minimum: u64,
     },
+    /// A forced transaction's gas cap is below [`MIN_MAX_FORCED_TX_GAS`].
+    #[error(
+        "dimension {dimension}: max_forced_tx_gas {max_forced_tx_gas} is below the minimum {minimum}"
+    )]
+    MaxForcedTxGasBelowMinimum {
+        /// The gas dimension.
+        dimension: u8,
+        /// The forced transaction gas cap.
+        max_forced_tx_gas: u64,
+        /// [`MIN_MAX_FORCED_TX_GAS`] of the dimension.
+        minimum: u64,
+    },
     /// The base-fee floor is zero (a zero gas price would make transactions free).
     #[error("dimension {dimension}: the minimum base fee per gas must be at least 1")]
     ZeroMinBaseFee {
@@ -112,10 +131,12 @@ pub enum InvalidFeeParams {
 /// 4. `max_forced_tx_gas ≤ max_tx_gas ≤ block_gas_limit`;
 /// 5. `max_tx_gas ≥` [`MIN_MAX_TX_GAS`];
 /// 6. `1 ≤ min_base_fee_per_gas ≤` [`MAX_MIN_BASE_FEE_PER_GAS`] (an unbounded floor could price
-///    every transaction, the admin's fix included, above the total supply).
+///    every transaction, the admin's fix included, above the total supply);
+/// 7. `max_forced_tx_gas ≥` [`MIN_MAX_FORCED_TX_GAS`] (the forced path is how a new sequencer
+///    registers: a smaller limit would disable it).
 ///
-/// A later runtime that tightens a rule (a higher [`MIN_MAX_TX_GAS`], a lower
-/// [`MAX_MIN_BASE_FEE_PER_GAS`]) needs a state migration, or a release that rewrites the stored
+/// A later runtime that tightens a rule (a higher [`MIN_MAX_TX_GAS`] or
+/// [`MIN_MAX_FORCED_TX_GAS`], a lower [`MAX_MIN_BASE_FEE_PER_GAS`]) needs a state migration, or a release that rewrites the stored
 /// value, in the same upgrade: the stored `Scheduled<FeeParams>` is decoded through the
 /// validating borsh decoder, so a stored value that breaks the new rule would make every read
 /// fail, and `SetFeeParams` (which reads it first) could not repair it. The same holds for every
@@ -141,7 +162,8 @@ pub struct FeeParams<G: Gas> {
     block_gas_limit: G,
     /// The most gas a transaction may use.
     max_tx_gas: G,
-    /// The most gas a forced (unregistered sequencer) transaction may use.
+    /// The most gas a forced (unregistered sequencer) transaction may use (at least
+    /// [`MIN_MAX_FORCED_TX_GAS`]).
     max_forced_tx_gas: G,
     /// The floor of the base fee per unit of gas.
     min_base_fee_per_gas: G::Price,
@@ -213,7 +235,7 @@ fn dimension(index: usize) -> u8 {
 
 impl<G: Gas> FeeParams<G> {
     /// Fee parameters, if they follow the rules listed on [`FeeParams`] (the first broken one
-    /// is reported: rules 1 and 2, then per dimension 3 to 6 in order).
+    /// is reported: rules 1 and 2, then per dimension 3 to 7 in order).
     ///
     /// # Errors
     /// A rule is broken.
@@ -287,6 +309,17 @@ impl<G: Gas> FeeParams<G> {
                     maximum,
                 });
             }
+            let forced_minimum = MIN_MAX_FORCED_TX_GAS
+                .get(index)
+                .copied()
+                .unwrap_or(u64::MAX);
+            if forced < forced_minimum {
+                return Err(InvalidFeeParams::MaxForcedTxGasBelowMinimum {
+                    dimension,
+                    max_forced_tx_gas: forced,
+                    minimum: forced_minimum,
+                });
+            }
         }
         Ok(Self {
             block_gas_limit,
@@ -354,7 +387,11 @@ impl<'a, G: Gas> arbitrary::Arbitrary<'a> for FeeParams<G> {
             let minimum = MIN_MAX_TX_GAS.get(index).copied().unwrap_or(u64::MAX);
             let limit = u.int_in_range(minimum..=u64::MAX)?;
             let max_tx = u.int_in_range(minimum..=limit)?;
-            let forced = u.int_in_range(0..=max_tx)?;
+            let forced_minimum = MIN_MAX_FORCED_TX_GAS
+                .get(index)
+                .copied()
+                .unwrap_or(u64::MAX);
+            let forced = u.int_in_range(forced_minimum..=max_tx)?;
             let cap = MAX_MIN_BASE_FEE_PER_GAS
                 .get(index)
                 .map_or(1, |amount| amount.0);
@@ -391,13 +428,17 @@ impl<G: Gas> proptest::arbitrary::Arbitrary for FeeParams<G> {
 
         fn dimension(index: usize) -> BoxedStrategy<(u64, u64, u64, u128)> {
             let minimum = MIN_MAX_TX_GAS.get(index).copied().unwrap_or(u64::MAX);
+            let forced_minimum = MIN_MAX_FORCED_TX_GAS
+                .get(index)
+                .copied()
+                .unwrap_or(u64::MAX);
             let cap = MAX_MIN_BASE_FEE_PER_GAS
                 .get(index)
                 .map_or(1, |amount| amount.0);
             (minimum..=u64::MAX)
                 .prop_flat_map(move |limit| {
                     (Just(limit), minimum..=limit).prop_flat_map(move |(limit, max_tx)| {
-                        (Just(limit), Just(max_tx), 0..=max_tx, 1..=cap)
+                        (Just(limit), Just(max_tx), forced_minimum..=max_tx, 1..=cap)
                     })
                 })
                 .boxed()

@@ -286,6 +286,13 @@ impl VisibleSlotNumber {
         *self
     }
 
+    /// Like [`advance`](Self::advance), but returns `None` on overflow and leaves `self`
+    /// unchanged (consensus code must not panic).
+    #[must_use]
+    pub fn checked_advance(self, amount: u64) -> Option<Self> {
+        self.0.checked_add(amount).map(Self)
+    }
+
     /// Casts this value into a [`SlotNumber`].
     ///
     /// <div class="warning">
@@ -309,6 +316,26 @@ fn test_visible_slot_number() {
     let output = number.advance(5);
     assert_eq!(number.get(), 5);
     assert_eq!(output.get(), 5);
+}
+
+#[test]
+fn test_visible_slot_number_checked_advance() {
+    let number = VisibleSlotNumber::new_dangerous(7);
+    assert_eq!(
+        number.checked_advance(5),
+        Some(VisibleSlotNumber::new_dangerous(12))
+    );
+    assert_eq!(number.checked_advance(0), Some(number));
+    assert_eq!(
+        VisibleSlotNumber::MAX.checked_advance(0),
+        Some(VisibleSlotNumber::MAX)
+    );
+    assert_eq!(VisibleSlotNumber::MAX.checked_advance(1), None);
+    assert_eq!(number.checked_advance(u64::MAX), None);
+    assert_eq!(
+        VisibleSlotNumber::GENESIS.checked_advance(u64::MAX),
+        Some(VisibleSlotNumber::MAX)
+    );
 }
 
 /// A rollup "block number". Rollup heights increase in order (1, 2, 3, ...),

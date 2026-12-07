@@ -1,0 +1,48 @@
+[package]
+name = "selendra-sequencer-registry"
+description = "Selendra's sequencer registry module: sequencers registered by their DA address with a bond in SEL, deposits, a delayed withdrawal, and the stake and escrow functions the blob storage and the capabilities call (Phase 8)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+arbitrary = { workspace = true, optional = true }
+borsh = { workspace = true }
+schemars = { workspace = true }
+# SEL's bond and stake are held in the registry's bank account (`transfer_from`).
+selendra-bank = { workspace = true }
+# `VisibleSlotNumber`, `DaSpec`.
+selendra-interface = { workspace = true }
+selendra-modules-api = { workspace = true }
+# The state containers (`KernelStateMap`, `StateValue`) and the accessor traits.
+selendra-state = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+# The self dev-dependency turns on `test-utils` only, never `native`: the tests also build and run
+# in the guest configuration (`make guest`).
+[dev-dependencies]
+selendra-sequencer-registry = { path = ".", features = ["test-utils"] }
+# `MIN_MAX_FORCED_TX_GAS`, for the forced-path gas test.
+selendra-fee-params = { workspace = true }
+# The test runtime's governance (SEL's mint authority, held by the bank).
+selendra-governance = { workspace = true }
+# The mock DA layer's addresses.
+selendra-mock-da = { workspace = true }
+# The genesis configuration's and the calls' JSON.
+serde_json = { workspace = true }
+
+[features]
+default = []
+# Node-only code (never in the zk guest); it also keeps emitted events.
+native = ["selendra-modules-api/native", "selendra-bank/native"]
+# `arbitrary::Arbitrary` for this crate's types (the round-trip tests).
+arbitrary = ["dep:arbitrary", "selendra-modules-api/arbitrary", "selendra-bank/arbitrary"]
+# Test support. Never in a node or guest build.
+test-utils = ["selendra-modules-api/test-utils", "selendra-bank/test-utils"]
+
+[lints]
+workspace = true

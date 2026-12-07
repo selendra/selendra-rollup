@@ -14,6 +14,7 @@ members = [
     "crates/modules/bank",
     "crates/modules/fee-params",
     "crates/modules/governance",
+    "crates/modules/sequencer-registry",
     "crates/modules/uniqueness",
     "crates/primitives",
     "crates/rockbound",
@@ -63,6 +64,7 @@ selendra-mock-da = { path = "crates/adapters/mock-da", default-features = false 
 selendra-mock-zkvm = { path = "crates/adapters/mock-zkvm", default-features = false }
 selendra-modules-api = { path = "crates/modules-api", default-features = false }
 selendra-primitives = { path = "crates/primitives", default-features = false }
+selendra-sequencer-registry = { path = "crates/modules/sequencer-registry", default-features = false }
 selendra-state = { path = "crates/state", default-features = false }
 selendra-uniqueness = { path = "crates/modules/uniqueness", default-features = false }
 # Vendored (Apache-2.0) with fixes: crates/rockbound/README.md.

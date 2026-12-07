@@ -139,7 +139,7 @@ proptest! {
         prop_assert!(step(limit, used, base, d, e, floor) >= floor);
         // Through the parameters: both dimensions.
         let params = FeeParams::new(
-            gas(limit), gas(10_000_000), gas(0), price(floor), d, e, burn(10),
+            gas(limit), gas(10_000_000), gas(100_000), price(floor), d, e, burn(10),
         ).unwrap();
         let parent = BlockGasInfo::with_usage(
             gas(limit), price(base), GasUnit::from([used, used.wrapping_add(1)]),
@@ -160,7 +160,7 @@ proptest! {
         n in 0u64..300,
     ) {
         let params = FeeParams::new(
-            gas(limit), gas(10_000_000), gas(0), price(floor), d, e, burn(10),
+            gas(limit), gas(10_000_000), gas(100_000), price(floor), d, e, burn(10),
         ).unwrap();
         let mut stepped = price(base);
         for _ in 0..n {
@@ -297,7 +297,7 @@ fn empty_slots_stop_at_floor() {
     let big = FeeParams::new(
         gas(u64::MAX),
         gas(10_000_000),
-        gas(0),
+        gas(100_000),
         price(1),
         255,
         2,
@@ -329,7 +329,7 @@ fn empty_slots_stop_below_the_denominator() {
     let params = FeeParams::new(
         gas(10_000_000),
         gas(10_000_000),
-        gas(0),
+        gas(100_000),
         price(1),
         48,
         2,
@@ -344,7 +344,7 @@ fn empty_slots_stop_below_the_denominator() {
     let floored = FeeParams::new(
         gas(10_000_000),
         gas(10_000_000),
-        gas(0),
+        gas(100_000),
         price(30),
         48,
         2,

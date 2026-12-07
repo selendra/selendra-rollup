@@ -1,0 +1,321 @@
+//! In-crate tests: what no call (or public function) can reach, because it needs state the
+//! module never writes (a stake near `Amount::MAX`, a missing minimum bond, a visible slot near
+//! `u64::MAX`), or a private item (the error mapping).
+
+use selendra_bank::{Bank, BankConfig, BankError, Coins, GAS_TOKEN_ID, TokenHolder};
+use selendra_governance::{Governance, GovernanceConfig};
+use selendra_interface::common::{RollupHeight, VisibleSlotNumber};
+use selendra_interface::crypto::CredentialId;
+use selendra_interface::stf::ExecutionContext;
+use selendra_mock_da::MockAddress;
+use selendra_modules_api::test_utils::{MockKernel, TestRunner, TestSpec, standard_address};
+use selendra_modules_api::{
+    Amount, BasicGasMeter, Context, Credential, DispatchCall, Gas, Genesis, Hooks, MessageCodec,
+    SequencerType, Spec, WorkingSet,
+};
+use selendra_state::test_storage::TestStorage;
+use selendra_state::{ArrayWitness, CheckpointVersions, TxScratchpad, VersionReader};
+
+use crate::{
+    AddToStakeError, BalanceState, KnownSequencer, SequencerRegistry, SequencerRegistryConfig,
+    SequencerRegistryError,
+};
+
+type S = TestSpec;
+
+#[derive(Clone, Default, DispatchCall, MessageCodec, Genesis, Hooks)]
+struct Rt<S: Spec> {
+    governance: Governance<S>,
+    bank: Bank<S>,
+    sequencer_registry: SequencerRegistry<S>,
+}
+
+type Address = <S as Spec>::Address;
+
+fn addr(byte: u8) -> Address {
+    standard_address::<S>(byte)
+}
+
+fn da(byte: u8) -> MockAddress {
+    MockAddress::new([byte; 32])
+}
+
+fn user(byte: u8) -> TokenHolder<S> {
+    TokenHolder::User(addr(byte))
+}
+
+fn ctx(sender: u8, da_address: u8) -> Context<S> {
+    Context::new(
+        addr(sender),
+        Credential::Multisig(CredentialId::from_bytes([0; 32])),
+        addr(1),
+        da(da_address),
+        ExecutionContext::Node,
+        SequencerType::NonPreferred,
+    )
+}
+
+/// Governance admin 1; SEL: user 1 holds 1500 and bonds 1000 as the sequencer `da(0)`, user 2
+/// holds 5000.
+fn runner() -> TestRunner<S, Rt<S>> {
+    let config = RtGenesisConfig {
+        governance: GovernanceConfig { admin: addr(1) },
+        bank: BankConfig {
+            gas_token_balances: vec![(addr(1), Amount::new(1500)), (addr(2), Amount::new(5000))],
+            tokens: Vec::new(),
+        },
+        sequencer_registry: SequencerRegistryConfig {
+            seq_rollup_address: addr(1),
+            seq_da_address: da(0),
+            seq_bond: Amount::new(1000),
+            minimum_bond: Amount::new(500),
+            is_preferred_sequencer: true,
+        },
+    };
+    TestRunner::new(Rt::default(), &config).unwrap()
+}
+
+fn sel(amount: u128) -> Coins {
+    Coins {
+        amount: Amount::new(amount),
+        token_id: GAS_TOKEN_ID,
+    }
+}
+
+/// A missing minimum bond (genesis sets it) is an error and not a panic, for `register` and for
+/// its reader; nothing is written.
+#[test]
+fn minimum_bond_unset_is_an_error() {
+    let mut runner = runner();
+    runner.query(|rt, state| {
+        rt.sequencer_registry.minimum_bond.delete(state).unwrap();
+        assert_eq!(
+            rt.sequencer_registry.minimum_bond(state),
+            Err(SequencerRegistryError::MinimumBondUnset)
+        );
+        let before = rt.bank.balance_of(user(2), &GAS_TOKEN_ID, state).unwrap();
+        assert_eq!(
+            rt.sequencer_registry
+                .register(&da(5), Amount::new(600), &ctx(2, 5), state),
+            Err(SequencerRegistryError::MinimumBondUnset)
+        );
+        assert_eq!(
+            rt.sequencer_registry.known_sequencer(&da(5), state),
+            Ok(None)
+        );
+        assert_eq!(
+            rt.bank.balance_of(user(2), &GAS_TOKEN_ID, state).unwrap(),
+            before
+        );
+    });
+}
+
+/// P6-11: a withdrawal whose payout fails leaves the entry: the transfer comes before the delete
+/// (upstream deleted the entry, then `expect`ed the transfer). The registry's account is made
+/// short, which the bank reports as an insufficient balance; the same working set reads the entry
+/// back. Fails without the fix: the entry would be gone.
+#[test]
+fn withdraw_failure_writes_nothing() {
+    let mut runner = runner();
+    runner.query(|rt, state| {
+        let ready = state.current_visible_slot_number();
+        let pending = KnownSequencer::<S> {
+            address: addr(1),
+            balance: Amount::new(1000),
+            balance_state: BalanceState::PendingWithdrawal { ready_at: ready },
+        };
+        rt.sequencer_registry
+            .known_sequencers
+            .set(&da(0), &pending, state)
+            .unwrap();
+        // The registry's account holds 1000: take 600 away.
+        let registry = rt.sequencer_registry.account();
+        rt.bank
+            .transfer_from(registry, user(2), sel(600), state)
+            .unwrap();
+        let before = rt.bank.balance_of(user(1), &GAS_TOKEN_ID, state).unwrap();
+
+        let error = rt
+            .sequencer_registry
+            .withdraw(&da(0), &ctx(1, 7), state)
+            .unwrap_err();
+        assert_eq!(
+            error,
+            SequencerRegistryError::Bank {
+                error: BankError::InsufficientBalance {
+                    holder: registry.to_string(),
+                    token_id: GAS_TOKEN_ID.to_string(),
+                    balance: Amount::new(400),
+                    amount: Amount::new(1000),
+                }
+            }
+        );
+        assert_eq!(
+            rt.sequencer_registry.known_sequencer(&da(0), state),
+            Ok(Some(pending))
+        );
+        assert_eq!(
+            rt.bank.balance_of(user(1), &GAS_TOKEN_ID, state).unwrap(),
+            before
+        );
+    });
+}
+
+/// `f` runs on a fresh working set at the visible slot `slot`.
+fn at_visible_slot<T>(
+    slot: u64,
+    f: impl FnOnce(&mut SequencerRegistry<S>, &mut WorkingSet<S>) -> T,
+) -> T {
+    let mut checkpoint = MockKernel::checkpoint(TestStorage::default(), ArrayWitness::default());
+    MockKernel::advance(
+        &mut checkpoint,
+        CheckpointVersions {
+            visible_slot_number: VisibleSlotNumber::new_dangerous(slot),
+            rollup_height: RollupHeight::ONE,
+        },
+    );
+    let meter = BasicGasMeter::<S>::new_with_gas(
+        <S as Spec>::Gas::from([1_000_000_000; 2]),
+        <<S as Spec>::Gas as Gas>::Price::from([Amount::new(1); 2]),
+    );
+    let mut state = WorkingSet::<S>::new(TxScratchpad::new(checkpoint), meter);
+    let mut registry = SequencerRegistry::<S>::default();
+    f(&mut registry, &mut state)
+}
+
+/// Upstream's `advance` panicked when the visible slot plus the delay overflowed; here it
+/// is `SlotOverflow` and the entry is untouched. At the last slot that fits it works, and
+/// `ready_at` is `u64::MAX`.
+#[test]
+fn ready_at_overflow_is_an_error() {
+    let active = KnownSequencer::<S> {
+        address: addr(1),
+        balance: Amount::new(1000),
+        balance_state: BalanceState::Active,
+    };
+    let delay = crate::WITHDRAWAL_DELAY_SLOTS;
+    at_visible_slot(u64::MAX - delay + 1, |registry, state| {
+        registry
+            .known_sequencers
+            .set(&da(0), &active, state)
+            .unwrap();
+        assert_eq!(
+            registry.initiate_withdrawal(&da(0), &ctx(1, 7), state),
+            Err(SequencerRegistryError::SlotOverflow)
+        );
+        assert_eq!(
+            registry.known_sequencer(&da(0), state),
+            Ok(Some(active.clone()))
+        );
+    });
+    at_visible_slot(u64::MAX - delay, |registry, state| {
+        registry
+            .known_sequencers
+            .set(&da(0), &active, state)
+            .unwrap();
+        assert_eq!(
+            registry.initiate_withdrawal(&da(0), &ctx(1, 7), state),
+            Ok(())
+        );
+        assert_eq!(
+            registry
+                .known_sequencer(&da(0), state)
+                .unwrap()
+                .unwrap()
+                .balance_state,
+            BalanceState::PendingWithdrawal {
+                ready_at: VisibleSlotNumber::MAX
+            }
+        );
+    });
+}
+
+/// A deposit that would overflow the stake is `BalanceOverflow`, and `add_to_stake` likewise;
+/// nothing is written (the funds stay with the payer).
+#[test]
+fn stake_overflow_is_an_error() {
+    let mut runner = runner();
+    runner.query(|rt, state| {
+        let near_max = KnownSequencer::<S> {
+            address: addr(1),
+            balance: Amount::MAX.checked_sub(Amount::new(5)).unwrap(),
+            balance_state: BalanceState::Active,
+        };
+        rt.sequencer_registry
+            .known_sequencers
+            .set(&da(0), &near_max, state)
+            .unwrap();
+        let before = rt.bank.balance_of(user(1), &GAS_TOKEN_ID, state).unwrap();
+
+        assert_eq!(
+            rt.sequencer_registry
+                .deposit(&da(0), Amount::new(6), &ctx(1, 7), state),
+            Err(SequencerRegistryError::BalanceOverflow {
+                da_address: da(0).to_string(),
+                balance: near_max.balance,
+                amount: Amount::new(6),
+            })
+        );
+        assert_eq!(
+            rt.sequencer_registry
+                .add_to_stake(&da(0), Amount::new(6), user(2), state),
+            Err(AddToStakeError::BalanceOverflow {
+                da_address: da(0).to_string(),
+                balance: near_max.balance,
+                amount: Amount::new(6),
+            })
+        );
+        assert_eq!(
+            rt.sequencer_registry.known_sequencer(&da(0), state),
+            Ok(Some(near_max.clone()))
+        );
+        assert_eq!(
+            rt.bank.balance_of(user(1), &GAS_TOKEN_ID, state).unwrap(),
+            before
+        );
+        assert_eq!(
+            rt.bank.balance_of(user(2), &GAS_TOKEN_ID, state).unwrap(),
+            Amount::new(5000)
+        );
+        // 5 still fits.
+        rt.sequencer_registry
+            .add_to_stake(&da(0), Amount::new(5), user(2), state)
+            .unwrap();
+        assert_eq!(
+            rt.sequencer_registry.sender_balance(&da(0), state),
+            Ok(Some(Amount::MAX))
+        );
+    });
+}
+
+/// A failed state access stays a state error (the transaction then fails out of gas, as the
+/// outcome shows in `tests/registration.rs`); the bank's other errors keep their cause.
+#[test]
+fn a_bank_state_error_stays_a_state_error() {
+    let out_of_gas = BankError::State {
+        message: "out of gas".to_owned(),
+    };
+    assert_eq!(
+        SequencerRegistryError::from_bank(out_of_gas.clone()),
+        SequencerRegistryError::State {
+            message: "out of gas".to_owned()
+        }
+    );
+    assert_eq!(
+        AddToStakeError::from_bank(out_of_gas),
+        AddToStakeError::State {
+            message: "out of gas".to_owned()
+        }
+    );
+    let cause = BankError::EmptyNameOrSymbol;
+    assert_eq!(
+        SequencerRegistryError::from_bank(cause.clone()),
+        SequencerRegistryError::Bank {
+            error: cause.clone()
+        }
+    );
+    assert_eq!(
+        AddToStakeError::from_bank(cause.clone()),
+        AddToStakeError::Bank { error: cause }
+    );
+}

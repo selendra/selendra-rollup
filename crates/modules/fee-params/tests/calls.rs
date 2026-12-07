@@ -6,7 +6,7 @@ mod common;
 use common::*;
 use selendra_fee_params::{
     CallMessage, FeeParamsError, InvalidFeeParams, MAX_MIN_BASE_FEE_PER_GAS, MIN_ACTIVATION_LEAD,
-    MIN_MAX_TX_GAS,
+    MIN_MAX_FORCED_TX_GAS, MIN_MAX_TX_GAS,
 };
 use selendra_governance::{Activation, ScheduleError};
 use selendra_interface::common::RollupHeight;
@@ -286,7 +286,7 @@ struct Raw {
 const GOOD: Raw = Raw {
     limit: [100_000_000_000, 200_000_000_000],
     max_tx: [1_000_000_000, 2_000_000_000],
-    forced: [500_000, 1_000],
+    forced: [500_000, 100_000],
     floor: [100_000_000, 7],
     d: 48,
     e: 2,
@@ -344,12 +344,14 @@ fn the_baseline_is_valid() {
 }
 
 /// Each rule on its own: `new` reports it (naming the dimension), and borsh and JSON decoding
-/// reject it (the same message, borsh as `InvalidData`). Rule 6's cap (security review: an
+/// reject it (the same message, borsh as `InvalidData`). Rule 7 (S8: the forced path is how a new
+/// sequencer registers) is rejected below its minimum, accepted at it. Rule 6's cap (security review: an
 /// unbounded floor could price every transaction out) is accepted and cap + 1 rejected, per
 /// dimension.
 #[test]
 fn each_invalid_rule_is_rejected_by_new_borsh_and_json() {
     let min = MIN_MAX_TX_GAS;
+    let forced_min = MIN_MAX_FORCED_TX_GAS;
     let cap = MAX_MIN_BASE_FEE_PER_GAS;
     let cases: Vec<(&str, Raw, InvalidFeeParams)> = vec![
         (
@@ -439,6 +441,30 @@ fn each_invalid_rule_is_rejected_by_new_borsh_and_json() {
             },
         ),
         (
+            "rule 7: max_forced_tx is below the minimum (dimension 0)",
+            Raw {
+                forced: [forced_min[0] - 1, GOOD.forced[1]],
+                ..GOOD
+            },
+            InvalidFeeParams::MaxForcedTxGasBelowMinimum {
+                dimension: 0,
+                max_forced_tx_gas: forced_min[0] - 1,
+                minimum: forced_min[0],
+            },
+        ),
+        (
+            "rule 7: max_forced_tx is zero (dimension 1)",
+            Raw {
+                forced: [GOOD.forced[0], 0],
+                ..GOOD
+            },
+            InvalidFeeParams::MaxForcedTxGasBelowMinimum {
+                dimension: 1,
+                max_forced_tx_gas: 0,
+                minimum: forced_min[1],
+            },
+        ),
+        (
             "rule 6: the floor is 0 (dimension 1)",
             Raw {
                 floor: [GOOD.floor[0], 0],
@@ -517,6 +543,20 @@ fn each_invalid_rule_is_rejected_by_new_borsh_and_json() {
     assert_eq!(borsh::from_slice::<Params>(&edge.bytes()).unwrap(), params);
     assert_eq!(
         serde_json::from_str::<Params>(&edge.json()).unwrap(),
+        params
+    );
+    // Rule 7's floor itself is valid, in each dimension.
+    let at_forced_floor = Raw {
+        forced: forced_min,
+        ..GOOD
+    };
+    let params = at_forced_floor.build().unwrap();
+    assert_eq!(
+        borsh::from_slice::<Params>(&at_forced_floor.bytes()).unwrap(),
+        params
+    );
+    assert_eq!(
+        serde_json::from_str::<Params>(&at_forced_floor.json()).unwrap(),
         params
     );
     // The cap itself is valid, in each dimension (the cap + 1 cases above are rejected).

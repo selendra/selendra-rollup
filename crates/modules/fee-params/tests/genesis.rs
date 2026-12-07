@@ -147,6 +147,37 @@ fn config_json_is_strict() {
     }
 }
 
+/// Rule 7 (S8): a genesis config whose `max_forced_tx_gas` is below `MIN_MAX_FORCED_TX_GAS` in a
+/// dimension never reaches genesis (its JSON is rejected); one at the minimum is accepted.
+#[test]
+fn genesis_forced_gas_floor_is_enforced() {
+    let floor = selendra_fee_params::MIN_MAX_FORCED_TX_GAS;
+    let json = |forced: [u64; 2]| {
+        config_json(
+            &DEVNET_PARAMS_JSON.replace(
+                r#""max_forced_tx_gas":[500000,500000]"#,
+                &format!(r#""max_forced_tx_gas":[{},{}]"#, forced[0], forced[1]),
+            ),
+            r#","initial_base_fee_per_gas":["1000000000","1000000000"]"#,
+        )
+    };
+    let at_floor = serde_json::from_str::<FeeParamsConfig<S>>(&json(floor)).unwrap();
+    assert!(
+        TestRunner::<S, Rt<S>>::new(
+            Rt::default(),
+            &config(at_floor.params, at_floor.initial_base_fee_per_gas),
+        )
+        .is_ok()
+    );
+    for forced in [[floor[0] - 1, floor[1]], [floor[0], 0]] {
+        let error = serde_json::from_str::<FeeParamsConfig<S>>(&json(forced)).unwrap_err();
+        assert!(
+            error.to_string().contains("is below the minimum"),
+            "{error}"
+        );
+    }
+}
+
 #[cfg(feature = "arbitrary")]
 mod arbitrary_values {
     use proptest::prelude::*;
