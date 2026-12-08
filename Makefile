@@ -20,7 +20,7 @@ tree_lacks = tree="$$(cargo tree $(1))" && ! printf '%s\n' "$$tree" | grep -E '$
 # (`test32`), doctests without default features (`doctest-codes`). Each has `native`,
 # `arbitrary` and `test-utils` features and a self dev-dependency turning on `test-utils` only.
 # Add each crate here when it is written (`crates/modules/README.md`).
-MODULE_CRATES := selendra-governance selendra-bank selendra-accounts selendra-uniqueness selendra-fee-params selendra-sequencer-registry selendra-capabilities
+MODULE_CRATES := selendra-governance selendra-bank selendra-accounts selendra-uniqueness selendra-fee-params selendra-sequencer-registry selendra-operator-incentives selendra-prover-incentives selendra-operating-mode selendra-capabilities
 comma := ,
 empty :=
 space := $(empty) $(empty)

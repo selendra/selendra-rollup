@@ -1,0 +1,59 @@
+[package]
+name = "selendra-operating-mode"
+description = "Selendra's operating mode module: the rollup starts in Operator mode, and the governance admin schedules the one-way switch to Zk mode, which a begin-block hook applies."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+arbitrary = { workspace = true, optional = true }
+borsh = { workspace = true }
+schemars = { workspace = true }
+# The switch is the admin's (`ensure_admin`), and `Activation`, `ScheduleError`.
+selendra-governance = { workspace = true }
+# `RollupHeight`, `DaSpec`.
+selendra-interface = { workspace = true }
+selendra-modules-api = { workspace = true }
+# The switch needs a bonded prover (`bonded_prover_count`).
+selendra-prover-incentives = { workspace = true }
+# The state container (`StateValue`) and the accessor traits.
+selendra-state = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+# The self dev-dependency turns on `test-utils` only, never `native`: the tests also build and run
+# in the guest configuration (`make guest`).
+[dev-dependencies]
+selendra-operating-mode = { path = ".", features = ["test-utils"] }
+# The test runtime's bank (the provers' bonds).
+selendra-bank = { workspace = true }
+# The genesis configuration's and the calls' JSON.
+serde_json = { workspace = true }
+
+[features]
+default = []
+# Node-only code (never in the zk guest); it also keeps emitted events.
+native = [
+    "selendra-modules-api/native",
+    "selendra-governance/native",
+    "selendra-prover-incentives/native",
+]
+# `arbitrary::Arbitrary` for this crate's types (the round-trip tests).
+arbitrary = [
+    "dep:arbitrary",
+    "selendra-modules-api/arbitrary",
+    "selendra-governance/arbitrary",
+    "selendra-prover-incentives/arbitrary",
+]
+# Test support. Never in a node or guest build.
+test-utils = [
+    "selendra-modules-api/test-utils",
+    "selendra-governance/test-utils",
+    "selendra-prover-incentives/test-utils",
+]
+
+[lints]
+workspace = true

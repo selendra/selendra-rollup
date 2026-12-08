@@ -2947,6 +2947,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "selendra-operating-mode"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "arbitrary",
+ "borsh",
+ "schemars 1.2.3",
+ "selendra-bank",
+ "selendra-governance",
+ "selendra-interface",
+ "selendra-modules-api",
+ "selendra-operating-mode",
+ "selendra-prover-incentives",
+ "selendra-state",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "selendra-operator-incentives"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "arbitrary",
+ "borsh",
+ "schemars 1.2.3",
+ "selendra-governance",
+ "selendra-interface",
+ "selendra-modules-api",
+ "selendra-operator-incentives",
+ "selendra-state",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "selendra-primitives"
 version = "0.1.0"
 dependencies = [
@@ -2968,6 +3006,25 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "selendra-prover-incentives"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "arbitrary",
+ "borsh",
+ "schemars 1.2.3",
+ "selendra-bank",
+ "selendra-governance",
+ "selendra-interface",
+ "selendra-modules-api",
+ "selendra-prover-incentives",
+ "selendra-state",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 

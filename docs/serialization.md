@@ -1402,6 +1402,129 @@ account for good). The slashed sequencer's escrow entries are untouched: they be
 blobs. None of these accepts the registry's own account as payer or payee
 (`registry_account_as_holder`): the transfer would move nothing while the records changed.
 
+### `operator_incentives` (7)
+
+Holds `governance`.
+
+| Item | Name | Namespace | Key → value |
+|---|---|---|---|
+| 0 | `reward_address` | user | the address the operator's rewards are paid to (`S::Address`) |
+
+| Tag | Call | JSON |
+|---|---|---|
+| 0 | `UpdateRewardAddress { new_reward_address }` | `{"update_reward_address": {"new_reward_address": "sel1…"}}` |
+| 1 | `SetRewardAddress { new_reward_address }` | `{"set_reward_address": {"new_reward_address": "sel1…"}}` |
+
+borsh: the tag, then the address (a `Standard` address is a tag byte and 28 bytes). Call 0: the
+sender must be the current reward address (`not_reward_address`); the new address is not checked
+(the same address is allowed; the holder's responsibility). One step, unlike the admin's two.
+Call 1 is the governance admin's override (lost or stolen key, typo): the sender must be the admin
+(`not_admin`); the current address may be missing (it recovers a corrupt, unset value).
+
+- **Events** (borsh: tags 0 and 1): `RewardAddressUpdated { old, new }` (upstream emitted none);
+  `RewardAddressSetByAdmin { admin, old, new }` (`old` an `Option`: borsh `0`, or `1` then the
+  address).
+- **Genesis**: `{"reward_address": "sel1…"}`, strict, required (governance has its own).
+- **Errors**: `{"error_code": "not_reward_address" | "not_admin" | "governance" |
+  "reward_address_unset" | "state", …}`. A missing address is `reward_address_unset` for the
+  holder's call and the reader, not a panic (P6-09). `governance` is a failure of the governance
+  module other than not-the-admin, with `message`.
+
+### `prover_incentives` (8)
+
+Holds `bank` (and so `governance`). Registration only; proof processing, rewards and penalties are
+Phase 8's. All bonds are SEL in the module's own bank account, `TokenHolder::Module(<the module's
+id>)`: it holds exactly the sum of `bonded_provers`.
+
+| Item | Name | Namespace | Key → value |
+|---|---|---|---|
+| 0 | `bonded_provers` | user | rollup address → `Amount` (the bond) |
+| 1 | `minimum_bond` | user | `Amount` (SEL; upstream's was gas) |
+| 2–7 | reserved | | Phase 8: `last_claimed_reward`, `proving_penalty`, `latest_proof_successfully_verified`, `admin`, `admin_upgrades`, `latest_admin_upgrade_slot` (upstream's order): never reuse them |
+| 8 | `bonded_prover_count` | user | `u32`: the number of entries of `bonded_provers` (keeps the operating-mode switch's check O(1)) |
+
+| Tag | Call | JSON |
+|---|---|---|
+| 0 | `Register { amount }` | `{"register": {"amount": "1000"}}` |
+| 1 | `Deposit { amount }` | `{"deposit": {"amount": "50"}}` |
+| 2 | `Exit` | `"exit"` |
+
+borsh: the tag, then (calls 0 and 1) the amount (`u128` LE). Upstream's tuple variants have named
+fields here. The calls work in every operating mode.
+
+- **Order of checks** (nothing is written on an error). `Register`: not registered
+  (`already_registered`), the minimum set (`minimum_bond_unset`) and `amount ≥ minimum_bond`
+  (`bond_too_small`; upstream let a prover bond less and checked a gas-price-converted minimum at
+  proof time), the count set (`prover_count_unset`) and count + 1 fits a `u32`
+  (`prover_count_overflow`), then the transfer sender → module account, then the bond and the
+  count. `Deposit`: registered (`not_registered`), bond + amount fits (`bond_overflow`), the
+  transfer, the write; zero moves nothing, as the registry's. `Exit`: registered, count − 1
+  (`prover_count_underflow`: corrupt state), the payout of the whole bond first, then the delete
+  and the count. No delay (upstream's).
+- **Events** (borsh: declaration order, tags 0 to 2): `Registered { prover, amount }`,
+  `Deposited { prover, deposit }`, `Exited { prover, amount_withdrawn }`.
+- **Genesis**: `{"minimum_bond": "500", "initial_provers": [["sel1…", "1000"]]}`, strict, both
+  required (Phase 8 adds `proving_penalty` and `admin`). Checked before any write: `minimum_bond ≥ 1`
+  (`minimum_bond_zero`), each bond at least the minimum (`bond_too_small`), no address twice
+  (`duplicate_prover`; upstream failed on the second registration), the count fits a `u32`. Zero
+  provers is allowed (upstream required one): the chain starts in Operator mode. Each bond is moved
+  from the prover through the bank (the bank comes first in the runtime).
+- **A bank error keeps its cause** (P5-58): `{"error_code": "bank", "error": {…}}`; a failed state
+  access stays `state` (pinned in-crate by `register_maps_a_failed_bank_access_to_state`).
+- **Errors**: `{"error_code": "already_registered" | "not_registered" | "bond_too_small" |
+  "bond_overflow" | "prover_count_overflow" | "prover_count_underflow" | "prover_count_unset" |
+  "minimum_bond_unset" | "minimum_bond_zero" | "duplicate_prover" | "bank" | "state", …}`.
+- No `StakeRegistration` trait (upstream's `registration_lib`): see `docs/provenance.md`.
+
+### `operating_mode` (9)
+
+Holds `governance` and `prover_incentives`. The rollup starts in Operator mode and switches once
+to Zk; the switch is scheduled by the admin and applied by a begin-block hook.
+
+| Item | Name | Namespace | Key → value |
+|---|---|---|---|
+| 0 | `mode` | user | `OperatingMode` (borsh: `1` Zk, `2` Operator; JSON `"zk"` / `"operator"`) |
+| 1 | `pending` | user | `Activation<OperatingMode>`: borsh `at` (rollup height, `u64` LE), then the mode's byte |
+| 2 | `last_outcome` | user | `SwitchOutcome` |
+
+- **`SwitchOutcome`**: borsh tag `0` `Applied` or `1` `Aborted`, then `at` (`u64` LE, the height of
+  the block whose hook acted) and `mode` (one byte). JSON `{"applied": {"at": 3601, "mode": "zk"}}`.
+  A block hook cannot emit events, so the hook's outcome is this item (Phase 8: emit it too if
+  block receipts gain events).
+
+| Tag | Call | JSON |
+|---|---|---|
+| 0 | `ScheduleSwitch { activate_at }` | `{"schedule_switch": {"activate_at": 3601}}` |
+| 1 | `CancelSwitch` | `"cancel_switch"` |
+
+borsh: the tag, then (call 0) `activate_at` (`u64` LE).
+
+- **Order of checks** (`ScheduleSwitch`): the sender is the admin (`not_admin`); the mode is
+  Operator (`not_in_operator_mode`: also the answer to a Zk → Operator switch, which needs a
+  runtime upgrade); at least one prover is bonded (`no_bonded_prover`); `activate_at ≥ height +
+  MIN_MODE_SWITCH_LEAD` (3600, a placeholder: time to cancel a mistaken switch), else `too_early`
+  `{"at", "earliest"}` or `no_height_left` `{"height"}` (governance's `ScheduleError`, flat); then
+  the write. A new schedule replaces the pending one. `CancelSwitch`: admin, then a switch is
+  pending (`no_pending_switch`).
+- **The hook** (begin of block, unmetered, O(1): at most three reads and three writes): if a switch
+  is pending and the block's height ≥ its `at`: delete it; if the bonded count is at least 1 (a
+  missing count counts as 0) set `mode` and `last_outcome = Applied`, else `last_outcome =
+  Aborted`. The mode changes only between blocks, so a block never sees two modes, provided this
+  hook runs before anything else in the block reads the mode (the begin hooks of modules ordered
+  before it, the kernel): Phase 8 must guarantee that order. No operator rewards are settled at
+  the switch.
+- **Accepted risk: the last prover can leave.** The prover check holds only when the hook runs.
+  The only bonded prover can `Exit` right after the switch (no delay; prover calls are not gated
+  by mode), leaving Zk without a prover until someone bonds (anyone can; blocks continue, proving
+  stalls). It can also make a pending switch abort by exiting before `at` (the admin
+  reschedules). The team runs its own prover at the switch. Phase 8 decides an exit delay.
+- **Events** (borsh: tags 0 and 1): `SwitchScheduled { mode, activate_at, replaced }` (`replaced`
+  an `Option` of the replaced pending height), `SwitchCancelled { activate_at }`.
+- **Genesis**: no configuration (`()`); `mode = Operator`.
+- **Errors**: `{"error_code": "not_admin" | "governance" | "not_in_operator_mode" |
+  "no_bonded_prover" | "no_pending_switch" | "mode_unset" | "prover_incentives" | "state" |
+  "too_early" | "no_height_left", …}`.
+
 ## Checking
 
 - `make test` (`cargo test --workspace --all-features`) — unit tests, including known-answer
