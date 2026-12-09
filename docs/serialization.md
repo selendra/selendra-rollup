@@ -1088,7 +1088,7 @@ Events (borsh: declaration order): `AdminProposed { admin, proposed }`,
 | 2 | `Burn` | `coins` |
 | 3 | `Mint` | `coins`, `mint_to_address` (a token admin; for SEL, the governance admin) |
 | 4 | `Freeze` | `token_id` |
-| 5 | `UpdateAdmin` | `new_admin` (`null`: leave; required), `token_id` |
+| 5 | `UpdateAdmin` | `new_admin` (`null`: leave; required), `token_id`; the last admin leaving freezes the token (event `TokenAdminUpdated`, `added: null`, not `TokenFrozen`) |
 | 6 | `TransferWithMemo` | `to`, `coins`, `memo` (`SizedSafeString<512>`) |
 
 Events (borsh: declaration order): `TokenCreated`, `TokenTransferred` (`memo` optional),
@@ -1181,6 +1181,8 @@ selects the mode; the constants are `PAST_TRANSACTION_GENERATIONS` 5000,
   sequencer warms up its cache), and marking adds one. At `u64::MAX` it is `nonce_exhausted`.
 - **Limits.** A generation above `max(latest × 2, latest + 5000 + 1)` is too far ahead, and one
   below `latest - 4999` is too old; a credential with nothing stored accepts any generation. A
+  transaction at a new latest generation `g` keeps the buckets from `g - 5000` (one more than
+  accepted; its hashes count toward the 1700 until a newer generation prunes it). A
   window nonce above `max(2 × highest seen, 1000)` is too far ahead (with none seen: 1000, so a
   first nonce near `u64::MAX` is rejected).
 - **Check and mark.** `mark_tx_attempted` re-runs the check on the value it read and returns its
@@ -1542,5 +1544,5 @@ borsh: the tag, then (call 0) `activate_at` (`u64` LE).
   dependencies, event names, consensus types, runtime call and event encodings, dispatch,
   genesis, hooks), in the guest configuration too; the layout check by unit tests on
   `check_layout` and `compile_fail,E0080` doctests (`DispatchCall`'s derive).
-- `cd fuzz && cargo +nightly fuzz run <target>` — targets `addresses`, `authenticator`, `keys`, `mock_adapters`, `modules_api_types`, `runtime_codec`, `safe_types`, `state_keys`, `state_witness`, `transactions`, `tx_decoding`
+- `cd fuzz && cargo +nightly fuzz run <target>` — targets `addresses`, `authenticator`, `keys`, `mock_adapters`, `modules_api_types`, `phase6_runtime_call`, `runtime_codec`, `safe_types`, `state_keys`, `state_witness`, `transactions`, `tx_decoding`
   (no panics + canonical round-trip). Add a target for every new decoder.

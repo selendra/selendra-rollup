@@ -16,8 +16,8 @@ use libfuzzer_sys::fuzz_target;
 use selendra_modules_api::test_utils::{DistinctCostSpec, MockAddress, TestSpec, TestStorage};
 use selendra_modules_api::{
     Amount, BasicGasMeter, BlockGasInfo, Gas, GasArray, GasMeter, GasPrice, GasUnit,
-    MeteredBorshDeserialize, MeteredBorshDeserializeError, MeteredHasher, MeteredReader,
-    ModuleId, NotInstantiable, OperatingMode, Percent, PriorityFeeBips, SequencerType, SlotGasMeter,
+    MeteredBorshDeserialize, MeteredBorshDeserializeError, MeteredHasher, MeteredReader, ModuleId,
+    NotInstantiable, OperatingMode, Percent, PriorityFeeBips, SequencerType, SlotGasMeter,
     TxDetails, WorkingSet,
 };
 use selendra_state::{StateCheckpoint, TxScratchpad};
@@ -541,10 +541,7 @@ where
 /// from the fuzz bytes (sometimes short, possibly in one dimension only).
 fn metered(data: &[u8]) {
     let bytes = |i: usize| u64::from(data.get(i).copied().unwrap_or(0)) * 2;
-    let budget = [
-        bytes(0) * DECODE_PER_BYTE[0],
-        bytes(1) * DECODE_PER_BYTE[1],
-    ];
+    let budget = [bytes(0) * DECODE_PER_BYTE[0], bytes(1) * DECODE_PER_BYTE[1]];
     let len = data.len() as u64;
     metered_decode::<Amount>(data, budget);
     metered_decode::<ModuleId>(data, budget);
@@ -598,8 +595,8 @@ fn tx_details_json(data: &[u8]) {
         |bit: u8| flags & (1 << bit) != 0 && data.get(4).copied().unwrap_or(0) & (1 << bit) != 0;
     let bips = u64_at(data, 8);
     let max_fee = u128::from(u64_at(data, 9)) << (u64_at(data, 10) % 65);
-    let limit = (data.get(5).copied().unwrap_or(0) % 2 == 0)
-        .then(|| [u64_at(data, 11), u64_at(data, 12)]);
+    let limit =
+        (data.get(5).copied().unwrap_or(0) % 2 == 0).then(|| [u64_at(data, 11), u64_at(data, 12)]);
     let version = if flaw(6) {
         u64_at(data, 13)
     } else {
@@ -659,13 +656,8 @@ fn tx_details_json(data: &[u8]) {
             .join(",")
     );
 
-    let valid = !(missing
-        || extra
-        || duplicate
-        || flaw(3)
-        || flaw(4)
-        || leading_zero
-        || version_too_large);
+    let valid =
+        !(missing || extra || duplicate || flaw(3) || flaw(4) || leading_zero || version_too_large);
     match serde_json::from_str::<TxDetails<TestSpec>>(&json) {
         Ok(details) => {
             assert!(valid, "flawed TxDetails accepted: {json}");

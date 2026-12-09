@@ -286,3 +286,51 @@ fn pruning_keeps_the_last_p_generations() {
         [20, P + 15]
     );
 }
+
+/// A transaction at a new latest generation `g` keeps the buckets from `g - P`, one more than
+/// the accepted window (`g - (P - 1)` and up), as upstream: that bucket takes no new hash, still
+/// counts toward the capacity, and the next newer generation prunes it. `next_generation` is
+/// `earliest + P`, meaning "use one greater" (WA finding C1-F4).
+#[test]
+fn the_bucket_below_the_accepted_window_is_kept_until_the_next_generation() {
+    let mut runner = runner();
+    let c = cred(1);
+    for n in 0..MAX - 1 {
+        submit(&mut runner, &c, Generation(0), &hash(n)).unwrap();
+    }
+    // Generation `P` keeps bucket 0 (`P - P`), though 0 is no longer accepted.
+    submit(&mut runner, &c, Generation(P), &hash(MAX)).unwrap();
+    assert_eq!(
+        generations(&mut runner, &c)
+            .keys()
+            .copied()
+            .collect::<Vec<_>>(),
+        [0, P]
+    );
+    assert_eq!(
+        check(&mut runner, &c, Generation(0), &hash(MAX + 1)),
+        Err(UniquenessError::GenerationTooOld {
+            credential_id: id(&c),
+            generation: 0,
+            oldest: 1
+        })
+    );
+    // Its hashes count: the credential is full, and `P` is the earliest bucket plus `P`.
+    assert_eq!(
+        check(&mut runner, &c, Generation(P), &hash(MAX + 1)),
+        Err(UniquenessError::GenerationFull {
+            credential_id: id(&c),
+            generation: P,
+            next_generation: P
+        })
+    );
+    // One greater prunes it.
+    submit(&mut runner, &c, Generation(P + 1), &hash(MAX + 1)).unwrap();
+    assert_eq!(
+        generations(&mut runner, &c)
+            .keys()
+            .copied()
+            .collect::<Vec<_>>(),
+        [P, P + 1]
+    );
+}

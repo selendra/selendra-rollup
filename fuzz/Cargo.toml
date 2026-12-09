@@ -17,6 +17,16 @@ selendra-interface = { path = "../crates/interface" }
 selendra-mock-da = { path = "../crates/adapters/mock-da" }
 selendra-mock-zkvm = { path = "../crates/adapters/mock-zkvm" }
 selendra-modules-api = { path = "../crates/modules-api", features = ["test-utils"] }
+# The modules of the `phase6_runtime_call` test runtime (Part A; Part B's go here too).
+selendra-accounts = { path = "../crates/modules/accounts" }
+selendra-bank = { path = "../crates/modules/bank" }
+selendra-fee-params = { path = "../crates/modules/fee-params" }
+selendra-governance = { path = "../crates/modules/governance" }
+selendra-operating-mode = { path = "../crates/modules/operating-mode" }
+selendra-operator-incentives = { path = "../crates/modules/operator-incentives" }
+selendra-prover-incentives = { path = "../crates/modules/prover-incentives" }
+selendra-sequencer-registry = { path = "../crates/modules/sequencer-registry" }
+selendra-uniqueness = { path = "../crates/modules/uniqueness" }
 selendra-primitives = { path = "../crates/primitives" }
 selendra-state = { path = "../crates/state" }
 # The test runtime's call messages and events derive them.
@@ -60,6 +70,13 @@ bench = false
 [[bin]]
 name = "modules_api_types"
 path = "fuzz_targets/modules_api_types.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "phase6_runtime_call"
+path = "fuzz_targets/phase6_runtime_call.rs"
 test = false
 doc = false
 bench = false

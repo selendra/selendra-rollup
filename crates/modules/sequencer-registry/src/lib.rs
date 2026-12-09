@@ -13,7 +13,9 @@
 //! - **Leaving** ([`CallMessage::InitiateWithdrawal`], then [`CallMessage::Withdraw`]): the
 //!   sequencer stops being active at once and may withdraw [`WITHDRAWAL_DELAY_SLOTS`] visible
 //!   slots later, when every blob it posted has been selected or dropped (a blob is deferred for
-//!   at most [`DEFERRED_SLOTS_COUNT`] slots). Not during its own batch.
+//!   at most [`DEFERRED_SLOTS_COUNT`] slots). Not during its own batch: the batch's charges fall
+//!   on its DA address, so that one may not withdraw during the batch; the same owner's other DA
+//!   registrations may (their blobs' charges are escrowed at selection, Phase 8).
 //! - **For other modules** ([`SequencerRegistry::is_sender_allowed`], the stake and escrow
 //!   functions in `capabilities`, [`SequencerRegistry::slash_sequencer`]): Phase 8's blob
 //!   storage, authorization and remuneration capabilities call them. The stake is kernel state.
@@ -276,6 +278,9 @@ impl<S: Spec> SequencerRegistry<S> {
     }
 
     /// Whether `da_address` may sequence: it is registered and active.
+    ///
+    /// It checks active only, not the minimum bond: penalties can leave an active sequencer
+    /// below it (Phase 8's selector checks that the stake covers a blob's cost).
     ///
     /// For Phase 8's sequencer authorization (the blob selector, before a blob is processed).
     ///

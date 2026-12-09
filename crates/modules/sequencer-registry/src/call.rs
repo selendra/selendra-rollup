@@ -44,7 +44,8 @@ pub enum CallMessage<S: Spec> {
         amount: Amount,
     } = 0,
     /// Adds `amount` SEL of the sender's to the stake of the sequencer (the sender must be its
-    /// rollup address). Cancels a pending withdrawal.
+    /// rollup address). Cancels a pending withdrawal, whatever the amount (0 included), and does
+    /// not check the minimum bond (upstream's).
     Deposit {
         /// The DA address of the sequencer.
         da_address: DaAddress<S>,
@@ -52,8 +53,12 @@ pub enum CallMessage<S: Spec> {
         amount: Amount,
     } = 1,
     /// Starts the withdrawal of the stake (the sender must be the rollup address): the sequencer
-    /// is no longer active, and may withdraw [`WITHDRAWAL_DELAY_SLOTS`] visible slots later. Not
-    /// in a batch the sequencer posted itself.
+    /// is no longer active, and may withdraw [`WITHDRAWAL_DELAY_SLOTS`] visible slots later.
+    ///
+    /// Not in a batch posted from `da_address` itself: the batch's charges fall on its DA
+    /// address, so that one may not withdraw during the batch (upstream refused when the
+    /// registration's rollup address was the batch sequencer's). The same owner's other DA
+    /// registrations may: their blobs' charges are escrowed at selection (Phase 8).
     InitiateWithdrawal {
         /// The DA address of the sequencer.
         da_address: DaAddress<S>,
@@ -159,6 +164,10 @@ impl<S: Spec> SequencerRegistry<S> {
         .map_err(SequencerRegistryError::state)
     }
 
+    /// Starts the withdrawal of `da_address`. Refuses when the blob that carries the call was
+    /// posted from `da_address` itself ([`SequencerRegistryError::CannotWithdrawDuringOwnBatch`]):
+    /// the batch's charges fall on that DA address. The same owner's other DA registrations may
+    /// withdraw during the batch (their blobs' charges are escrowed at selection, Phase 8).
     pub(crate) fn initiate_withdrawal(
         &mut self,
         da_address: &DaAddress<S>,

@@ -352,3 +352,25 @@ fn a_slashed_preferred_sequencer_that_registers_again_is_not_preferred() {
     assert_eq!(known(&mut runner, 0), Some(active(addr(SEQ), MINIMUM_BOND)));
     assert_eq!(preferred(&mut runner), None);
 }
+
+/// The own-batch guard is on the DA address of the blob, not on the owner (WA finding C1-F3;
+/// upstream refused when the registration's rollup address was the batch sequencer's): an owner
+/// of two DA registrations may withdraw one in a batch from the other, not the other itself.
+#[test]
+fn an_owner_may_withdraw_another_da_address_during_its_batch() {
+    let mut runner = runner();
+    register(&mut runner, U, 5, 600).expect_committed();
+    register(&mut runner, U, 6, 600).expect_committed();
+    // In a batch from DA 6 (the owner's), DA 6 itself may not start its withdrawal ...
+    let result = initiate(&mut runner, U, 6, 6);
+    assert_rejected(
+        &result,
+        SequencerRegistryError::CannotWithdrawDuringOwnBatch {
+            da_address: da(6).to_string(),
+        },
+    );
+    assert_eq!(ready_at(&mut runner, 6), None);
+    // ... but DA 5, the same owner's other registration, may.
+    initiate(&mut runner, U, 6, 5).expect_committed();
+    assert!(ready_at(&mut runner, 5).is_some());
+}

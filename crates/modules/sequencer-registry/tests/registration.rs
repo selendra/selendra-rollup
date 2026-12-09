@@ -343,3 +343,28 @@ fn deposit_cancels_a_pending_withdrawal() {
     )
     .expect_committed();
 }
+
+/// A deposit of zero re-activates a sequencer whose withdrawal is pending, and the minimum bond
+/// is not checked (WA finding C1-F2, upstream's behaviour).
+#[test]
+fn deposit_of_zero_cancels_a_pending_withdrawal() {
+    let mut runner = runner();
+    call(
+        &mut runner,
+        SEQ,
+        7,
+        CallMessage::InitiateWithdrawal { da_address: da(0) },
+    )
+    .expect_committed();
+    call(
+        &mut runner,
+        SEQ,
+        7,
+        CallMessage::Deposit {
+            da_address: da(0),
+            amount: amount(0),
+        },
+    )
+    .expect_committed();
+    assert_eq!(known(&mut runner, 0), Some(active(addr(SEQ), GENESIS_BOND)));
+}

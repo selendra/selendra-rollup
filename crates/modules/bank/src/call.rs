@@ -86,7 +86,9 @@ pub enum CallMessage<S: Spec> {
         token_id: TokenId,
     } = 4,
     /// Replaces the sender (an admin of the token) with `new_admin`, or (`null`) removes the
-    /// sender from the admins.
+    /// sender from the admins. Removing the last admin freezes the token, as
+    /// [`Freeze`](Self::Freeze) does; the event is `TokenAdminUpdated { added: None }`, not
+    /// `TokenFrozen` (upstream emitted no event at all).
     UpdateAdmin {
         /// The new admin (`null`: none).
         #[serde(deserialize_with = "required_option")]

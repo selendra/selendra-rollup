@@ -83,7 +83,9 @@ pub enum Event<S: Spec> {
         /// The token.
         token_id: TokenId,
     },
-    /// An admin of a token replaced themselves, or left (upstream emitted no event).
+    /// An admin of a token replaced themselves, or left (upstream emitted no event). The last
+    /// admin leaving (`added` is `None`) freezes the token, as `Freeze` does, with this event and
+    /// not `TokenFrozen`.
     TokenAdminUpdated {
         /// The token.
         token_id: TokenId,

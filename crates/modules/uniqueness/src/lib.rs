@@ -4,10 +4,12 @@
 //! says whether it is acceptable, [`mark_tx_attempted`](Uniqueness::mark_tx_attempted) records
 //! that it was included), in one of three modes:
 //! - **Nonce**: consecutive nonces, one after the other ([`Uniqueness::next_nonce`]);
-//! - **Generation**: the hashes of the last [`PAST_TRANSACTION_GENERATIONS`] generations are
-//!   remembered, at most [`MAX_STORED_TX_HASHES_PER_CREDENTIAL`] of them; a hash seen in its
-//!   generation is a duplicate; a transaction above the latest generation prunes the older
-//!   buckets;
+//! - **Generation**: the hashes of recent generations are remembered, at most
+//!   [`MAX_STORED_TX_HASHES_PER_CREDENTIAL`] of them; a hash seen in its generation is a
+//!   duplicate. A generation is accepted from `latest - (PAST_TRANSACTION_GENERATIONS - 1)`; a
+//!   transaction at a new latest generation `g` prunes the buckets below `g - PAST` (upstream's),
+//!   so the bucket at `g - PAST`, one more than accepted, stays (its hashes count toward the
+//!   maximum until the next newer generation prunes it);
 //! - **Window**: nonces need not be consecutive; a bitmap remembers which of the last
 //!   [`PAST_TRANSACTIONS_WINDOW`] below the highest seen were used ([`Window`]).
 //!
@@ -51,8 +53,11 @@ use selendra_modules_api::{
 use selendra_state::{StateMap, User};
 pub use window::Window;
 
-/// How many generations below the latest a credential's hashes are remembered (a transaction
-/// of a generation older than `latest - (PAST_TRANSACTION_GENERATIONS - 1)` is rejected).
+/// How many generations below the latest a credential's transactions are accepted (a transaction
+/// of a generation older than `latest - (PAST_TRANSACTION_GENERATIONS - 1)` is rejected). The
+/// buckets kept are one more: a transaction at a new latest generation `g` keeps `g - PAST`
+/// and up (upstream's), and `next_generation` of `GenerationFull` is `earliest + PAST`, meaning
+/// "use one greater".
 pub const PAST_TRANSACTION_GENERATIONS: u64 = 5000;
 /// How many nonces the [`Window`] covers: the nonces `start_nonce..start_nonce + PAST_TRANSACTIONS_WINDOW`.
 pub const PAST_TRANSACTIONS_WINDOW: u64 = 1000;

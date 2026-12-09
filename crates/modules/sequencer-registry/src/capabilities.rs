@@ -27,7 +27,9 @@ impl<S: Spec> SequencerRegistry<S> {
     /// Moves `amount` of a sequencer's stake to `beneficiary` (a penalty, a share of fees): the
     /// stake falls, SEL moves from the registry's account.
     ///
-    /// Called by Phase 8's remuneration (the sequencer's penalties).
+    /// Called by Phase 8's remuneration (the sequencer's penalties). It refuses a sequencer whose
+    /// withdrawal is pending ([`SequencerRegistryError::NotActive`], upstream's); pinned by
+    /// `remove_part_of_the_stake_errors_write_nothing`.
     ///
     /// # Errors
     /// Not registered, not active (a withdrawal is pending), the stake is below `amount`,
@@ -56,7 +58,9 @@ impl<S: Spec> SequencerRegistry<S> {
     /// registered (it may be preferred and is still active).
     ///
     /// Called by Phase 8's blob storage for a blob's decoding cost (upstream sent it to the
-    /// registry's account, where it was stranded: no SEL is ever stranded there).
+    /// registry's account, where it was stranded: no SEL is ever stranded there). It refuses a
+    /// sequencer whose withdrawal is pending ([`SequencerRegistryError::NotActive`], upstream's);
+    /// pinned by `burn_part_of_the_stake_errors_write_nothing`.
     ///
     /// # Errors
     /// Not registered, not active (a withdrawal is pending), the stake is below `amount`, the
@@ -87,7 +91,9 @@ impl<S: Spec> SequencerRegistry<S> {
     /// Moves `amount` of a sequencer's stake into the escrow entry of `holder` (a deferred
     /// blob's reservation). The SEL stays in the registry's account: only the records change.
     ///
-    /// Called by Phase 8's blob storage when a blob is deferred.
+    /// Called by Phase 8's blob storage when a blob is deferred. It refuses a sequencer whose
+    /// withdrawal is pending ([`SequencerRegistryError::NotActive`], upstream's); pinned by
+    /// `reserve_errors_write_nothing`.
     ///
     /// # Errors
     /// Not registered, not active, the stake is below `amount`, an escrow entry exists for

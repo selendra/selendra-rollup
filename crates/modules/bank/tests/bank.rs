@@ -1182,6 +1182,46 @@ fn update_admin() {
     let _ = result;
 }
 
+/// Removing the last admin freezes the token, as `Freeze` does, but the event is
+/// `TokenAdminUpdated { added: None }`, not `TokenFrozen` (WA finding C1-F5; upstream emitted no
+/// event at all).
+#[test]
+fn removing_the_last_admin_freezes_the_token() {
+    let mut runner = runner();
+    let id = create(&mut runner, A, "Token", 6, 10, &[A], None);
+    let result = call(
+        &mut runner,
+        A,
+        CallMessage::UpdateAdmin {
+            new_admin: None,
+            token_id: id,
+        },
+    )
+    .expect_committed();
+    assert_eq!(
+        error_code(&call(
+            &mut runner,
+            A,
+            CallMessage::Mint {
+                coins: coins(1, id),
+                mint_to_address: addr(A),
+            }
+        )),
+        "token_frozen"
+    );
+    #[cfg(feature = "native")]
+    assert_eq!(
+        result.events_of::<selendra_bank::Event<S>>(),
+        [&selendra_bank::Event::TokenAdminUpdated {
+            token_id: id,
+            removed: user(A),
+            added: None,
+        }]
+    );
+    #[cfg(not(feature = "native"))]
+    let _ = result;
+}
+
 // -------------------------------------------------------------------------------------------
 // Across blocks
 
