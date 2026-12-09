@@ -7,8 +7,8 @@ use super::{Credential, Spec};
 use crate::SequencerType;
 
 /// The context a transaction's call runs in: its sender (the account, and the credential that
-/// authenticated it), the sequencer that included it (on the rollup and on the DA layer), who
-/// gets the gas refund, and where it runs (a node, or a sequencer before inclusion).
+/// authenticated it), the sequencer that included it (on the rollup and on the DA layer), and
+/// where it runs (a node, or a sequencer before inclusion).
 ///
 /// The credential is typed ([`Credential`]: an ed25519 or secp256k1 key, or a multisig), so
 /// module code matches on its kind instead of guessing a type (upstream kept credentials in a
@@ -23,7 +23,6 @@ pub struct Context<S: Spec> {
     sender_credential: Credential,
     sequencer: S::Address,
     sequencer_da_address: <S::Da as DaSpec>::Address,
-    gas_refund_recipient: S::Address,
     execution_context: ExecutionContext,
     sequencer_type: SequencerType,
 }
@@ -31,7 +30,8 @@ pub struct Context<S: Spec> {
 impl<S: Spec> Context<S> {
     /// The context of a transaction from `sender`, authenticated by `sender_credential`,
     /// included by `sequencer` (`sequencer_da_address` on the DA layer, of kind
-    /// `sequencer_type`). The sender gets the gas refund.
+    /// `sequencer_type`). It does not say who pays the fees: the transaction's
+    /// [`GasReservation`](crate::capabilities::GasReservation) does.
     pub fn new(
         sender: S::Address,
         sender_credential: Credential,
@@ -40,33 +40,11 @@ impl<S: Spec> Context<S> {
         execution_context: ExecutionContext,
         sequencer_type: SequencerType,
     ) -> Self {
-        Self::with_payer(
-            sender,
-            sender_credential,
-            sequencer,
-            sequencer_da_address,
-            sender,
-            execution_context,
-            sequencer_type,
-        )
-    }
-
-    /// Like [`new`](Self::new), but `payer` gets the gas refund.
-    pub fn with_payer(
-        sender: S::Address,
-        sender_credential: Credential,
-        sequencer: S::Address,
-        sequencer_da_address: <S::Da as DaSpec>::Address,
-        payer: S::Address,
-        execution_context: ExecutionContext,
-        sequencer_type: SequencerType,
-    ) -> Self {
         Self {
             sender,
             sender_credential,
             sequencer,
             sequencer_da_address,
-            gas_refund_recipient: payer,
             execution_context,
             sequencer_type,
         }
@@ -90,16 +68,6 @@ impl<S: Spec> Context<S> {
     /// The DA-layer address of the sequencer that included the transaction.
     pub fn sequencer_da_address(&self) -> &<S::Da as DaSpec>::Address {
         &self.sequencer_da_address
-    }
-
-    /// The account that gets the transaction's gas refund.
-    pub fn gas_refund_recipient(&self) -> &S::Address {
-        &self.gas_refund_recipient
-    }
-
-    /// Makes `recipient` get the transaction's gas refund (e.g. a fee sponsor that paid).
-    pub fn set_gas_refund_recipient(&mut self, recipient: S::Address) {
-        self.gas_refund_recipient = recipient;
     }
 
     /// Where the transaction runs.

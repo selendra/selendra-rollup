@@ -4,10 +4,11 @@
 use selendra_interface::da::DaSpec;
 use selendra_state::VersionReader;
 
-use crate::transaction::{AuthenticatedTransactionData, ProverReward, RemainingFunds};
+use super::{GasReservation, SettleOutcome, TipTo};
+use crate::transaction::{AuthenticatedTransactionData, TransactionConsumption};
 use crate::{
-    Amount, Context, Gas, InfallibleKernelStateAccessor, InfallibleStateAccessor, OperatingMode,
-    Spec, StateAccessor,
+    Amount, CallTarget, Context, Gas, InfallibleKernelStateAccessor, InfallibleStateAccessor,
+    OperatingMode, Spec, StateAccessor,
 };
 
 /// What a sequencer accumulated over a batch: rewards for the transactions it included, and
@@ -90,59 +91,76 @@ impl core::fmt::Display for Rewards {
     }
 }
 
-/// Enforces gas limits and settles gas: reserves a transaction's fees before it runs, refunds
-/// what it did not use and rewards the prover after.
+/// Enforces gas limits and settles gas: reserves a transaction's fees before it runs
+/// ([`GasReservation`]), and settles the reservation after: the refund, the base share and the
+/// tip.
 ///
 /// Its implementation is coupled with [`SequencerRemuneration`](super::SequencerRemuneration)
 /// and the blob selector (Phase 8), which may reserve gas for a blob's decoding: they move the
-/// same funds. Phase 6 changes this trait for fee tokens and fee payers (TODO.md, multi-token
-/// gas and sponsored fees).
+/// same funds.
 pub trait GasEnforcer<S: Spec> {
-    /// Checks that the transaction has enough funds for its gas, and reserves them.
+    /// Checks that the transaction can pay for its gas (`tx.0.fee_token`, `tx.0.fee_sponsorship`)
+    /// and reserves the funds, returning the reservation: whose funds were taken, in which token,
+    /// and the SEL credit the transaction's meter starts with
+    /// ([`AuthenticatedTransactionData::gas_meter`]). `target` is what the transaction calls
+    /// (a sponsorship may only pay for some targets).
     ///
     /// It must reserve at least the cost of the pre-execution checks, and fail if the funds do
-    /// not cover them. It should take the reserved funds from the payer now: the payer's
-    /// balance may change while the transaction runs.
+    /// not cover them. It takes the reserved funds from the payer now: the payer's balance may
+    /// change while the transaction runs. It refuses a fee token that is SEL's own id
+    /// (`Some(SEL)`: SEL is `None`), and a named sponsorship that does not cover the transaction
+    /// (no fallback to the sender).
     ///
     /// # Errors
-    /// The transaction cannot pay: it is not run.
+    /// The transaction cannot pay: it is not run, and nothing was taken.
     fn try_reserve_gas(
         &mut self,
         tx: &AuthenticatedTransactionData<S>,
+        target: CallTarget,
         gas_price: <S::Gas as Gas>::Price,
-        context: &mut Context<S>,
+        context: &Context<S>,
         state: &mut impl StateAccessor,
-    ) -> anyhow::Result<()>;
+    ) -> anyhow::Result<GasReservation<S>>;
 
-    /// Like [`try_reserve_gas`](Self::try_reserve_gas), for a proof submitted by `sender`.
+    /// Like [`try_reserve_gas`](Self::try_reserve_gas), for a proof submitted by `sender`: SEL
+    /// only, from the sender's account, at rate [`ConversionRate::ONE`](crate::ConversionRate::ONE)
+    /// (provers and sequencers pay in SEL). The state transition function settles the
+    /// reservation with [`TipTo::Payer`].
     ///
     /// # Errors
-    /// The sender cannot pay: the proof is not processed.
+    /// The sender cannot pay, or `tx` names a `fee_token` or a `fee_sponsorship`: the proof is
+    /// not processed, and nothing was taken.
     fn try_reserve_gas_for_proof(
         &mut self,
         tx: &AuthenticatedTransactionData<S>,
         gas_price: <S::Gas as Gas>::Price,
         sender: &S::Address,
         state: &mut impl StateAccessor,
-    ) -> anyhow::Result<()>;
+    ) -> anyhow::Result<GasReservation<S>>;
 
-    /// Rewards the prover with `reward` (out of the reserved funds). Must not fail: the caller
-    /// reserved enough.
-    fn reward_prover(
+    /// Settles `reservation` after the transaction ran with `consumption` (computed from the
+    /// meter built on the reservation): refunds what was not used to the payer, pays the base
+    /// share (burned, and to the prover or the operator, per the operating mode), and pays the
+    /// tip to `tip_to`: with [`TipTo::Sequencer`] a SEL tip is returned in the outcome, for the
+    /// batch's [`Rewards`], and a fee-token tip is paid to that address in the token; with
+    /// [`TipTo::Payer`] the tip goes back to the payer. The reservation is consumed, so it
+    /// cannot be settled twice by accident.
+    ///
+    /// Compute the amounts with [`GasReservation::settlement`] and return its
+    /// [`outcome`](super::Settlement::outcome). Check everything before the first write.
+    ///
+    /// # Errors
+    /// The reserved funds are not where the reservation put them, or `consumption` is not from a
+    /// meter built on it: a bug or corrupt state (upstream panicked). Phase 8's state transition
+    /// function decides how to treat it.
+    fn settle(
         &mut self,
-        reward: &ProverReward,
+        reservation: GasReservation<S>,
+        consumption: &TransactionConsumption<S::Gas>,
+        tip_to: TipTo<'_, S>,
         operating_mode: OperatingMode,
         state: &mut impl InfallibleStateAccessor,
-    );
-
-    /// Refunds `remaining_funds` (the reserved funds the transaction did not use) to `payer`.
-    /// Must not fail: the caller reserved enough.
-    fn refund_remaining_gas(
-        &mut self,
-        payer: &S::Address,
-        remaining_funds: &RemainingFunds,
-        state: &mut impl InfallibleStateAccessor,
-    );
+    ) -> anyhow::Result<SettleOutcome>;
 
     /// Pays the prover `funds_used` from the sequencer's balance: the authentication of a
     /// transaction that did not pay for itself.
@@ -180,11 +198,12 @@ impl<S: Spec, T: GasEnforcer<S> + ?Sized> GasEnforcer<S> for &mut T {
     fn try_reserve_gas(
         &mut self,
         tx: &AuthenticatedTransactionData<S>,
+        target: CallTarget,
         gas_price: <S::Gas as Gas>::Price,
-        context: &mut Context<S>,
+        context: &Context<S>,
         state: &mut impl StateAccessor,
-    ) -> anyhow::Result<()> {
-        (**self).try_reserve_gas(tx, gas_price, context, state)
+    ) -> anyhow::Result<GasReservation<S>> {
+        (**self).try_reserve_gas(tx, target, gas_price, context, state)
     }
 
     fn try_reserve_gas_for_proof(
@@ -193,26 +212,19 @@ impl<S: Spec, T: GasEnforcer<S> + ?Sized> GasEnforcer<S> for &mut T {
         gas_price: <S::Gas as Gas>::Price,
         sender: &S::Address,
         state: &mut impl StateAccessor,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<GasReservation<S>> {
         (**self).try_reserve_gas_for_proof(tx, gas_price, sender, state)
     }
 
-    fn reward_prover(
+    fn settle(
         &mut self,
-        reward: &ProverReward,
+        reservation: GasReservation<S>,
+        consumption: &TransactionConsumption<S::Gas>,
+        tip_to: TipTo<'_, S>,
         operating_mode: OperatingMode,
         state: &mut impl InfallibleStateAccessor,
-    ) {
-        (**self).reward_prover(reward, operating_mode, state);
-    }
-
-    fn refund_remaining_gas(
-        &mut self,
-        payer: &S::Address,
-        remaining_funds: &RemainingFunds,
-        state: &mut impl InfallibleStateAccessor,
-    ) {
-        (**self).refund_remaining_gas(payer, remaining_funds, state);
+    ) -> anyhow::Result<SettleOutcome> {
+        (**self).settle(reservation, consumption, tip_to, operating_mode, state)
     }
 
     fn reward_prover_from_sequencer_balance(

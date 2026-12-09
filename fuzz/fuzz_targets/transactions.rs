@@ -26,7 +26,8 @@ use selendra_modules_api::transaction::{
     Version1, VersionTable, VersionWindow,
 };
 use selendra_modules_api::{
-    AccountAddress, Amount, Credential, GasUnit, PriorityFeeBips, Spec, TxDetails,
+    AccountAddress, Amount, Credential, GasUnit, PriorityFeeBips, Spec, SponsorshipId, TokenId,
+    TxDetails,
 };
 use selendra_primitives::crypto::{Ed25519CryptoSpec, EvmCryptoSpec};
 use selendra_primitives::signing::{SigningDomain, signing_bytes};
@@ -294,10 +295,15 @@ fn details(bytes: &mut Bytes<'_>) -> TxDetails<S> {
     let fee = bytes.u64();
     let max_fee = Amount::new(u128::from(bytes.u64()) << (bytes.u8() % 65));
     let gas_limit = (bytes.u8() & 1 == 1).then(|| GasUnit::from([bytes.u64(), bytes.u64()]));
+    let fee_token = (bytes.u8() & 1 == 1).then(|| TokenId::new(std::array::from_fn(|_| bytes.u8())));
+    let fee_sponsorship =
+        (bytes.u8() & 1 == 1).then(|| SponsorshipId::new(std::array::from_fn(|_| bytes.u8())));
     TxDetails {
         max_priority_fee_bips: PriorityFeeBips(fee),
         max_fee,
         gas_limit,
+        fee_token,
+        fee_sponsorship,
         runtime_version: u32::from(bytes.u8()),
     }
 }
@@ -461,7 +467,15 @@ fn decoded(data: &[u8]) {
         round_trips(&uniqueness);
     }
     if let Some(details) = borsh_canonical::<TxDetails<S>>(data) {
-        assert!(data.len() == 29 || data.len() == 45);
+        // 8 + 16 + the gas limit's option (1, or 1 + 16) + the fee token's and the sponsorship's
+        // (1, or 1 + 32 each) + 4.
+        let option = |present: bool, len: usize| if present { 1 + len } else { 1 };
+        assert_eq!(
+            data.len(),
+            28 + option(details.gas_limit.is_some(), 16)
+                + option(details.fee_token.is_some(), 32)
+                + option(details.fee_sponsorship.is_some(), 32)
+        );
         round_trips(&details);
     }
     if let Ok(s) = std::str::from_utf8(data) {

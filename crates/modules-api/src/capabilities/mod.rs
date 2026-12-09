@@ -16,6 +16,7 @@ pub mod authentication;
 mod authorization;
 mod gas;
 mod proof;
+mod reservation;
 mod sequencer;
 
 #[cfg(test)]
@@ -29,6 +30,7 @@ pub use authentication::{
 pub use authorization::TransactionAuthorizer;
 pub use gas::{GasEnforcer, Rewards};
 pub use proof::{ProofProcessor, SpecAggregatedProofPublicData};
+pub use reservation::{FeePayer, GasReservation, SettleOutcome, Settlement, TipTo};
 pub use sequencer::{AllowedSequencer, SequencerAuthorization, SequencerRemuneration};
 
 use crate::Spec;

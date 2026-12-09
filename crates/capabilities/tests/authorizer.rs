@@ -212,13 +212,12 @@ fn assert_context(context: &Context<S>, sender: Address, user: &User, sequencer:
     assert_eq!(*context.sender_credential(), user.credential);
     assert_eq!(*context.sequencer(), sequencer);
     assert_eq!(*context.sequencer_da_address(), da());
-    assert_eq!(*context.gas_refund_recipient(), sender);
 }
 
 /// With no address override, the sender is the credential's default address (an ed25519 key's
 /// `Standard` account, a secp256k1 key's `Vm` account), and the context carries the given
-/// sequencer, execution context and type, the credential that signed, and the sender as the gas
-/// refund recipient. `sequencing_data` changes nothing.
+/// sequencer, execution context and type, and the credential that signed. `sequencing_data` changes
+/// nothing.
 #[test]
 fn resolve_context_uses_the_default_address() {
     let eth: EthereumAddress = "0x7e5f4552091a69125d5dfcb7b8c2659029395bdf"

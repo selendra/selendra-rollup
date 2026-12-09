@@ -7,8 +7,8 @@
 use selendra_interface::common::ConsensusType;
 
 use crate::{
-    Amount, BlockGasInfo, GasPrice, GasUnit, ModuleId, NotInstantiable, OperatingMode,
-    PriorityFeeBips, SelendraSpec, SequencerType, Spec, TxDetails,
+    Amount, BlockGasInfo, CallTarget, GasPrice, GasUnit, ModuleId, NotInstantiable, OperatingMode,
+    PriorityFeeBips, SelendraSpec, SequencerType, Spec, SponsorshipId, TokenId, TxDetails,
 };
 
 /// Fails to compile if one of these types is not a consensus type.
@@ -19,6 +19,9 @@ const _: () = {
     consensus::<GasPrice<2>>();
     consensus::<BlockGasInfo<GasUnit<2>>>();
     consensus::<ModuleId>();
+    consensus::<TokenId>();
+    consensus::<SponsorshipId>();
+    consensus::<CallTarget>();
     consensus::<OperatingMode>();
     consensus::<SequencerType>();
     consensus::<PriorityFeeBips>();

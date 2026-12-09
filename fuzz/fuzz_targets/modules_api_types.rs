@@ -15,18 +15,13 @@ use std::str::FromStr;
 use libfuzzer_sys::fuzz_target;
 use selendra_modules_api::test_utils::{DistinctCostSpec, MockAddress, TestSpec, TestStorage};
 use selendra_modules_api::{
-    Amount, BasicGasMeter, BlockGasInfo, Gas, GasArray, GasMeter, GasPrice, GasUnit,
+    Amount, BasicGasMeter, BlockGasInfo, CallTarget, Gas, GasArray, GasMeter, GasPrice, GasUnit,
     MeteredBorshDeserialize, MeteredBorshDeserializeError, MeteredHasher, MeteredReader, ModuleId,
     NotInstantiable, OperatingMode, Percent, PriorityFeeBips, SequencerType, SlotGasMeter,
-    TxDetails, WorkingSet,
+    SponsorshipId, TokenId, TxDetails, WorkingSet,
 };
 use selendra_state::{StateCheckpoint, TxScratchpad};
 use sha2::Digest;
-
-selendra_modules_api::hash32_id! {
-    /// A second id type, with another prefix.
-    pub struct TokenId, prefix = "token_"
-}
 
 fn borsh_canonical<T: borsh::BorshDeserialize + borsh::BorshSerialize>(data: &[u8]) -> Option<T> {
     let value = borsh::from_slice::<T>(data).ok()?;
@@ -104,6 +99,29 @@ fn binary(data: &[u8]) {
         let token = TokenId::new(*id.as_bytes());
         assert_eq!(TokenId::from_str(&token.to_string()).unwrap(), token);
         assert!(ModuleId::from_str(&token.to_string()).is_err());
+        let sponsorship = SponsorshipId::new(*id.as_bytes());
+        assert_eq!(
+            SponsorshipId::from_str(&sponsorship.to_string()).unwrap(),
+            sponsorship
+        );
+        assert!(TokenId::from_str(&sponsorship.to_string()).is_err());
+        assert!(ModuleId::from_str(&sponsorship.to_string()).is_err());
+    }
+    let token = borsh_canonical::<TokenId>(data);
+    assert_eq!(token.is_some(), data.len() == 32);
+    if let Some(id) = token {
+        round_trips(&id);
+    }
+    let sponsorship = borsh_canonical::<SponsorshipId>(data);
+    assert_eq!(sponsorship.is_some(), data.len() == 32);
+    if let Some(id) = sponsorship {
+        round_trips(&id);
+    }
+    if let Some(target) = borsh_canonical::<CallTarget>(data) {
+        // The tag `0` and the module's discriminant.
+        assert_eq!(data.len(), 2);
+        assert_eq!(data[0], 0);
+        round_trips(&target);
     }
     if let Some(gas) = borsh_canonical::<GasUnit<2>>(data) {
         round_trips(&gas);
@@ -128,10 +146,14 @@ fn binary(data: &[u8]) {
         round_trips(&fee);
     }
     if let Some(details) = borsh_canonical::<TxDetails<TestSpec>>(data) {
-        // 8 + 16 + the option (1, or 1 + 16) + 4.
+        // 8 + 16 + the gas limit's option (1, or 1 + 16) + the fee token's and the sponsorship's
+        // (1, or 1 + 32 each) + 4.
+        let option = |present: bool, len: usize| if present { 1 + len } else { 1 };
         assert_eq!(
             data.len(),
-            if details.gas_limit.is_some() { 45 } else { 29 }
+            28 + option(details.gas_limit.is_some(), 16)
+                + option(details.fee_token.is_some(), 32)
+                + option(details.fee_sponsorship.is_some(), 32)
         );
         round_trips(&details);
     }
@@ -149,6 +171,16 @@ fn text(s: &str) {
         assert_eq!(json_canonical::<ModuleId>(&format!("\"{s}\"")), Some(id));
     }
     let _ = str_canonical::<TokenId>(s);
+    if let Some(id) = str_canonical::<SponsorshipId>(s) {
+        assert!(s.starts_with("sponsor_1"));
+        assert_eq!(
+            json_canonical::<SponsorshipId>(&format!("\"{s}\"")),
+            Some(id)
+        );
+    }
+    let _ = json_canonical::<TokenId>(s);
+    let _ = json_canonical::<SponsorshipId>(s);
+    let _ = json_canonical::<CallTarget>(s);
     let _ = json_canonical::<Amount>(s);
     if let Some(percent) = json_canonical::<Percent>(s) {
         assert!(percent.get() <= 100);
@@ -383,6 +415,7 @@ fn id_strings(data: &[u8]) {
 
     let module = bech32m("module_", &symbols);
     let token = bech32m("token_", &symbols);
+    let sponsorship = bech32m("sponsor_", &symbols);
     match ModuleId::from_str(&module) {
         Ok(id) => {
             assert!(canonical, "non-canonical id accepted: {module}");
@@ -403,8 +436,18 @@ fn id_strings(data: &[u8]) {
         }
         Err(_) => assert!(!canonical, "canonical id rejected: {token}"),
     }
+    match SponsorshipId::from_str(&sponsorship) {
+        Ok(id) => {
+            assert!(canonical, "non-canonical id accepted: {sponsorship}");
+            assert_eq!(id.as_bytes(), &bytes);
+            assert_eq!(id.to_string(), sponsorship);
+        }
+        Err(_) => assert!(!canonical, "canonical id rejected: {sponsorship}"),
+    }
     assert!(ModuleId::from_str(&token).is_err());
     assert!(TokenId::from_str(&module).is_err());
+    assert!(TokenId::from_str(&sponsorship).is_err());
+    assert!(SponsorshipId::from_str(&token).is_err());
     assert!(ModuleId::from_str(&module.to_ascii_uppercase()).is_err());
     assert!(json_canonical::<ModuleId>(&format!("\"{}\"", module.to_ascii_uppercase())).is_none());
 }
@@ -586,7 +629,7 @@ fn metered(data: &[u8]) {
 }
 
 /// `TxDetails` JSON built from the fuzz bytes: the canonical object, or one with flaws (a
-/// field missing, `gas_limit` included; an unknown or duplicate field; the priority fee quoted;
+/// field missing, an optional one (`gas_limit`, `fee_token`, `fee_sponsorship`) included; an unknown or duplicate field; the priority fee quoted;
 /// `max_fee` a number or with a leading zero; `runtime_version` above `u32::MAX`). Exactly the
 /// flawless ones are accepted, as the value they spell.
 fn tx_details_json(data: &[u8]) {
@@ -632,9 +675,28 @@ fn tx_details_json(data: &[u8]) {
         ),
         ("runtime_version", version.to_string()),
     ];
+    // The fee token and the sponsorship: `null`, or the id's string (the bytes' hex repeated).
+    let id_bytes = |i: usize| -> [u8; 32] {
+        let word = u64_at(data, i).to_le_bytes();
+        std::array::from_fn(|j| word[j % 8])
+    };
+    let fee_token = (data.get(5).copied().unwrap_or(0) & 2 != 0).then(|| TokenId::new(id_bytes(14)));
+    let fee_sponsorship =
+        (data.get(5).copied().unwrap_or(0) & 4 != 0).then(|| SponsorshipId::new(id_bytes(15)));
+    fields.push((
+        "fee_token",
+        fee_token.map_or_else(|| "null".to_owned(), |id| format!("\"{id}\"")),
+    ));
+    fields.push((
+        "fee_sponsorship",
+        fee_sponsorship.map_or_else(|| "null".to_owned(), |id| format!("\"{id}\"")),
+    ));
     let missing = flaw(0);
     if missing {
-        fields.remove(usize::from(flags >> 6) % 4);
+        // Any field, the options included (a missing option is an error, not `None`).
+        let index = usize::try_from(u64_at(data, 16) % u64::try_from(fields.len()).unwrap())
+            .unwrap();
+        fields.remove(index);
     }
     let extra = flaw(1);
     if extra {
@@ -665,6 +727,8 @@ fn tx_details_json(data: &[u8]) {
                 max_priority_fee_bips: PriorityFeeBips(bips),
                 max_fee: Amount::new(max_fee),
                 gas_limit: limit.map(GasUnit::from),
+                fee_token,
+                fee_sponsorship,
                 runtime_version: u32::try_from(version).unwrap(),
             };
             assert_eq!(details, expected);

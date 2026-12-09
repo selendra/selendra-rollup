@@ -639,7 +639,7 @@ registry's `AllowedSequencer<S>`), and a spec's `Gas` and `Address`, a module's 
 | `SequencerType` | one byte: `0` = `Preferred`, `1` = `NonPreferred` | `"Preferred"` / `"NonPreferred"` | the variant index |
 | `PriorityFeeBips` (basis points: `100` = 1%) | `u64` LE | a number | `u64` |
 | `Percent` (a whole percentage) | one byte, `0` to `100`; a larger byte is rejected (`InvalidData`) | a number `0` to `100`; another number, a string, a fraction or a negative one is rejected. Schema: integer, minimum 0, maximum 100 | `u8` |
-| `TxDetails<S>` (a transaction's fees, gas limit and runtime version) | `max_priority_fee_bips` (`u64`), `max_fee` (`u128`), `gas_limit` (`Option<S::Gas>`: tag `0`, or tag `1` and the gas), `runtime_version` (`u32`), all LE: 29 bytes without a gas limit, 45 with one (`GasUnit<2>`) | an object with exactly these four fields: `gas_limit` an array or `null` (never missing), `max_fee` an amount string, the others numbers; unknown fields (upstream's `chain_hash_fragment` included) rejected | the fields in order |
+| `TxDetails<S>` (a transaction's fees, gas limit, fee token, fee sponsorship and runtime version) | `max_priority_fee_bips` (`u64`), `max_fee` (`u128`), `gas_limit` (`Option<S::Gas>`: tag `0`, or tag `1` and the gas), `fee_token` (`Option<TokenId>`), `fee_sponsorship` (`Option<SponsorshipId>`: tag `0`, or tag `1` and 32 bytes), `runtime_version` (`u32`), all LE: 31 bytes with the three options empty, 16 more with a gas limit (`GasUnit<2>`), 32 more for each id | an object with exactly these six fields: `gas_limit`, `fee_token` and `fee_sponsorship` a value or `null` (never missing), `max_fee` an amount string, the others numbers; unknown fields (upstream's `chain_hash_fragment` included) rejected | the fields in order |
 | `NotInstantiable` (call message of a module without calls) | never decodes (no values) | never decodes; schema `false` (no value matches), inlined where used, so a runtime's call or event schema admits nothing under the name of a module without calls or events (it was `null`, which `null` matched); as a root schema `{"not": {}}` | never decodes |
 | `SelendraSpec` (a marker) | no bytes | `null` | nothing |
 
@@ -670,7 +670,8 @@ registry's `AllowedSequencer<S>`), and a spec's `Gas` and `Address`, a module's 
   calibrates them.
 - **`TxDetails::runtime_version`** selects an entry of the runtime's version table (the spec
   version and schema hash the signing payload commits to); it replaces upstream's 64-bit
-  `chain_hash_fragment`. Phase 6 adds the fee token and payer (a pre-genesis format change).
+  `chain_hash_fragment`. Phase 6 S10 added the fee token and the fee sponsorship (a pre-genesis
+  format change; "Native transactions" below).
   `Context` and `AuthenticatedTransactionData` are never serialized.
 
 ### Modules
@@ -845,6 +846,10 @@ legacy format (upstream's `legacy_v0`), no chain-hash fragment.
 | `Version0` | `signature`, `pub_key`, `runtime_call`, `uniqueness`, `details`, `address_override` (`Option<S::Address>`) | an object with exactly these fields; `address_override` `null` for none, never missing |
 | `Version1` | `signatures` (`u32` LE count ≤ 21, each `signature` then `pub_key`), `unused_pub_keys` (count ≤ 21, keys), `min_signers` (one byte), `runtime_call`, `uniqueness`, `details`, `address_override` | the same rule |
 | `UnsignedTransaction` | `runtime_call`, `uniqueness`, `details`, `address_override` | the same rule |
+| `TxDetails` | `max_priority_fee_bips` (`u64` LE), `max_fee` (`u128` LE, in the fee token's base units), `gas_limit` (option of the spec's gas), `fee_token` (option of a `TokenId`, 32 bytes), `fee_sponsorship` (option of a `SponsorshipId`, 32 bytes), `runtime_version` (`u32` LE); an option is a `0`/`1` tag byte then the value | an object with exactly these six fields; `max_fee` a decimal string; the three options `null` for none, never missing; the ids their bech32m strings |
+| `TokenId` | the 32 bytes | `token_1…` (bech32m; the bank's ids end in the token's decimals) |
+| `SponsorshipId` | the 32 bytes | `sponsor_1…` (bech32m) |
+| `CallTarget` | tag (`0` = `Module`), then the module's discriminant (`u8`) (2 bytes) | `{"module": n}` (a number; unknown fields rejected) |
 | `UniquenessData` | tag (`0` = `Nonce`, `1` = `Generation`, `2` = `Window`), then the `u64` LE (9 bytes) | `{"nonce": n}`, `{"generation": n}`, `{"window": n}` (a number) |
 | `TransactionSigningPayload` | tag `0` (V0) or `1` (V1), then the payload's fields | `{"v0": …}` / `{"v1": …}` |
 | V0 payload | `runtime_call`, `uniqueness`, `details`, `signer` (the key), `address_override`, `runtime_commitment` (32 bytes) | an object with exactly these fields |
@@ -897,7 +902,22 @@ compressed key and `r ‖ s`, low-S) in borsh, `0x` + lowercase hex in JSON (ups
   the signed bytes, the signatures and the transaction's encoding, computed independently of
   the crate (Python's `hashlib`, RFC 8032's reference ed25519, a pure-Python RFC 6979 ECDSA over
   keccak256; every signature reproduced with OpenSSL). Both schemes sign deterministically:
-  `sign` reproduces them. They change when Phase 6 adds the fee token and payer.
+  `sign` reproduces them. Phase 6 S10 added the fee token and the sponsorship to `TxDetails`
+  (a pre-genesis format change): the V0 vectors set both to `None`, the V1 vectors to
+  `TokenId([0x11; 32])` and `SponsorshipId([0x22; 32])`, so the SDKs see both encodings. The
+  generator is `scripts/signing-vectors.py` (Python standard library only; it checks its
+  primitives against published vectors, reproduces the previous format's vectors with
+  `--format current`, and its signatures can be reproduced with OpenSSL, `--openssl`).
+- **Fee fields:** `fee_token` `None` is SEL, and `Some` of SEL's own id is refused when the gas
+  is reserved (the bank's id is not known to `selendra-modules-api`), so SEL has one encoding.
+  `fee_sponsorship` `None` means the sender pays; `Some(id)` means that sponsorship pays or the
+  transaction is refused (no fallback to the sender). Both are signed. Reserving returns a
+  `GasReservation` (payer, token, amount, rate, the gas price checked, the SEL credit the meter
+  starts with) and settling consumes it (`GasEnforcer::settle`, which says where the tip goes:
+  `TipTo::Sequencer(address)` or `TipTo::Payer`, the tip refunded on the forced path and for
+  proofs); neither is serialized. A `CallTarget` is what a transaction
+  calls, for a sponsorship's target check (the state transition function builds
+  `CallTarget::Module(call.module_discriminant())`).
 - **Authorization data** (`AuthorizationData`, never serialized): the credential id and the
   default address are derived from the typed `Credential` when it is built, so an EVM key's
   default address is its `0x…` account on every path (P5-08).

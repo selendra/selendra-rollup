@@ -2923,11 +2923,13 @@ dependencies = [
 name = "selendra-modules-api"
 version = "0.1.0"
 dependencies = [
+ "alloy-primitives",
  "anyhow",
  "arbitrary",
  "borsh",
  "digest 0.10.7",
  "hex",
+ "num-bigint",
  "postcard",
  "proptest",
  "proptest-derive",

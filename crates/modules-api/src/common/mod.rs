@@ -1,13 +1,18 @@
-//! Types shared by modules: token amounts, 32-byte ids (modules, tokens), errors, the module system's key and
+//! Types shared by modules: token amounts, 32-byte ids (modules, tokens, sponsorships), call
+//! targets, fee-token conversion rates, `mul_div`, errors, the module system's key and
 //! signature bounds, and the sequencer kinds.
 
 mod amount;
+mod call_target;
+mod conversion_rate;
 mod crypto;
 mod error;
 mod hash32_id;
 mod module_id;
 mod module_utils;
+mod mul_div;
 mod percent;
+mod sponsorship_id;
 mod token_id;
 
 use borsh::{BorshDeserialize, BorshSerialize};
@@ -16,6 +21,8 @@ use serde::{Deserialize, Serialize};
 use crate::ConsensusType;
 
 pub use amount::{Amount, MAX_U128_DECIMAL_PLACES, ParseAmountError};
+pub use call_target::CallTarget;
+pub use conversion_rate::ConversionRate;
 #[cfg(feature = "native")]
 pub use crypto::PrivateKeyExt;
 pub use crypto::{PublicKeyExt, SignatureExt};
@@ -27,7 +34,9 @@ pub use hash32_id::{__encode, __is_valid_prefix, __json_schema, __parse};
 pub use hash32_id::{InvalidIdLength, MAX_HASH32_ID_PREFIX_LEN};
 pub use module_id::ModuleId;
 pub use module_utils::NotInstantiable;
+pub use mul_div::{mul_div_ceil, mul_div_floor};
 pub use percent::{Percent, PercentOutOfRange};
+pub use sponsorship_id::SponsorshipId;
 pub use token_id::TokenId;
 
 /// The kind of sequencer that published a blob.

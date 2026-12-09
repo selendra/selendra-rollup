@@ -146,8 +146,8 @@ const V0_ED25519: Vector = Vector {
     tag: 0,
     tx: vectors::v0_ed25519::TX,
     signing_bytes: vectors::v0_ed25519::SIGNING_BYTES,
-    tx_hash: "2047134903c7bb40296db96124dbe37fbcee81e86b82d62e3db25fd8323c9380",
-    non_malleable_hash: "74626927a0a5972b666017a39cc6c8d302de26b683d0dbcada799b2d91c0f4c7",
+    tx_hash: "d67e7afc5b95ae57826b909dfc87b28d949961525bb2e6e5ffcd3778bc8e54c0",
+    non_malleable_hash: "9fbb8c32b7e20b3195a00ae7fd8d8a1da87bc5be2101896c38003eeb1b03fff4",
     call: || VectorCall::Data(b"selendra".to_vec()),
 };
 
@@ -155,8 +155,8 @@ const V0_SECP256K1: Vector = Vector {
     tag: 1,
     tx: vectors::v0_secp256k1::TX,
     signing_bytes: vectors::v0_secp256k1::SIGNING_BYTES,
-    tx_hash: "c4cb00975df7d95dc74d10976b04bbc9e6676079c6868fb0c5f517db22ce4559",
-    non_malleable_hash: "ff36435a1ec2f68c4121973d0933c28033dc4b419ad69d8bd3fdf7c353da2947",
+    tx_hash: "8eb43b1ff54fdad0d98f28d747b58033b6057e407fe9c814704e667239c2bc3a",
+    non_malleable_hash: "e20c5a5e4f0cbd965f5eead1f350dc81d0cbc11b0891a3e4eb4974f45b696c73",
     call: || VectorCall::Ping(42),
 };
 
@@ -164,8 +164,8 @@ const V1_ED25519: Vector = Vector {
     tag: 0,
     tx: vectors::v1_ed25519::TX,
     signing_bytes: vectors::v1_ed25519::SIGNING_BYTES,
-    tx_hash: "c7a07541f3f9ae5aee5f659ee99fa3a012998ed2b0f6704095db043ae8864115",
-    non_malleable_hash: "cb7c7a00f14f3b6dde10289890d6cbe908fecdba94d65bdf3a887f05b94bf6d6",
+    tx_hash: "b093599d565bc41357d2c49608ac7ab420943cf5071f4e407336c55f1e6f2ebb",
+    non_malleable_hash: "5f2534474d99ede5139d871d9ee62b80fedac91e04e2e3b50e04d311398744a8",
     call: || VectorCall::Data(Vec::new()),
 };
 
@@ -173,8 +173,8 @@ const V1_SECP256K1: Vector = Vector {
     tag: 1,
     tx: vectors::v1_secp256k1::TX,
     signing_bytes: vectors::v1_secp256k1::SIGNING_BYTES,
-    tx_hash: "61d3fc17c6f9842f11186b36fea51dfbb7eff46837093add48ef3eeb1f5a1b50",
-    non_malleable_hash: "437a593279068601b55184ab427918afb3841affdf3f6412ed2b20e7b76b1efe",
+    tx_hash: "e9c8e6867e41f3556445e277b826c39034ca133f49b72569eee9f84caec3c07e",
+    non_malleable_hash: "de96197a3644f9393d345b9438e59d2329596acffc4975f433100d3c5e85f9b4",
     call: || VectorCall::Ping(7),
 };
 
@@ -389,7 +389,7 @@ fn replay_hash_is_signing_bytes_hash() {
 /// P5-35 (the encodings): re-encodings of one signed transaction have one replay hash, and the
 /// key and signature encodings that would give a V0 transaction a second encoding are rejected
 /// when it is decoded: a secp256k1 key in SEC1 compact form (`0x05`), a high-S signature (`n -
-/// s`, computed with Python), a signature with a bit flipped.
+/// s`, the generator's `SIGNATURE_HIGH_S`), a signature with a bit flipped.
 #[test]
 fn reencoded_transactions_share_the_replay_hash_or_do_not_decode() {
     // V1: the signatures listed in the other order.
@@ -416,10 +416,21 @@ fn reencoded_transactions_share_the_replay_hash_or_do_not_decode() {
     let mut compact = raw.clone();
     assert!(matches!(compact[65], 0x02 | 0x03));
     compact[65] = 0x05;
-    const HIGH_S: &str = "441cb2b78cca7760c673a29e52a43ba3a2af92196c7cdf602a2de4750b826271a66166d8ced39214a2825990c5f8a30139af0a904dc95b87cfb4bcb2fa9ed365";
+    // `n - s` of the vector's signature (the generator's `SIGNATURE_HIGH_S`): the same `r`, the
+    // other `s`.
     let mut high_s = raw.clone();
     assert_eq!(hex::encode(&raw[1..65]), vectors::v0_secp256k1::SIGNATURE);
-    high_s[1..65].copy_from_slice(&bytes(HIGH_S));
+    let high = bytes(vectors::v0_secp256k1::SIGNATURE_HIGH_S);
+    assert_eq!(high[..32], raw[1..33]);
+    let n = num_bigint::BigUint::parse_bytes(
+        b"fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141",
+        16,
+    )
+    .unwrap();
+    let low_s = num_bigint::BigUint::from_bytes_be(&raw[33..65]);
+    assert_eq!(num_bigint::BigUint::from_bytes_be(&high[32..]), &n - &low_s);
+    assert!(&low_s * 2u8 <= n && num_bigint::BigUint::from_bytes_be(&high[32..]) * 2u8 > n);
+    high_s[1..65].copy_from_slice(&high);
     for rejected in [compact, high_s] {
         assert!(matches!(
             fatal(authenticate::<_, Versions>(
@@ -1029,20 +1040,17 @@ fn runtime_version_swap_in_grace_window_is_rejected() {
 
 /// P5-07 (regression, the authenticator): signatures by the vector's key over the bare payload,
 /// over its prehash without the header, and over the right header in the `OffchainMessage`
-/// domain (the S10 test's signatures, made with RFC 8032's reference code) are rejected; only the
-/// signed bytes verify. (The `native` test below signs the other cases with both schemes.)
+/// domain (`vectors::v0_ed25519::WRONG_*`, made by `scripts/signing-vectors.py` with RFC 8032's
+/// reference code) are rejected; only the signed bytes verify. Each first verifies over its wrong
+/// message (`wrong_ed25519_signatures`), so a stale vector fails loudly. (The `native` test below
+/// signs the other cases with both schemes.)
 #[test]
 fn bare_payload_signature_is_rejected() {
-    const WRONG: [&str; 3] = [
-        "fe5007fb6325cef9dae86127f4c3ffbe0087c5404f0a61f92da68da887018fb4ebd69444ea284c56033236879d1965d983d3caf189301a2a2200371b535c970e",
-        "0d81d488f498bdd64e87440217e3db90a45eb14227f23bd39b67fe10ea0ded28a212802dfd26d2439c2c18437135f167bb5a583a53259784711245b66ca12c01",
-        "23fcbe422c0c86e7a768d1fdf521260fc45eaeab8debc4b31c7eec0bdc3e1508b073252d601da0c973c0ec3942369b78f64ea4e75c8fb3d3a23a080582fb5c06",
-    ];
     let raw = bytes(V0_ED25519.tx);
     assert!(authenticate::<_, Versions>(&baked(0, &raw), &mut state(GRACE)).is_ok());
-    for wrong in WRONG {
+    for (wrong, _message) in crate::transaction::tests::wrong_ed25519_signatures() {
         let mut forged = raw.clone();
-        forged[1..65].copy_from_slice(&bytes(wrong));
+        forged[1..65].copy_from_slice(&wrong);
         let error = fatal(authenticate::<_, Versions>(
             &baked(0, &forged),
             &mut state(GRACE),
@@ -1213,6 +1221,8 @@ fn transactions_are_put_behind_their_tag() {
             max_priority_fee_bips: crate::PriorityFeeBips(0),
             max_fee: crate::Amount::ZERO,
             gas_limit: None,
+            fee_token: None,
+            fee_sponsorship: None,
             runtime_version: 1,
         },
         None,
@@ -1258,12 +1268,12 @@ const CHARGES: [(&Vector, &[[u64; 2]]); 4] = [
     (
         &V0_ED25519,
         &[
-            [1870, 2210],
+            [1892, 2236],
             [5, 7],
-            [7755, 8745],
+            [7849, 8851],
             [97, 101],
-            [11044, 11844],
-            [1463, 1729],
+            [11210, 12022],
+            [1485, 1755],
             [561, 663],
             [5, 7],
             [7096, 7202],
@@ -1272,12 +1282,12 @@ const CHARGES: [(&Vector, &[[u64; 2]]); 4] = [
     (
         &V0_SECP256K1,
         &[
-            [1892, 2236],
+            [1914, 2262],
             [5, 7],
-            [7849, 8851],
+            [7943, 8957],
             [103, 107],
-            [11210, 12022],
-            [1485, 1755],
+            [11376, 12200],
+            [1507, 1781],
             [561, 663],
             [5, 7],
             [7726, 7832],
@@ -1286,13 +1296,13 @@ const CHARGES: [(&Vector, &[[u64; 2]]); 4] = [
     (
         &V1_ED25519,
         &[
-            [3432, 4056],
+            [4158, 4914],
             [5, 7],
-            [14429, 16271],
+            [17531, 19769],
             [291, 303],
             [1347, 1593],
-            [11210, 12022],
-            [1485, 1755],
+            [16688, 17896],
+            [2211, 2613],
             [561, 663],
             [5, 7],
             [7096, 7202],
@@ -1302,13 +1312,13 @@ const CHARGES: [(&Vector, &[[u64; 2]]); 4] = [
     (
         &V1_SECP256K1,
         &[
-            [2299, 2717],
+            [3025, 3575],
             [5, 7],
-            [9588, 10812],
+            [12690, 14310],
             [206, 214],
             [1017, 1203],
-            [10463, 11221],
-            [1386, 1638],
+            [15941, 17095],
+            [2112, 2496],
             [561, 663],
             [5, 7],
             [7726, 7832],
@@ -1318,10 +1328,10 @@ const CHARGES: [(&Vector, &[[u64; 2]]); 4] = [
 
 /// The totals of `CHARGES` (likewise computed).
 const TOTALS: [[u64; 2]; 4] = [
-    [29896, 32508],
-    [30836, 33480],
-    [46957, 51081],
-    [33256, 36314],
+    [30200, 32844],
+    [31140, 33816],
+    [56989, 62169],
+    [43288, 47402],
 ];
 
 fn sum(charges: &[[u64; 2]]) -> [u64; 2] {
@@ -1493,11 +1503,11 @@ fn an_invalid_multisig_pays_only_up_to_its_check() {
 
     let costs = DistinctCostSpec::GAS_SCHEDULE;
     let len = |n: usize| u64::try_from(n).unwrap();
-    // The totals, computed independently (`python3 -I`, from the vector's 307 bytes: 128 fewer
+    // The totals, computed independently (`python3 -I`, from the vector's 373 bytes: 128 fewer
     // without the two signatures, 1184 more with 11 signers and 11 unused keys; the duplicate
     // also pays `hash_update + hash_per_byte·(20 + 2 + 4 + 3·32)` for the credential).
     for (invalid, key_count, multisig_error, total, credential_charged) in [
-        (zero, 3, MultisigError::ZeroThreshold, [10733, 12189], false),
+        (zero, 3, MultisigError::ZeroThreshold, [14561, 16545], false),
         (
             above,
             3,
@@ -1505,21 +1515,21 @@ fn an_invalid_multisig_pays_only_up_to_its_check() {
                 min_signers: 4,
                 keys: 3,
             },
-            [18157, 20637],
+            [21985, 24993],
             false,
         ),
         (
             duplicate,
             3,
             MultisigError::DuplicateKey,
-            [19504, 22230],
+            [23332, 26586],
             true,
         ),
         (
             many,
             22,
             MultisigError::TooManyKeys { keys: 22 },
-            [88672, 100700],
+            [92500, 105056],
             false,
         ),
     ] {
@@ -1611,17 +1621,17 @@ fn an_invalid_multisig_pays_only_up_to_its_check() {
 /// envelope) + `decode_per_byte` + `encode_per_byte` + `hash_per_byte` (the payload's encoding and
 /// prehash) per byte, `[152, 168]` with `DistinctCostSpec`; the signature costs the same for any
 /// size (the prehash, Phase 5 O2). Totals computed independently (`python3 -I`) for a V0 ed25519
-/// transaction whose call is `Data(n bytes)`: the envelope is `162 + n` bytes, the transaction
-/// `157 + n`, the payload `125 + n`. The vector's signature does not verify for these calls, so
+/// transaction whose call is `Data(n bytes)`: the envelope is `164 + n` bytes, the transaction
+/// `159 + n`, the payload `127 + n`. The vector's signature does not verify for these calls, so
 /// authentication fails at the very end, after every charge.
 #[test]
 fn gas_grows_linearly_with_the_call_size() {
     let mut previous: Option<(usize, [u64; 2])> = None;
     for (n, total) in [
-        (0, [28680, 31164]),
-        (8, [29896, 32508]),
-        (1000, [180680, 199164]),
-        (100_000, [15228680, 16831164]),
+        (0, [28984, 31500]),
+        (8, [30200, 32844]),
+        (1000, [180984, 199500]),
+        (100_000, [15228984, 16831500]),
     ] {
         let mut tx: Transaction<VectorRuntime, DistinctCostSpec, Ed25519CryptoSpec> =
             borsh::from_slice(&bytes(V0_ED25519.tx)).unwrap();
@@ -1636,7 +1646,7 @@ fn gas_grows_linearly_with_the_call_size() {
         };
         *runtime_call = VectorCall::Data(data);
         let raw = borsh::to_vec(&tx).unwrap();
-        assert_eq!(raw.len(), 157 + n);
+        assert_eq!(raw.len(), 159 + n);
         let mut state = state_with::<DistinctCostSpec>(GRACE, [u64::MAX; 2]);
         let result = authenticate::<_, Versions>(&baked(0, &raw), &mut state);
         if n == 8 {
@@ -1783,6 +1793,8 @@ mod native {
                 max_priority_fee_bips: PriorityFeeBips(0),
                 max_fee: Amount::new(10),
                 gas_limit: None,
+                fee_token: None,
+                fee_sponsorship: None,
                 runtime_version: version,
             },
             None,

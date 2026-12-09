@@ -17,7 +17,7 @@ use selendra_primitives::{Address, EthereumAddress, MultiAddressEvm};
 
 use super::*;
 use crate::test_utils::TestSpec;
-use crate::{AccountAddress, Amount, Credential, GasUnit};
+use crate::{AccountAddress, Amount, Credential, GasUnit, SponsorshipId, TokenId};
 
 type S = TestSpec;
 
@@ -74,7 +74,32 @@ fn details(
         max_priority_fee_bips: PriorityFeeBips(fee_bips),
         max_fee: Amount::new(max_fee),
         gas_limit: gas_limit.map(GasUnit::from),
+        fee_token: None,
+        fee_sponsorship: None,
         runtime_version: version,
+    }
+}
+
+/// The fee token and sponsorship of the V1 vectors.
+fn vector_fee_token() -> TokenId {
+    TokenId::new([0x11; 32])
+}
+
+fn vector_fee_sponsorship() -> SponsorshipId {
+    SponsorshipId::new([0x22; 32])
+}
+
+/// [`details`] with the V1 vectors' fee token and sponsorship.
+fn details_with_fees(
+    fee_bips: u64,
+    max_fee: u128,
+    gas_limit: Option<[u64; 2]>,
+    version: u32,
+) -> TxDetails<S> {
+    TxDetails {
+        fee_token: Some(vector_fee_token()),
+        fee_sponsorship: Some(vector_fee_sponsorship()),
+        ..details(fee_bips, max_fee, gas_limit, version)
     }
 }
 
@@ -101,7 +126,7 @@ fn v1_ed25519_unsigned() -> UnsignedTransaction<VectorRuntime, S> {
     UnsignedTransaction::new(
         VectorCall::Data(Vec::new()),
         UniquenessData::Window(9),
-        details(250, 77, None, 2),
+        details_with_fees(250, 77, None, 2),
         Some(MultiAddressEvm::Standard(Address::new([0xab; 28]))),
     )
 }
@@ -110,16 +135,21 @@ fn v1_secp256k1_unsigned() -> UnsignedTransaction<VectorRuntime, S> {
     UnsignedTransaction::new(
         VectorCall::Ping(7),
         UniquenessData::Nonce(0),
-        details(1, 1, Some([1, 2]), 2),
+        details_with_fees(1, 1, Some([1, 2]), 2),
         None,
     )
 }
 
 /// The vector's V1 ed25519 transaction: signed by key 2 then key 1, key 3 unused.
 fn v1_ed25519_tx() -> Ed {
+    v1_ed25519_tx_of(v1_ed25519_unsigned())
+}
+
+/// The vector's V1 ed25519 signatures on `unsigned` (which need not be what they signed).
+fn v1_ed25519_tx_of(unsigned: UnsignedTransaction<VectorRuntime, S>) -> Ed {
     use vectors::v1_ed25519 as v;
     let [k1, k2, k3] = v::KEYS.map(parse::<Ed25519PublicKey>);
-    let mut tx = v1_ed25519_unsigned().to_multisig_tx(
+    let mut tx = unsigned.to_multisig_tx(
         Multisig::<Ed25519CryptoSpec>::new(2, vec![k1.clone(), k2.clone(), k3]).unwrap(),
     );
     tx.add_signature(parse(v::SIGNATURE_2), k2).unwrap();
@@ -261,6 +291,109 @@ fn signing_vector_v1_secp256k1() {
         hex::encode(tx.credential().unwrap().credential_id().as_bytes()),
         v::CREDENTIAL
     );
+}
+
+/// The fee token and the fee sponsorship are signed: changing either after signing (`None` to
+/// `Some`, `Some` to `None`, `Some` to another `Some`) changes the signed bytes, so the
+/// signatures no longer verify (V0 and V1; the unchanged transactions verify).
+#[test]
+fn tx_details_fee_fields_are_signed() {
+    use vectors::v0_ed25519;
+    let other_token = TokenId::new([0x33; 32]);
+    let other_sponsorship = SponsorshipId::new([0x44; 32]);
+
+    fn assert_signed<C: TxCryptoSpec>(
+        original: &Transaction<VectorRuntime, S, C>,
+        changed: &Transaction<VectorRuntime, S, C>,
+        schema: &SchemaHash,
+        what: &str,
+    ) {
+        let signing = original.signing_bytes(CHAIN_ID, schema).unwrap();
+        let changed_signing = changed.signing_bytes(CHAIN_ID, schema).unwrap();
+        assert_ne!(signing.as_bytes(), changed_signing.as_bytes(), "{what}");
+        assert!(
+            changed.verify_signature(&changed_signing).is_err(),
+            "{what}"
+        );
+    }
+
+    // V0: no fee token and no sponsorship, signed; then each set.
+    let v0 = |details: TxDetails<S>| -> Ed {
+        UnsignedTransaction::new(
+            v0_ed25519_unsigned().runtime_call,
+            UniquenessData::Nonce(5),
+            details,
+            None,
+        )
+        .to_signed_tx(parse(v0_ed25519::PUB_KEY), parse(v0_ed25519::SIGNATURE))
+    };
+    let base = v0_ed25519_unsigned().details;
+    let original = v0(base.clone());
+    for (what, details) in [
+        (
+            "v0 fee_token None to Some",
+            TxDetails {
+                fee_token: Some(other_token),
+                ..base.clone()
+            },
+        ),
+        (
+            "v0 fee_sponsorship None to Some",
+            TxDetails {
+                fee_sponsorship: Some(other_sponsorship),
+                ..base.clone()
+            },
+        ),
+    ] {
+        assert_signed(&original, &v0(details), &SCHEMA_1, what);
+    }
+
+    // V1: both set, signed; then each removed or replaced.
+    let original = v1_ed25519_tx();
+    let base = v1_ed25519_unsigned();
+    let v1 = |details: TxDetails<S>| {
+        v1_ed25519_tx_of(UnsignedTransaction::new(
+            base.runtime_call.clone(),
+            base.uniqueness,
+            details,
+            base.address_override,
+        ))
+    };
+    for (what, details) in [
+        (
+            "v1 fee_token Some to None",
+            TxDetails {
+                fee_token: None,
+                ..base.details.clone()
+            },
+        ),
+        (
+            "v1 fee_token Some to another Some",
+            TxDetails {
+                fee_token: Some(other_token),
+                ..base.details.clone()
+            },
+        ),
+        (
+            "v1 fee_sponsorship Some to None",
+            TxDetails {
+                fee_sponsorship: None,
+                ..base.details.clone()
+            },
+        ),
+        (
+            "v1 fee_sponsorship Some to another Some",
+            TxDetails {
+                fee_sponsorship: Some(other_sponsorship),
+                ..base.details.clone()
+            },
+        ),
+    ] {
+        assert_signed(&original, &v1(details), &SCHEMA_2, what);
+    }
+    // The fixtures are what the V1 vectors sign.
+    assert_eq!(base.details.fee_token, Some(vector_fee_token()));
+    assert_eq!(base.details.fee_sponsorship, Some(vector_fee_sponsorship()));
 }
 
 /// The unsigned transaction builds the same signed bytes as the signed one.
@@ -433,7 +566,7 @@ fn signing_payload_len_from_the_transaction_len() {
 #[test]
 fn v0_payload_commits_to_signer() {
     use vectors::v0_secp256k1 as v;
-    const SUBSTITUTE: &str = "026b8d59dd7bd21730dbbea830009d7c6fa2f9139a227209176f06fa762bd98ef3";
+    const SUBSTITUTE: &str = "021c53033ad803b2a2a00b60b386521b8393ece016b5b7ea7a07dff339c6f032dd";
     let real: EthereumPublicKey = parse(v::PUB_KEY);
     let substitute: EthereumPublicKey = parse(SUBSTITUTE);
     let signature: <EvmCryptoSpec as CryptoSpec>::Signature = parse(v::SIGNATURE);
@@ -494,29 +627,49 @@ fn signed_bytes_commit_to_the_runtime() {
     );
 }
 
+/// The signatures by the V0 ed25519 vector's key that are not transaction signatures, each with
+/// the message it signs: the bare payload; its SHA-256 without the header; the header and
+/// prehash in the `OffchainMessage` domain. The messages are built from the vector's hex and the
+/// header's layout (`0xB5 "SELENDRA" 0x01 domain chain_id`), not from the crate's signing code.
+/// Each signature is checked to verify over its message (raw ed25519), so a format change that
+/// makes the vector stale fails here instead of letting a test pass vacuously.
+pub(crate) fn wrong_ed25519_signatures() -> [(Vec<u8>, Vec<u8>); 3] {
+    use selendra_interface::crypto::Signature as _;
+    use vectors::v0_ed25519 as v;
+    let mut domain = b"\xb5SELENDRA\x01\x03".to_vec();
+    domain.extend_from_slice(&CHAIN_ID.to_le_bytes());
+    domain.extend_from_slice(&bytes(v::PREHASH));
+    let key: Ed25519PublicKey = parse(v::PUB_KEY);
+    let wrong = [
+        (bytes(v::WRONG_BARE), bytes(v::PAYLOAD)),
+        (bytes(v::WRONG_PREHASH), bytes(v::PREHASH)),
+        (bytes(v::WRONG_DOMAIN), domain),
+    ];
+    for (signature, message) in &wrong {
+        let signature: <Ed25519CryptoSpec as CryptoSpec>::Signature =
+            parse(&hex::encode(signature));
+        signature
+            .verify(&key, message)
+            .expect("the wrong signature signs its wrong message");
+    }
+    wrong
+}
+
 /// P5-07 (regression, the transaction part): a signature over the bare payload, over the
 /// prehash without the header, or over the payload in another domain is not a transaction
-/// signature (upstream signed and verified the bare borsh payload). Uses the vector key's
-/// signatures over each wrong message, computed independently in Python (RFC 8032).
+/// signature (upstream signed and verified the bare borsh payload). The signatures are the
+/// vector key's over each wrong message, computed independently in Python (RFC 8032, in
+/// `scripts/signing-vectors.py`); each first verifies over its wrong message
+/// ([`wrong_ed25519_signatures`]), then the transaction verifier rejects it.
 #[test]
 fn bare_payload_signature_does_not_verify() {
     use vectors::v0_ed25519 as v;
-    // Signatures by the RFC 8032 test 1 key over: the bare payload; its SHA-256 without the
-    // header; the header and prehash in the `OffchainMessage` domain.
-    const WRONG_BARE: &str = "\
-        fe5007fb6325cef9dae86127f4c3ffbe0087c5404f0a61f92da68da887018fb4\
-        ebd69444ea284c56033236879d1965d983d3caf189301a2a2200371b535c970e";
-    const WRONG_PREHASH: &str = "\
-        0d81d488f498bdd64e87440217e3db90a45eb14227f23bd39b67fe10ea0ded28\
-        a212802dfd26d2439c2c18437135f167bb5a583a53259784711245b66ca12c01";
-    const WRONG_DOMAIN: &str = "\
-        23fcbe422c0c86e7a768d1fdf521260fc45eaeab8debc4b31c7eec0bdc3e1508\
-        b073252d601da0c973c0ec3942369b78f64ea4e75c8fb3d3a23a080582fb5c06";
     let tx: Ed = v0_ed25519_unsigned().to_signed_tx(parse(v::PUB_KEY), parse(v::SIGNATURE));
     let signed = tx.signing_bytes(CHAIN_ID, &SCHEMA_1).unwrap();
     tx.verify_signature(&signed).unwrap();
-    for wrong in [WRONG_BARE, WRONG_PREHASH, WRONG_DOMAIN] {
-        let forged: Ed = v0_ed25519_unsigned().to_signed_tx(parse(v::PUB_KEY), parse(wrong));
+    for (wrong, _message) in wrong_ed25519_signatures() {
+        let forged: Ed =
+            v0_ed25519_unsigned().to_signed_tx(parse(v::PUB_KEY), parse(&hex::encode(wrong)));
         assert!(matches!(
             forged.verify_signature(&signed),
             Err(TransactionError::BadSignature { .. })
@@ -768,7 +921,9 @@ fn transaction_encodings() {
     assert_eq!(
         json,
         format!(
-            r#"{{"runtime_call":{{"data":[]}},"uniqueness":{{"window":9}},"details":{{"max_priority_fee_bips":250,"max_fee":"77","gas_limit":null,"runtime_version":2}},"address_override":"{}"}}"#,
+            r#"{{"runtime_call":{{"data":[]}},"uniqueness":{{"window":9}},"details":{{"max_priority_fee_bips":250,"max_fee":"77","gas_limit":null,"fee_token":"{}","fee_sponsorship":"{}","runtime_version":2}},"address_override":"{}"}}"#,
+            vector_fee_token(),
+            vector_fee_sponsorship(),
             Address::new([0xab; 28])
         )
     );

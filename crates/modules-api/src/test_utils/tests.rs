@@ -455,13 +455,12 @@ fn address_helpers() {
     assert_eq!(evm_address::<S>(7).as_ref(), [7; 20]);
 }
 
-/// The placeholder context: the sender also includes the call and gets the refund.
+/// The placeholder context: the sender also includes the call.
 #[test]
 fn placeholder_context() {
     let context = context::<S>(sender());
     assert_eq!(context.sender(), &sender());
     assert_eq!(context.sequencer(), &sender());
-    assert_eq!(context.gas_refund_recipient(), &sender());
 }
 
 // -------------------------------------------------------------------------------------------
@@ -547,4 +546,6 @@ crate::consensus_roundtrip_tests! {
     tally_call_round_trips: TallyCall,
     amount_round_trips: Amount,
     percent_round_trips: Percent,
+    sponsorship_id_round_trips: crate::SponsorshipId,
+    call_target_round_trips: crate::CallTarget,
 }

@@ -194,6 +194,8 @@ where
             max_priority_fee_bips: PriorityFeeBips::ZERO,
             max_fee: Amount::MAX,
             gas_limit: Some(self.gas_limit),
+            fee_token: None,
+            fee_sponsorship: None,
             runtime_version: 0,
         });
         let result = self
@@ -311,9 +313,8 @@ fn materialize(
     (root, storage.materialize_changes(update))
 }
 
-/// A context for a call from `sender`, included by `sequencer` (also its gas refund recipient
-/// is `sender`), on a node, by the preferred sequencer with the DA address `[0; 32]`. The
-/// sender's credential is `credential`.
+/// A context for a call from `sender`, included by `sequencer`, on a node, by the preferred
+/// sequencer with the DA address `[0; 32]`. The sender's credential is `credential`.
 pub fn context_with<S: Spec<Da = MockDaSpec>>(
     sender: S::Address,
     credential: Credential,

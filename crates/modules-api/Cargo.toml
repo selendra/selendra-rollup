@@ -8,6 +8,8 @@ authors.workspace = true
 publish.workspace = true
 
 [dependencies]
+# `U256`, for `mul_div_floor` and `mul_div_ceil`.
+alloy-primitives = { workspace = true }
 anyhow = { workspace = true }
 arbitrary = { workspace = true, optional = true }
 borsh = { workspace = true }
@@ -35,6 +37,8 @@ thiserror = { workspace = true }
 [dev-dependencies]
 # Known-answer vectors are written as hex.
 hex = { workspace = true }
+# The reference for `mul_div_floor` and `mul_div_ceil`.
+num-bigint = { workspace = true }
 postcard = { workspace = true }
 proptest = { workspace = true }
 selendra-modules-api = { path = ".", features = ["test-utils"] }

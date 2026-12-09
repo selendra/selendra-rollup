@@ -422,6 +422,8 @@ fn transactions_call_the_runtime() {
             max_priority_fee_bips: PriorityFeeBips::ZERO,
             max_fee: Amount::new(1),
             gas_limit: None,
+            fee_token: None,
+            fee_sponsorship: None,
             runtime_version: 1,
         },
         None,
@@ -1425,6 +1427,8 @@ fn tx(runtime_version: u32) -> AuthenticatedTransactionData<S> {
         max_priority_fee_bips: PriorityFeeBips::ZERO,
         max_fee: Amount::new(1_000_000),
         gas_limit: None,
+        fee_token: None,
+        fee_sponsorship: None,
         runtime_version,
     })
 }

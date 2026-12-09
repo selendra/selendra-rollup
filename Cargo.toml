@@ -109,6 +109,8 @@ k256 = { version = "=0.14.0", default-features = false, features = ["ecdsa", "al
 # Upgrade `nomt` and `nomt-core` together, and only deliberately.
 nomt = { version = "=1.0.5", default-features = false, features = ["borsh"] }
 nomt-core = { version = "=1.0.5", default-features = false, features = ["borsh"] }
+# Reference big integers for the `mul_div` tests (a dev-dependency of `selendra-modules-api`).
+num-bigint = "0.4.8"
 parking_lot = "0.12.5"
 postcard = { version = "1", default-features = false, features = ["alloc"] }
 # `proc-macro2`, `quote` and `syn`: `selendra-macros` only. Not pinned: what the derives generate

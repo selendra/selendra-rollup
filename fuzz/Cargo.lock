@@ -2332,6 +2332,7 @@ dependencies = [
 name = "selendra-modules-api"
 version = "0.1.0"
 dependencies = [
+ "alloy-primitives",
  "anyhow",
  "borsh",
  "digest 0.10.7",

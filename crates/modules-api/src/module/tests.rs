@@ -717,6 +717,8 @@ fn tx(runtime_version: u32) -> AuthenticatedTransactionData<S> {
         max_priority_fee_bips: PriorityFeeBips::ZERO,
         max_fee: Amount::new(1_000_000),
         gas_limit: None,
+        fee_token: None,
+        fee_sponsorship: None,
         runtime_version,
     })
 }
@@ -1346,25 +1348,20 @@ fn context_constructors() {
     assert_eq!(context.sender_credential(), &credential);
     assert_eq!(context.sequencer(), &address(2));
     assert_eq!(context.sequencer_da_address(), &MockAddress::new([3; 32]));
-    assert_eq!(context.gas_refund_recipient(), &address(1));
     assert_eq!(context.execution_context(), ExecutionContext::Node);
     assert!(context.sequencer_is_preferred());
     assert_eq!(context.sequencer_type(), SequencerType::Preferred);
 
-    let mut context = Context::<S>::with_payer(
+    let context = Context::<S>::new(
         address(1),
         credential.clone(),
         address(2),
         MockAddress::new([3; 32]),
-        address(4),
         ExecutionContext::Sequencer,
         SequencerType::NonPreferred,
     );
-    assert_eq!(context.gas_refund_recipient(), &address(4));
     assert!(!context.sequencer_is_preferred());
     assert_eq!(context.execution_context(), ExecutionContext::Sequencer);
-    context.set_gas_refund_recipient(address(5));
-    assert_eq!(context.gas_refund_recipient(), &address(5));
     assert_eq!(context.sender(), &address(1));
     assert_eq!(context.clone(), context);
 }
