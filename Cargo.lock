@@ -1117,9 +1117,9 @@ dependencies = [
 
 [[package]]
 name = "ecdsa"
-version = "0.17.0"
+version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0681a4fc24c767085329728d8dfba959af91228aa4610cca4f8ce317ba46ae0"
+checksum = "b31635845eb6b8be1cc614f7362b617641f5cac177e88da15cc759461c832d53"
 dependencies = [
  "der 0.8.3",
  "digest 0.11.3",
@@ -1762,7 +1762,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93f50113171a713f4a4231ef82eb26703607139b35dcb56241f0ceab2ae1f7d8"
 dependencies = [
  "cpubits",
- "ecdsa 0.17.0",
+ "ecdsa 0.17.1",
  "elliptic-curve 0.14.3",
  "primeorder",
  "sha2 0.11.1",
@@ -2831,6 +2831,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "selendra-fee-tokens"
+version = "0.1.0"
+dependencies = [
+ "alloy-primitives",
+ "anyhow",
+ "arbitrary",
+ "borsh",
+ "num-bigint",
+ "proptest",
+ "schemars 1.2.3",
+ "selendra-bank",
+ "selendra-fee-tokens",
+ "selendra-governance",
+ "selendra-interface",
+ "selendra-modules-api",
+ "selendra-price-oracle",
+ "selendra-state",
+ "serde",
+ "serde_json",
+ "test-strategy",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "selendra-governance"
 version = "0.1.0"
 dependencies = [
@@ -2980,6 +3004,25 @@ dependencies = [
  "selendra-interface",
  "selendra-modules-api",
  "selendra-operator-incentives",
+ "selendra-state",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "selendra-price-oracle"
+version = "0.1.0"
+dependencies = [
+ "alloy-primitives",
+ "anyhow",
+ "arbitrary",
+ "borsh",
+ "schemars 1.2.3",
+ "selendra-governance",
+ "selendra-interface",
+ "selendra-modules-api",
+ "selendra-price-oracle",
  "selendra-state",
  "serde",
  "serde_json",
@@ -3450,7 +3493,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys",

@@ -1,0 +1,68 @@
+[package]
+name = "selendra-fee-tokens"
+description = "Selendra's fee-tokens module: the admin's list of tokens accepted for gas, and the conversion rate (token per SEL) computed from the price oracle's feeds."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+# `U256` for the rate's numerator and denominator.
+alloy-primitives = { workspace = true }
+anyhow = { workspace = true }
+arbitrary = { workspace = true, optional = true }
+borsh = { workspace = true }
+schemars = { workspace = true }
+# Only a bank token may be listed; SEL's id and decimals, and a token's decimals.
+selendra-bank = { workspace = true }
+# Listing and configuring tokens is the admin's (`ensure_admin`).
+selendra-governance = { workspace = true }
+# `RollupHeight`, `DaSpec`.
+selendra-interface = { workspace = true }
+selendra-modules-api = { workspace = true }
+# The feeds' prices and their checks.
+selendra-price-oracle = { workspace = true }
+# The state containers (`StateMap`, `StateValue`) and the accessor traits.
+selendra-state = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+# The self dev-dependency turns on `test-utils` only, never `native`: the tests also build and run
+# in the guest configuration (`make guest`).
+[dev-dependencies]
+selendra-fee-tokens = { path = ".", features = ["test-utils"] }
+# The independent reference of the rate's arithmetic.
+num-bigint = { workspace = true }
+proptest = { workspace = true }
+# The genesis configuration's and the calls' JSON.
+serde_json = { workspace = true }
+test-strategy = { workspace = true }
+
+[features]
+default = []
+# Node-only code (never in the zk guest); it also keeps emitted events.
+native = [
+    "selendra-modules-api/native",
+    "selendra-bank/native",
+    "selendra-governance/native",
+    "selendra-price-oracle/native",
+]
+# `arbitrary::Arbitrary` for this crate's types (the round-trip tests).
+arbitrary = [
+    "dep:arbitrary",
+    "selendra-modules-api/arbitrary",
+    "selendra-bank/arbitrary",
+    "selendra-governance/arbitrary",
+    "selendra-price-oracle/arbitrary",
+]
+# Test support. Never in a node or guest build.
+test-utils = [
+    "selendra-modules-api/test-utils",
+    "selendra-bank/test-utils",
+    "selendra-governance/test-utils",
+    "selendra-price-oracle/test-utils",
+]
+
+[lints]
+workspace = true

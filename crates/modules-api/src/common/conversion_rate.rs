@@ -4,9 +4,11 @@ use crate::common::mul_div::{mul_div_ceil, mul_div_floor};
 
 /// A fee token's rate: `num / den` token base units per SEL base unit. Both are non-zero.
 ///
-/// A rate is computed by the price oracle (S11) and used when a transaction's fees are reserved
-/// and settled: nothing stores one, so it has no serde or borsh form. It bounds nothing itself
-/// (the price cap and the decimals' limits are the oracle's): any non-zero pair is a rate.
+/// A rate is computed by `selendra-fee-tokens` (`rate_for`) from the price oracle's feeds and used
+/// when a transaction's fees are reserved and settled: nothing stores one, so it has no serde or
+/// borsh form. It bounds nothing itself: any non-zero pair is a rate, and `selendra-fee-tokens`'
+/// `fee_rate` refuses prices whose rate would not fit a `u128`. The decimals' limit is the bank's
+/// `MAX_TOKEN_DECIMALS`.
 /// Every conversion returns `None` where the result does not fit in a `u128`.
 ///
 /// ```compile_fail,E0451

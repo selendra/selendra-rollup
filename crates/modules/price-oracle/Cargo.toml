@@ -1,0 +1,48 @@
+[package]
+name = "selendra-price-oracle"
+description = "Selendra's price oracle module: admin-set (or updater-set) price feeds with staleness, confidence and max-change safety checks."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+# `U256` for the max-change comparison.
+alloy-primitives = { workspace = true }
+anyhow = { workspace = true }
+arbitrary = { workspace = true, optional = true }
+borsh = { workspace = true }
+schemars = { workspace = true }
+# Registering and configuring feeds is the admin's (`ensure_admin`).
+selendra-governance = { workspace = true }
+# `RollupHeight`, `DaSpec`.
+selendra-interface = { workspace = true }
+selendra-modules-api = { workspace = true }
+# The state containers (`StateMap`) and the accessor traits.
+selendra-state = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+# The self dev-dependency turns on `test-utils` only, never `native`: the tests also build and run
+# in the guest configuration (`make guest`).
+[dev-dependencies]
+selendra-price-oracle = { path = ".", features = ["test-utils"] }
+# The genesis configuration's and the calls' JSON.
+serde_json = { workspace = true }
+
+[features]
+default = []
+# Node-only code (never in the zk guest); it also keeps emitted events.
+native = ["selendra-modules-api/native", "selendra-governance/native"]
+# `arbitrary::Arbitrary` for this crate's types (the round-trip tests).
+arbitrary = [
+    "dep:arbitrary",
+    "selendra-modules-api/arbitrary",
+    "selendra-governance/arbitrary",
+]
+# Test support. Never in a node or guest build.
+test-utils = ["selendra-modules-api/test-utils", "selendra-governance/test-utils"]
+
+[lints]
+workspace = true

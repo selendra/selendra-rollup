@@ -13,9 +13,11 @@ members = [
     "crates/modules/accounts",
     "crates/modules/bank",
     "crates/modules/fee-params",
+    "crates/modules/fee-tokens",
     "crates/modules/governance",
     "crates/modules/operating-mode",
     "crates/modules/operator-incentives",
+    "crates/modules/price-oracle",
     "crates/modules/prover-incentives",
     "crates/modules/sequencer-registry",
     "crates/modules/uniqueness",
@@ -60,6 +62,7 @@ selendra-bank = { path = "crates/modules/bank", default-features = false }
 selendra-capabilities = { path = "crates/capabilities", default-features = false }
 selendra-db = { path = "crates/db", default-features = false }
 selendra-fee-params = { path = "crates/modules/fee-params", default-features = false }
+selendra-fee-tokens = { path = "crates/modules/fee-tokens", default-features = false }
 selendra-governance = { path = "crates/modules/governance", default-features = false }
 selendra-interface = { path = "crates/interface", default-features = false }
 selendra-macros = { path = "crates/macros", default-features = false }
@@ -68,6 +71,7 @@ selendra-mock-zkvm = { path = "crates/adapters/mock-zkvm", default-features = fa
 selendra-modules-api = { path = "crates/modules-api", default-features = false }
 selendra-operating-mode = { path = "crates/modules/operating-mode", default-features = false }
 selendra-operator-incentives = { path = "crates/modules/operator-incentives", default-features = false }
+selendra-price-oracle = { path = "crates/modules/price-oracle", default-features = false }
 selendra-primitives = { path = "crates/primitives", default-features = false }
 selendra-prover-incentives = { path = "crates/modules/prover-incentives", default-features = false }
 selendra-sequencer-registry = { path = "crates/modules/sequencer-registry", default-features = false }

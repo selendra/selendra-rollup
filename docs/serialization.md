@@ -717,8 +717,8 @@ module crate pins its row (`test_utils::assert_module_layout`).
 | 7 | `operator_incentives` | `selendra-operator-incentives` | 6 |
 | 8 | `prover_incentives` | `selendra-prover-incentives` | 6 (proof processing: 8) |
 | 9 | `operating_mode` | `selendra-operating-mode` | 6 |
-| 10 | `price_oracle` | `selendra-price-oracle` | 6 (Part B) |
-| 11 | `fee_tokens` | `selendra-fee-tokens` | 6 (Part B) |
+| 10 | `price_oracle` | `selendra-price-oracle` | 6 |
+| 11 | `fee_tokens` | `selendra-fee-tokens` | 6 |
 | 12 | `fee_sponsor` | `selendra-fee-sponsor` | 6 (Part B) |
 | 13 | `chain_state` | reserved | 8 |
 | 14 | `blob_storage` | reserved | 8 |
@@ -849,6 +849,7 @@ legacy format (upstream's `legacy_v0`), no chain-hash fragment.
 | `TxDetails` | `max_priority_fee_bips` (`u64` LE), `max_fee` (`u128` LE, in the fee token's base units), `gas_limit` (option of the spec's gas), `fee_token` (option of a `TokenId`, 32 bytes), `fee_sponsorship` (option of a `SponsorshipId`, 32 bytes), `runtime_version` (`u32` LE); an option is a `0`/`1` tag byte then the value | an object with exactly these six fields; `max_fee` a decimal string; the three options `null` for none, never missing; the ids their bech32m strings |
 | `TokenId` | the 32 bytes | `token_1…` (bech32m; the bank's ids end in the token's decimals) |
 | `SponsorshipId` | the 32 bytes | `sponsor_1…` (bech32m) |
+| `FeedId` (`selendra_price_oracle`) | the 32 bytes | `feed_1…` (bech32m; the price oracle's feed ids, defined in its crate) |
 | `CallTarget` | tag (`0` = `Module`), then the module's discriminant (`u8`) (2 bytes) | `{"module": n}` (a number; unknown fields rejected) |
 | `UniquenessData` | tag (`0` = `Nonce`, `1` = `Generation`, `2` = `Window`), then the `u64` LE (9 bytes) | `{"nonce": n}`, `{"generation": n}`, `{"window": n}` (a number) |
 | `TransactionSigningPayload` | tag `0` (V0) or `1` (V1), then the payload's fields | `{"v0": …}` / `{"v1": …}` |
@@ -1546,6 +1547,145 @@ borsh: the tag, then (call 0) `activate_at` (`u64` LE).
 - **Errors**: `{"error_code": "not_admin" | "governance" | "not_in_operator_mode" |
   "no_bonded_prover" | "no_pending_switch" | "mode_unset" | "prover_incentives" | "state" |
   "too_early" | "no_height_left", …}`.
+
+### `price_oracle` (10)
+
+Holds `governance`. Price feeds (USD per whole token) set by the governance admin or by one named
+updater, with staleness, confidence and max-change checks on the read side.
+
+| Item | Name | Namespace | Key → value |
+|---|---|---|---|
+| 0 | `configs` | user | `FeedId` → `FeedConfig` |
+| 1 | `prices` | user | `FeedId` → `PriceRecord` |
+
+- **`FeedId`**: `hash32_id!`, the 32 bytes, `feed_1…`. `SEL_USD_FEED_ID` =
+  `SHA-256("SELENDRA/price-feed/SEL-USD/v1")` = `50c2cb385c0c04863f4bc836dc50797cd9f881bfb5ce2a203e415feb0a333fad`
+  = `feed_12rpvkwzupszgv06teqmdc5re0nvl3qdlkh8z5gp7g907kz3n87kszjett7` (computed independently
+  with Python `hashlib` and the BIP-350 reference). An ordinary feed: genesis or the admin
+  registers it.
+- **`Price`**: borsh `price` (`u64` LE), `conf` (`u64` LE), `expo` (`i32` LE); the value is
+  `price × 10^expo` USD per whole token, `conf` on the same scale. JSON `{"price": 1234567,
+  "conf": 1000, "expo": -8}`. Set prices need `price > 0` and `expo` in `[-18, 0]`.
+- **`PriceRecord`**: borsh `price`, `updated_at` (`u64` LE rollup height), `tripped` (one byte).
+- **`FeedSource`**: borsh tag `0` `Admin`, `1` `Updater { address }` (then the address). JSON
+  `"admin"` / `{"updater": {"address": "sel1…"}}`.
+- **`PriceBand`**: borsh `min` (`u64` LE), `max` (`u64` LE), `expo` (`i32` LE); the usable prices
+  are `min × 10^expo` to `max × 10^expo` USD per whole token, both inclusive. Needs `0 < min ≤ max`
+  (`band_invalid`) and `expo` in `[-18, 0]` (`expo_out_of_range`). JSON `{"min": 1, "max":
+  18446744073709551615, "expo": -18}`, unknown fields rejected.
+- **`FeedConfig`**: `source`, `band` (a `PriceBand`, required), `max_age_heights` (`u64` LE,
+  `1..=604800`), `max_conf_bps` (`u16` LE, `0..=5000`), `max_change_bps` (`u16` LE, `1..=10000`);
+  bounds are placeholders, checked by every write path (calls and genesis). JSON the five fields,
+  unknown fields rejected: `{"source": "admin", "band": {"min": 1, "max": 1000000, "expo": -8},
+  "max_age_heights": 100, "max_conf_bps": 500, "max_change_bps": 1000}`.
+
+| Tag | Call | JSON |
+|---|---|---|
+| 0 | `RegisterFeed { feed_id, config }` | `{"register_feed": {"feed_id": "feed_1…", "config": {…}}}` |
+| 1 | `SetFeedConfig { feed_id, config }` | `{"set_feed_config": {…}}` |
+| 2 | `SetPrice { feed_id, price }` | `{"set_price": {"feed_id": "feed_1…", "price": {…}}}` |
+| 3 | `ResetCircuitBreaker { feed_id, expected }` | `{"reset_circuit_breaker": {"feed_id": "feed_1…", "expected": {"price": 1234567, "conf": 1000, "expo": -8}}}` |
+
+borsh: the tag, then the fields in order.
+
+- **Authorization**: calls 0, 1 and 3 are the admin's (`not_admin`). `SetPrice` is the feed's
+  source's: the admin for `Admin`, the address for `Updater` (`not_feed_source` otherwise; the
+  admin cannot set an updater feed's price, it changes the source).
+- **`SetPrice`** checks, before any write: the feed is known (`unknown_feed`), the sender is the
+  source, `price > 0` (`zero_price`), `expo` in `[-18, 0]` (`expo_out_of_range`). It stores the
+  price with `updated_at` = the block's height, even when it repeats the value (a heartbeat). If a
+  record exists, both values are brought to the smaller exponent in 256 bits and the breaker trips
+  when `|new − old| × 10 000 > max_change_bps × old` (exactly the bound does not trip); `tripped`
+  becomes `old.tripped || exceeded`. The first price never trips.
+- **`ResetCircuitBreaker`**: `no_price` without a record, `breaker_not_tripped` if not tripped,
+  then `unexpected_price` (with the stored price) unless the stored price equals `expected`: the
+  admin names the price it reviewed, so a price posted just before the reset is not approved
+  unseen. No write on a refusal.
+- **Bands**: `SetPrice` does not check the band: an out-of-band price is stored and is unusable
+  until an in-band one arrives (no trip, no extra event).
+- **Reading** (`usable_price(feed, height)`), in order: `unknown_feed`, `no_price`,
+  `breaker_tripped`, `stale` (`height − updated_at > max_age_heights`, saturating), `confidence_too_wide`
+  (`conf × 10 000 > max_conf_bps × price`), `outside_band` (the price and the band's bounds brought
+  to the smaller exponent in 256 bits; `min ≤ price ≤ max`; an overflow counts as outside).
+- **Accepted risks**: each payer is bounded by their signed `max_fee`; the chain by the bands (a
+  compromised source moves a usable price only within `[min, max]`, for each of the two feeds a
+  rate uses); the max change is per update, so a repeating source can walk the price inside the
+  band (it guards typos and jumps; a drop never exceeds 100%, so `max_change_bps = 10000` never
+  trips on a drop); staleness counts heights until chain time exists (Phase 8 and 11; S14 for
+  Pyth's `publish_time`).
+- **Events** (borsh: tags 0 to 4): `FeedRegistered { feed_id, config }`, `FeedConfigUpdated
+  { feed_id, config }`, `PriceUpdated { feed_id, price }`, `CircuitBreakerTripped { feed_id,
+  previous, new }` (with `PriceUpdated`, also when already tripped), `CircuitBreakerReset
+  { feed_id, price }` (the price the admin reviewed).
+- **Genesis**: `{"feeds": [{"feed_id": "feed_1…", "config": {…}, "price": null | {…}}]}` (`price`
+  required; a price is stored at the genesis height, untripped). Refused: a duplicate id
+  (`feed_exists`), an invalid config, an invalid price, a price outside its feed's band
+  (`outside_band`). An empty list is allowed.
+- **Errors**: `{"error_code": "not_admin" | "governance" | "not_feed_source" | "feed_exists" |
+  "unknown_feed" | "no_price" | "breaker_tripped" | "breaker_not_tripped" | "stale" |
+  "confidence_too_wide" | "outside_band" | "unexpected_price" | "band_invalid" | "zero_price" |
+  "expo_out_of_range" | "max_age_out_of_range" | "max_conf_out_of_range" |
+  "max_change_out_of_range" | "state", …}`.
+
+### `fee_tokens` (11)
+
+Holds `governance`, `bank` and `price_oracle`. The admin's list of tokens accepted for gas, and
+`rate_for`, the token's rate in SEL from the oracle's prices.
+
+| Item | Name | Namespace | Key → value |
+|---|---|---|---|
+| 0 | `tokens` | user | `TokenId` → `FeeTokenConfig` |
+| 1 | `count` | user | `u32`: how many are listed (genesis sets it; missing is `count_unset`) |
+
+- **`FeeTokenConfig`**: borsh `feed_id` (32 bytes), `enabled` (one byte), `fee_margin_bps` (`u16`
+  LE, `0..=5000`, a placeholder). JSON the three fields, unknown fields rejected.
+- **Cap**: `MAX_FEE_TOKENS = 32` listed at once, enabled or not.
+
+| Tag | Call | JSON |
+|---|---|---|
+| 0 | `AddFeeToken { token_id, feed_id, fee_margin_bps }` | `{"add_fee_token": {"token_id": "token_1…", "feed_id": "feed_1…", "fee_margin_bps": 100}}` |
+| 1 | `UpdateFeeToken { token_id, feed_id, fee_margin_bps }` | `{"update_fee_token": {…}}` |
+| 2 | `EnableFeeToken { token_id }` | `{"enable_fee_token": {"token_id": "token_1…"}}` |
+| 3 | `DisableFeeToken { token_id }` | `{"disable_fee_token": {"token_id": "token_1…"}}` |
+| 4 | `RemoveFeeToken { token_id }` | `{"remove_fee_token": {"token_id": "token_1…"}}` |
+
+borsh: the tag, then the fields in order. Every call is the admin's (`not_admin`).
+
+- **`AddFeeToken`** is refused, in order, for SEL's id (`sel_is_implicit`), a token the bank does
+  not have (`unknown_token`), a token already listed (`already_listed`), a feed the oracle does
+  not have (`unknown_feed`), a margin above 5 000 (`margin_out_of_range`) and a full list
+  (`too_many_fee_tokens`). It adds the token enabled and increments `count`.
+- **`UpdateFeeToken`** (`not_listed`, the same feed and margin checks) keeps `enabled`.
+  **`EnableFeeToken`** and **`DisableFeeToken`** are errors when they change nothing
+  (`already_enabled`, `already_disabled`). **`RemoveFeeToken`** deletes the entry and decrements
+  `count` (it frees a place under the cap).
+- **`rate_for(token, height)`**: `None` (SEL) is rate 1/1 with no read. `Some(t)`: `not_a_fee_token`
+  if not listed (SEL's own id included), `disabled`, `token_price { feed_id, cause }` if the
+  token's feed is not usable at `height`, `sel_price { cause }` if the SEL/USD feed is not (a
+  failed state access stays `state`), then `fee_rate`, else `rate_out_of_range`. The decimals are
+  the token id's last byte (more than 18 is `rate_out_of_range`).
+- **`fee_rate(sel, token, token_decimals, margin_bps)`**, token base units per SEL base unit, every
+  choice against the payer: `P_S = sel.price + sel.conf`, `P_T = token.price − token.conf` (must be
+  above zero), `k = sel.expo − token.expo + token_decimals − 18`, `num = P_S × (10 000 + margin) ×
+  10^max(k,0)`, `den = P_T × 10 000 × 10^max(−k,0)` in 256 bits; each must fit a `u128`. Not
+  reduced by a gcd. A price exponent outside `[-18, 0]` has no rate. Known answers (Python
+  `fractions`): token 6 decimals, price 99 990 000, conf 50 000, expo -8 against SEL price
+  1 234 567, conf 1 000, expo -8, margin 100: `12479226700 / 999400000000000000000000`; token 18
+  decimals, price 50 000 000, conf 1 000 000, expo -8 against SEL price 3, conf 1, expo 0, margin
+  250: `4100000000000 / 490000000000`.
+- **Events** (borsh: tags 0 to 4): `FeeTokenAdded { token_id, config }`, `FeeTokenUpdated
+  { token_id, config }`, `FeeTokenEnabled { token_id }`, `FeeTokenDisabled { token_id }`,
+  `FeeTokenRemoved { token_id }`.
+- **Genesis**: `{"tokens": [{"token_id": "token_1…", "feed_id": "feed_1…", "fee_margin_bps": 100,
+  "enabled": true}]}`. The checks of `AddFeeToken` apply to each entry, a token named twice is
+  refused (`already_listed`), and `count` is set. The bank's and the oracle's genesis must run
+  first (the test runtime lists the modules in discriminant order).
+- **Errors**: `{"error_code": "not_admin" | "governance" | "sel_is_implicit" | "unknown_token" |
+  "already_listed" | "not_listed" | "unknown_feed" | "margin_out_of_range" |
+  "too_many_fee_tokens" | "already_enabled" | "already_disabled" | "count_unset" |
+  "count_corrupt" | "not_a_fee_token" | "disabled" | "token_price" | "sel_price" |
+  "rate_out_of_range" | "bank" | "oracle" | "state", …}`; `token_price` and `sel_price` carry the
+  oracle's error as `cause`.
 
 ## Checking
 
