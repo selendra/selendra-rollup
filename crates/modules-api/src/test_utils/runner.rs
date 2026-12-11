@@ -14,11 +14,13 @@ use selendra_state::{
 };
 
 use super::MockKernel;
-use crate::transaction::AuthenticatedTransactionData;
+use crate::capabilities::{GasEnforcer, SettleOutcome, TipTo};
+use crate::transaction::{AuthenticatedTransactionData, TransactionConsumption};
 use crate::{
-    Amount, BasicGasMeter, BlockHooks, BlockState, Context, Credential, DispatchCall, EncodeCall,
-    GAS_DIMENSIONS, Gas, Genesis, GenesisStateAccessor, Module, ModuleError, PriorityFeeBips,
-    SequencerType, Spec, TxDetails, TxHooks, TxOutcome, TypeErasedEvent, WorkingSet,
+    Amount, BasicGasMeter, BlockHooks, BlockState, CallTarget, Context, Credential, DispatchCall,
+    EncodeCall, GAS_DIMENSIONS, Gas, Genesis, GenesisStateAccessor, Module, ModuleError,
+    OperatingMode, PreExecWorkingSet, PriorityFeeBips, SequencerType, Spec, TxDetails, TxHooks,
+    TxOutcome, TypeErasedEvent, WorkingSet,
 };
 
 /// What [`TestRunner`] runs: a runtime (its derives: `DispatchCall`, `Genesis`, `Hooks`) over a
@@ -44,13 +46,18 @@ impl<S: Spec, R> TestRuntime<S> for R where
 /// - [`next_block`](Self::next_block) ends the block (`end_rollup_block_hook`), materializes it into
 ///   the storage (a new root), advances the rollup height and the visible slot number by one
 ///   ([`MockKernel`]) and starts the next (`begin_rollup_block_hook`, with the new root);
+/// - [`call_with_fees`](Self::call_with_fees) is [`call`](Self::call) paid through the runtime's
+///   gas enforcer; [`with_block_state`](Self::with_block_state) runs a closure on the block's
+///   unmetered state (the escrow's return, or a settlement on its own);
 /// - [`query`](Self::query) reads state through the runtime, on a working set whose writes are
 ///   dropped; [`transact`](Self::transact) is the same but keeps the writes if the closure
 ///   returns `Ok`.
 ///
-/// Not an STF: no batches, no authentication, no gas reservation or refund (no capabilities), no
-/// blob selection, no finalize hook. Module tests use it for what a module does with its calls,
-/// genesis and hooks; Phase 8's STF tests cover the rest. Test-only (`test-utils`): never in a
+/// Not an STF: no batches, no authentication, no blob selection, no finalize hook, and no gas
+/// reservation or refund unless the runtime has a gas enforcer ([`HasGasEnforcer`]), which
+/// [`call_with_fees`](Self::call_with_fees) then reserves from and settles with. Module tests
+/// use it for what a module does with its calls, genesis and hooks; Phase 8's STF tests cover
+/// the rest. Test-only (`test-utils`): never in a
 /// node or guest build.
 ///
 /// Events are kept only with the `native` feature (without it, as in the zk guest, they are
@@ -79,6 +86,26 @@ where
             .field("gas_price", &self.gas_price)
             .finish_non_exhaustive()
     }
+}
+
+/// A test runtime that builds a real gas enforcer over its modules, for
+/// [`TestRunner::call_with_fees`] (the fee enforcer of `selendra-capabilities`: this crate cannot
+/// name it).
+pub trait HasGasEnforcer<S: Spec> {
+    /// The runtime's gas enforcer, borrowing its modules.
+    fn gas_enforcer(&mut self) -> impl GasEnforcer<S>;
+}
+
+/// What [`TestRunner::call_with_fees`] returns for a transaction that reserved its fees.
+#[derive(Debug)]
+pub struct FeeCallResult<S: Spec> {
+    /// The call's result: its outcome (the call's writes are kept or not, the reservation and
+    /// the settlement are kept either way), events and gas.
+    pub call: CallResult<S>,
+    /// What the settlement left for the batch (the SEL tip).
+    pub outcome: SettleOutcome,
+    /// The consumption of the call's meter, which the settlement was computed from.
+    pub consumption: TransactionConsumption<S::Gas>,
 }
 
 /// What [`TestRunner::call`] returns.
@@ -212,6 +239,99 @@ where
         }
     }
 
+    /// Runs `call` as a transaction that pays its fees through the runtime's gas enforcer
+    /// ([`HasGasEnforcer`]), the way the state transition function will:
+    /// 1. the gas is reserved on a [`PreExecWorkingSet`] (at the runner's gas price, with
+    ///    `details` and `target`); a refusal is returned with nothing changed;
+    /// 2. the call and the transaction hooks run as in [`call`](Self::call), on a meter built on
+    ///    the reservation ([`AuthenticatedTransactionData::gas_meter`], limited by the runner's
+    ///    gas limit), in a phase of their own: the reservation survives a reverted call;
+    /// 3. the reservation is settled, whatever the call's outcome, on the transaction's
+    ///    [`TxScratchpad`] (with `tip_to` and `operating_mode`), which is then committed.
+    ///
+    /// A settlement that fails drops the scratchpad: the call's and the reservation's writes are
+    /// gone, as the STF will treat it (the error is returned, with the enforcer's error inside it
+    /// for a downcast).
+    ///
+    /// # Errors
+    /// The reservation was refused (or its phase was reverted), or the settlement failed.
+    pub fn call_with_fees(
+        &mut self,
+        details: TxDetails<S>,
+        target: CallTarget,
+        call: R::Decodable,
+        context: &Context<S>,
+        tip_to: TipTo<'_, S>,
+        operating_mode: OperatingMode,
+    ) -> anyhow::Result<FeeCallResult<S>>
+    where
+        R: HasGasEnforcer<S>,
+    {
+        let tx = AuthenticatedTransactionData(details);
+        let scratchpad = TxScratchpad::new(self.take_checkpoint());
+        let meter = BasicGasMeter::<S>::new_with_gas(self.gas_limit, self.gas_price);
+        let mut pre_exec = PreExecWorkingSet::new(scratchpad, meter);
+        let reserved = HasGasEnforcer::gas_enforcer(&mut self.runtime).try_reserve_gas(
+            &tx,
+            target,
+            self.gas_price,
+            context,
+            &mut pre_exec,
+        );
+        let finalized = pre_exec.finalize(reserved.as_ref().map(|_| ()).map_err(|_| ()));
+        let committed = finalized.outcome == PhaseOutcome::Committed;
+        let (reservation, scratchpad) = match reserved {
+            Ok(reservation) if committed => (reservation, finalized.scratchpad),
+            // The reservation's writes are dropped (an error, or a failed access).
+            other => {
+                self.checkpoint = Some(finalized.scratchpad.commit());
+                return Err(other.err().unwrap_or_else(|| {
+                    anyhow::anyhow!("the reservation's phase reverted: {:?}", finalized.outcome)
+                }));
+            }
+        };
+
+        let meter = tx.gas_meter(&reservation, self.gas_limit);
+        let mut state = WorkingSet::new(scratchpad, meter);
+        let result = self
+            .runtime
+            .pre_dispatch_tx_hook(&tx, &mut state)
+            .and_then(|()| self.runtime.dispatch_call(call, &mut state, context))
+            .and_then(|()| self.runtime.post_dispatch_tx_hook(&tx, context, &mut state));
+        let finalized = state.finalize(result);
+        let consumption =
+            TransactionConsumption::from_meter(&finalized.meter, tx.0.max_priority_fee_bips);
+        // Settled on the transaction's scratchpad, before it is committed, as the STF will: a
+        // failed settlement drops the scratchpad (the call's and the reservation's writes too).
+        let mut scratchpad = finalized.scratchpad;
+        let settled = HasGasEnforcer::gas_enforcer(&mut self.runtime).settle(
+            reservation,
+            &consumption,
+            tip_to,
+            operating_mode,
+            &mut scratchpad,
+        );
+        let outcome = match settled {
+            Ok(outcome) => {
+                self.checkpoint = Some(scratchpad.commit());
+                outcome
+            }
+            Err(error) => {
+                self.checkpoint = Some(scratchpad.revert());
+                return Err(error.context("the settlement failed"));
+            }
+        };
+        Ok(FeeCallResult {
+            call: CallResult {
+                outcome: finalized.outcome,
+                events: finalized.events,
+                gas_used: finalized.meter.gas_used(),
+            },
+            outcome,
+            consumption,
+        })
+    }
+
     /// Runs `message`, a call of the runtime's module `M`, as a transaction with `context`.
     pub fn call_module<M: Module>(
         &mut self,
@@ -259,6 +379,19 @@ where
         let finalized = state.finalize(result.as_ref().map(|_| ()).map_err(|_| ()));
         self.checkpoint = Some(finalized.scratchpad.commit());
         result
+    }
+
+    /// Runs `f` on the runtime and the current block's [`BlockState`]: unmetered, infallible
+    /// state that is not rolled back, which is what the escrow's return runs on (and a settlement
+    /// outside a transaction). Its writes are kept.
+    pub fn with_block_state<T>(
+        &mut self,
+        f: impl FnOnce(&mut R, &mut BlockState<'_, S>) -> T,
+    ) -> T {
+        let mut checkpoint = self.take_checkpoint();
+        let value = f(&mut self.runtime, &mut BlockState::new(&mut checkpoint));
+        self.checkpoint = Some(checkpoint);
+        value
     }
 
     /// Ends the current block and starts the next (see [`TestRunner`]).

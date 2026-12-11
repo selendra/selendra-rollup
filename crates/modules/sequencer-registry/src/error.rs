@@ -186,7 +186,8 @@ impl ErrorDetail for SequencerRegistryError {
     }
 }
 
-/// Why [`SequencerRegistry::add_to_stake`](crate::SequencerRegistry::add_to_stake) failed
+/// Why [`SequencerRegistry::add_to_stake`](crate::SequencerRegistry::add_to_stake) (and
+/// [`absorb_unregistered_escrow`](crate::SequencerRegistry::absorb_unregistered_escrow)) failed
 /// (upstream's shape after cc4758a). A failed one changes nothing.
 ///
 /// JSON: `{"error_code": "<variant in snake_case>", …fields}`.
@@ -206,6 +207,15 @@ pub enum AddToStakeError {
         da_address: String,
         /// The stake.
         balance: Amount,
+        /// The amount to add.
+        amount: Amount,
+    },
+    /// `owed_burn` would exceed `Amount::MAX` (only
+    /// [`absorb_unregistered_escrow`](crate::SequencerRegistry::absorb_unregistered_escrow)).
+    #[error("adding {amount} to the {owed} owed to a burn would overflow")]
+    OwedBurnOverflow {
+        /// What is owed to a burn now.
+        owed: Amount,
         /// The amount to add.
         amount: Amount,
     },
@@ -249,9 +259,9 @@ impl ErrorDetail for AddToStakeError {
     }
 }
 
-/// Why a sender is not allowed to sequence ([`SequencerRegistry::is_sender_allowed`]
-/// (crate::SequencerRegistry::is_sender_allowed)): upstream's `AllowedSequencerError`, with the
-/// failed read.
+/// Why a sender is not allowed to sequence
+/// ([`is_sender_allowed`](crate::SequencerRegistry::is_sender_allowed)): upstream's
+/// `AllowedSequencerError`, with the failed read.
 ///
 /// JSON: `{"error_code": "<variant in snake_case>", …fields}`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize)]

@@ -9,7 +9,7 @@
 //!   (a removal frees a place). SEL is never listed: it is the gas token, `fee_token: None`.
 //! - **The rate** ([`FeeTokens::rate_for`]): a token's [`ConversionRate`] (token base units per
 //!   SEL base unit) at a rollup height, from the token's price and SEL's
-//!   ([`SEL_USD_FEED_ID`](selendra_price_oracle::SEL_USD_FEED_ID)), both usable
+//!   ([`SEL_USD_FEED_ID`]), both usable
 //!   ([`PriceOracle::usable_price`]), the token's decimals and its margin ([`fee_rate`]). A
 //!   token whose price, or SEL's, is unusable cannot pay: the transaction is refused when its
 //!   gas is reserved, and the sender resends it in SEL. SEL itself (`None`) has rate one, with
@@ -18,8 +18,15 @@
 //!   at its price minus its confidence, and the margin is added; every rounding after that is
 //!   the reservation's. A bad price never costs a payer more than the `max_fee` they signed.
 //!
-//! Nothing here moves tokens: the gas enforcer (S13) calls [`FeeTokens::rate_for`] when it
-//! reserves the gas and locks the rate in the reservation.
+//! - **The treasury** ([`FeeTokens::treasury`]): the address that receives the fees paid in fee
+//!   tokens (nothing is burned, and no SEL moves). Set at genesis, changed by the governance
+//!   admin ([`CallMessage::SetTreasury`]). An address, not a module account, so that a multisig
+//!   can spend it without a withdrawal call of this module (like the operator's reward
+//!   address).
+//!
+//! Nothing here moves tokens: the gas enforcer (`selendra-capabilities`) calls
+//! [`FeeTokens::rate_for`] when it reserves the gas and locks the rate in the reservation, and
+//! pays the treasury when it settles.
 //!
 //! Genesis reads the bank and the oracle: their genesis must run first (the runtime lists the
 //! modules in discriminant order, and this module's discriminant, 11, is above theirs, 2 and
@@ -79,18 +86,22 @@ pub struct FeeTokens<S: Spec> {
     /// it.
     #[state(item = 1)]
     count: StateValue<u32>,
+    /// The treasury: the address that receives the fees paid in fee tokens. Genesis sets it, the
+    /// admin changes it ([`CallMessage::SetTreasury`]).
+    #[state(item = 2)]
+    treasury: StateValue<S::Address>,
 }
 
 impl<S: Spec> Module for FeeTokens<S> {
-    type Config = FeeTokensConfig;
-    type CallMessage = CallMessage;
-    type Event = Event;
+    type Config = FeeTokensConfig<S>;
+    type CallMessage = CallMessage<S>;
+    type Event = Event<S>;
     type Error = FeeTokenError;
 
     fn genesis(
         &mut self,
         _genesis_rollup_header: &<S::Da as DaSpec>::BlockHeader,
-        config: &FeeTokensConfig,
+        config: &FeeTokensConfig<S>,
         state: &mut impl GenesisState<S>,
     ) -> anyhow::Result<()> {
         self.init_module(config, state)
@@ -98,7 +109,7 @@ impl<S: Spec> Module for FeeTokens<S> {
 
     fn call(
         &mut self,
-        message: CallMessage,
+        message: CallMessage<S>,
         context: &Context<S>,
         state: &mut impl TxState<S>,
     ) -> Result<(), FeeTokenError> {
@@ -122,6 +133,7 @@ impl<S: Spec> Module for FeeTokens<S> {
             CallMessage::RemoveFeeToken { token_id } => {
                 self.remove_fee_token(token_id, context, state)
             }
+            CallMessage::SetTreasury { treasury } => self.set_treasury(treasury, context, state),
         }
     }
 }
@@ -152,6 +164,20 @@ impl<S: Spec> FeeTokens<S> {
             .get(state)
             .map_err(FeeTokenError::state)?
             .ok_or(FeeTokenError::CountUnset)
+    }
+
+    /// The treasury: the address that receives the fees paid in fee tokens.
+    ///
+    /// # Errors
+    /// The read failed, or the treasury was never set ([`FeeTokenError::TreasuryUnset`]).
+    pub fn treasury<A: StateReader<User>>(
+        &self,
+        state: &mut A,
+    ) -> Result<S::Address, FeeTokenError> {
+        self.treasury
+            .get(state)
+            .map_err(FeeTokenError::state)?
+            .ok_or(FeeTokenError::TreasuryUnset)
     }
 
     /// The rate of `token` at rollup height `height`: token base units per SEL base unit, for

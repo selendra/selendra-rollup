@@ -12,14 +12,18 @@ use selendra_modules_api::test_utils::{
     assert_call_tags, assert_consensus_roundtrip, assert_module_layout,
 };
 
-/// Discriminant 11, name `fee_tokens`, two state items, holding governance (1), the bank (2)
+/// Discriminant 11, name `fee_tokens`, three state items, holding governance (1), the bank (2)
 /// and the price oracle (10).
 #[test]
 fn module_layout_known_answer() {
     assert_module_layout::<FeeTokens<S>>(
         11,
         "fee_tokens",
-        &[StateItem::new(0, "tokens"), StateItem::new(1, "count")],
+        &[
+            StateItem::new(0, "tokens"),
+            StateItem::new(1, "count"),
+            StateItem::new(2, "treasury"),
+        ],
         &[(1, "governance"), (2, "bank"), (10, "price_oracle")],
     );
 }
@@ -31,14 +35,14 @@ fn bounds_are_the_documented_placeholders() {
 }
 
 /// 0 `AddFeeToken`, 1 `UpdateFeeToken`, 2 `EnableFeeToken`, 3 `DisableFeeToken`,
-/// 4 `RemoveFeeToken`; 5 is no call.
+/// 4 `RemoveFeeToken`, 5 `SetTreasury`; 6 is no call.
 #[test]
 fn call_tags_known_answer() {
     let (token_id, feed_id) = (tok(7), feed(8));
     assert_call_tags(&[
         (
             0,
-            CallMessage::AddFeeToken {
+            CallMessage::<S>::AddFeeToken {
                 token_id,
                 feed_id,
                 fee_margin_bps: 100,
@@ -55,6 +59,7 @@ fn call_tags_known_answer() {
         (2, CallMessage::EnableFeeToken { token_id }),
         (3, CallMessage::DisableFeeToken { token_id }),
         (4, CallMessage::RemoveFeeToken { token_id }),
+        (5, CallMessage::SetTreasury { treasury: addr(7) }),
     ]);
     // Tag, token id, feed id, margin (u16 LE).
     let mut add = vec![0];
@@ -62,7 +67,7 @@ fn call_tags_known_answer() {
     add.extend([8; 32]);
     add.extend(100u16.to_le_bytes());
     assert_eq!(
-        borsh::to_vec(&CallMessage::AddFeeToken {
+        borsh::to_vec(&CallMessage::<S>::AddFeeToken {
             token_id,
             feed_id,
             fee_margin_bps: 100
@@ -73,10 +78,17 @@ fn call_tags_known_answer() {
     let mut remove = vec![4];
     remove.extend(token_id.as_bytes());
     assert_eq!(
-        borsh::to_vec(&CallMessage::RemoveFeeToken { token_id }).unwrap(),
+        borsh::to_vec(&CallMessage::<S>::RemoveFeeToken { token_id }).unwrap(),
         remove
     );
-    assert!(borsh::from_slice::<CallMessage>(&[5; 33]).is_err());
+    // Tag, then the address: the variant byte and 28 bytes.
+    let mut set_treasury = vec![5];
+    set_treasury.extend(borsh::to_vec(&addr(7)).unwrap());
+    assert_eq!(
+        borsh::to_vec(&CallMessage::<S>::SetTreasury { treasury: addr(7) }).unwrap(),
+        set_treasury
+    );
+    assert!(borsh::from_slice::<CallMessage<S>>(&[6; 33]).is_err());
 }
 
 /// The stored value: feed id, `enabled` (one byte), margin (u16 LE); and the JSON forms.
@@ -94,7 +106,7 @@ fn stored_and_json_encodings_known_answer() {
     assert_consensus_roundtrip(&config);
 
     assert_eq!(
-        serde_json::to_value(CallMessage::AddFeeToken {
+        serde_json::to_value(CallMessage::<S>::AddFeeToken {
             token_id: tok(1),
             feed_id: feed(2),
             fee_margin_bps: 5
@@ -107,7 +119,7 @@ fn stored_and_json_encodings_known_answer() {
         }})
     );
     assert!(
-        serde_json::from_value::<CallMessage>(serde_json::json!({
+        serde_json::from_value::<CallMessage<S>>(serde_json::json!({
             "enable_fee_token": {"token_id": tok(1).to_string(), "x": 1}
         }))
         .is_err()
@@ -128,7 +140,7 @@ fn event_encodings_roundtrip() {
         fee_margin_bps: 7,
     };
     for event in [
-        Event::FeeTokenAdded {
+        Event::<S>::FeeTokenAdded {
             token_id: tok(1),
             config,
         },
@@ -139,14 +151,29 @@ fn event_encodings_roundtrip() {
         Event::FeeTokenEnabled { token_id: tok(1) },
         Event::FeeTokenDisabled { token_id: tok(1) },
         Event::FeeTokenRemoved { token_id: tok(1) },
+        Event::TreasuryUpdated {
+            previous: addr(7),
+            new: addr(8),
+        },
     ] {
         assert_consensus_roundtrip(&event);
     }
     let mut removed = vec![4];
     removed.extend(tok(1).as_bytes());
     assert_eq!(
-        borsh::to_vec(&Event::FeeTokenRemoved { token_id: tok(1) }).unwrap(),
+        borsh::to_vec(&Event::<S>::FeeTokenRemoved { token_id: tok(1) }).unwrap(),
         removed
+    );
+    let mut updated = vec![5];
+    updated.extend(borsh::to_vec(&addr(7)).unwrap());
+    updated.extend(borsh::to_vec(&addr(8)).unwrap());
+    assert_eq!(
+        borsh::to_vec(&Event::<S>::TreasuryUpdated {
+            previous: addr(7),
+            new: addr(8)
+        })
+        .unwrap(),
+        updated
     );
 }
 
@@ -176,6 +203,10 @@ fn error_details() {
         })
     );
     assert_eq!(
+        detail(&FeeTokenError::TreasuryUnset),
+        serde_json::json!({"error_code": "treasury_unset"})
+    );
+    assert_eq!(
         detail(&FeeTokenError::RateOutOfRange),
         serde_json::json!({"error_code": "rate_out_of_range"})
     );
@@ -183,7 +214,7 @@ fn error_details() {
 
 #[cfg(feature = "arbitrary")]
 selendra_modules_api::consensus_roundtrip_tests! {
-    call_message_round_trips: CallMessage,
-    event_round_trips: Event,
+    call_message_round_trips: CallMessage<S>,
+    event_round_trips: Event<S>,
     fee_token_config_round_trips: FeeTokenConfig,
 }

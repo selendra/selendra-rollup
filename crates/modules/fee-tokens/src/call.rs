@@ -12,7 +12,7 @@ use selendra_state::{StateReader, User};
 
 /// The module's calls, all the governance admin's. Tags are explicit (pinned by a known-answer
 /// test): `0` `AddFeeToken`, `1` `UpdateFeeToken`, `2` `EnableFeeToken`, `3` `DisableFeeToken`,
-/// `4` `RemoveFeeToken`.
+/// `4` `RemoveFeeToken`, `5` `SetTreasury`.
 #[derive(
     Debug,
     Clone,
@@ -25,12 +25,16 @@ use selendra_state::{StateReader, User};
     schemars::JsonSchema,
     ConsensusType,
 )]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-#[schemars(rename = "FeeTokensCallMessage")]
+#[cfg_attr(
+    feature = "arbitrary",
+    derive(arbitrary::Arbitrary),
+    arbitrary(bound = "S: Spec")
+)]
+#[serde(bound = "", rename_all = "snake_case", deny_unknown_fields)]
+#[schemars(bound = "S: Spec", rename = "FeeTokensCallMessage")]
 #[borsh(use_discriminant = true)]
 #[repr(u8)]
-pub enum CallMessage {
+pub enum CallMessage<S: Spec> {
     /// Lists a bank token, enabled. Refused for SEL, a token the bank does not have, a token
     /// already listed, an unregistered feed, a margin above `MAX_FEE_MARGIN_BPS`, and when
     /// `MAX_FEE_TOKENS` are listed.
@@ -66,6 +70,13 @@ pub enum CallMessage {
         /// The token.
         token_id: TokenId,
     } = 4,
+    /// Sets the treasury: the address that receives the fees paid in fee tokens. The new address
+    /// is not checked (it may be the same one): that it can receive and spend, a multisig for
+    /// instance, is the admin's responsibility.
+    SetTreasury {
+        /// The treasury from now on.
+        treasury: S::Address,
+    } = 5,
 }
 
 impl<S: Spec> FeeTokens<S> {
@@ -234,5 +245,28 @@ impl<S: Spec> FeeTokens<S> {
             .map_err(FeeTokenError::state)?;
         self.emit_event(state, Event::FeeTokenRemoved { token_id })
             .map_err(FeeTokenError::state)
+    }
+}
+
+impl<S: Spec> FeeTokens<S> {
+    pub(crate) fn set_treasury(
+        &mut self,
+        treasury: S::Address,
+        context: &Context<S>,
+        state: &mut impl TxState<S>,
+    ) -> Result<(), FeeTokenError> {
+        self.ensure_admin(context, state)?;
+        let previous = self.treasury(state)?;
+        self.treasury
+            .set(&treasury, state)
+            .map_err(FeeTokenError::state)?;
+        self.emit_event(
+            state,
+            Event::TreasuryUpdated {
+                previous,
+                new: treasury,
+            },
+        )
+        .map_err(FeeTokenError::state)
     }
 }

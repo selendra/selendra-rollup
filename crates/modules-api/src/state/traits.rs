@@ -65,6 +65,13 @@ impl<T> InfallibleKernelStateAccessor for T where
 {
 }
 
+/// Like [`InfallibleKernelStateAccessor`], read only: what a gas settlement needs of kernel state
+/// (the fee parameters). A [`TxScratchpad`](selendra_state::TxScratchpad) is one, so a
+/// settlement can run on the scratchpad of the finished transaction.
+pub trait InfallibleKernelStateReader: StateReader<Kernel, Error = Infallible> {}
+
+impl<T> InfallibleKernelStateReader for T where T: StateReader<Kernel, Error = Infallible> {}
+
 /// The state a transaction's call (and its hooks) runs on: [`User`] and [`Kernel`] state read
 /// and write, [`Accessory`](selendra_state::Accessory) state write only, all metered; the gas
 /// meter ([`GasMeter`]); events ([`EventContainer`]); the versions ([`VersionReader`]).

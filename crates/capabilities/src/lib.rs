@@ -5,8 +5,14 @@
 //!   over `selendra-accounts` (who a transaction runs as) and `selendra-uniqueness` (that it
 //!   runs once).
 //!
-//! The fee enforcer joins them in Phase 6 step S13. This is a consensus library like the module
-//! crates, but not a module: it has no state and no discriminant.
+//! - [`FeeEnforcer`]: the [`GasEnforcer`](selendra_modules_api::capabilities::GasEnforcer) over
+//!   the bank, the fee tokens, the sponsorships, the fee parameters, the operator and prover
+//!   incentives and the sequencer registry: it reserves a transaction's maximum fee in SEL or a
+//!   fee token and settles it (the refund, the burn, the operator's or provers' share, the
+//!   treasury, the tip).
+//!
+//! This is a consensus library like the module crates, but not a module: it has no state and no
+//! discriminant.
 //!
 //! Ported from upstream `sov-capabilities` (c7046e2): `docs/provenance.md` lists what changed.
 
@@ -18,5 +24,7 @@
 )]
 
 mod authorizer;
+mod fees;
 
 pub use authorizer::AccountsAuthorizer;
+pub use fees::{FeeEnforcer, FeeEnforcerError};

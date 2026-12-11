@@ -19,8 +19,8 @@ use crate::transaction::{
 };
 use crate::{
     Amount, CallTarget, Context, ConversionRate, Gas, InfallibleKernelStateAccessor,
-    InfallibleStateAccessor, OperatingMode, SequencerType, Spec, SponsorshipId, StateAccessor,
-    TokenId, TxState,
+    InfallibleKernelStateReader, InfallibleStateAccessor, OperatingMode, SequencerType, Spec,
+    SponsorshipId, StateAccessor, TokenId, TxState,
 };
 
 /// Every capability of a runtime, over in-memory maps instead of module state: balances,
@@ -235,7 +235,7 @@ impl<S: Spec> GasEnforcer<S> for MockCapabilities<S> {
         _target: CallTarget,
         gas_price: <S::Gas as Gas>::Price,
         context: &Context<S>,
-        _state: &mut impl StateAccessor,
+        _state: &mut (impl StateAccessor + VersionReader),
     ) -> anyhow::Result<GasReservation<S>> {
         let token = tx.0.fee_token;
         let rate = match token {
@@ -247,14 +247,17 @@ impl<S: Spec> GasEnforcer<S> for MockCapabilities<S> {
         };
         let payer = tx.0.fee_sponsorship.map_or_else(
             || FeePayer::Account(*context.sender()),
-            FeePayer::Sponsorship,
+            |id| FeePayer::Sponsorship {
+                id,
+                sender: *context.sender(),
+            },
         );
         let reserved = tx.0.max_fee;
         let reservation = GasReservation::new(payer, token, reserved, rate, gas_price)
             .ok_or_else(|| anyhow::anyhow!("{reserved} converted to SEL overflows"))?;
         match reservation.payer() {
             FeePayer::Account(payer) => self.reserve(*payer, token, reserved)?,
-            FeePayer::Sponsorship(id) => {
+            FeePayer::Sponsorship { id, .. } => {
                 let budget = self.sponsorship_balance(id, token);
                 let Some(left) = budget.checked_sub(reserved) else {
                     anyhow::bail!("{id} has {budget}, cannot cover {reserved}");
@@ -288,13 +291,13 @@ impl<S: Spec> GasEnforcer<S> for MockCapabilities<S> {
         Ok(reservation)
     }
 
-    fn settle(
+    fn settle<A: InfallibleStateAccessor + InfallibleKernelStateReader + VersionReader>(
         &mut self,
         reservation: GasReservation<S>,
         consumption: &TransactionConsumption<S::Gas>,
         tip_to: TipTo<'_, S>,
         _operating_mode: OperatingMode,
-        _state: &mut impl InfallibleStateAccessor,
+        _state: &mut A,
     ) -> anyhow::Result<SettleOutcome> {
         let to_sequencer = matches!(tip_to, TipTo::Sequencer(_));
         let settlement = reservation
@@ -317,7 +320,7 @@ impl<S: Spec> GasEnforcer<S> for MockCapabilities<S> {
                 let new = credit(balances.get(&key).copied(), settlement.refund())?;
                 balances.insert(key, new);
             }
-            FeePayer::Sponsorship(id) => {
+            FeePayer::Sponsorship { id, .. } => {
                 let key = (*id, token);
                 let new = credit(sponsorships.get(&key).copied(), settlement.refund())?;
                 sponsorships.insert(key, new);
@@ -336,12 +339,14 @@ impl<S: Spec> GasEnforcer<S> for MockCapabilities<S> {
         Ok(settlement.outcome())
     }
 
-    fn reward_prover_from_sequencer_balance(
+    fn reward_prover_from_sequencer_balance<
+        A: InfallibleStateAccessor + InfallibleKernelStateReader + VersionReader,
+    >(
         &mut self,
         funds_used: Amount,
         sequencer: &S::Address,
         _operating_mode: OperatingMode,
-        _state: &mut impl InfallibleStateAccessor,
+        _state: &mut A,
     ) -> anyhow::Result<()> {
         let balance = self.balance(sequencer);
         let Some(left) = balance.checked_sub(funds_used) else {
@@ -361,9 +366,10 @@ impl<S: Spec> GasEnforcer<S> for MockCapabilities<S> {
         rewards: Rewards,
         sequencer: &<S::Da as DaSpec>::Address,
         _state: &mut A,
-    ) {
+    ) -> anyhow::Result<()> {
         self.returned_escrow
             .push((*sequencer, initial_escrow, rewards));
+        Ok(())
     }
 }
 

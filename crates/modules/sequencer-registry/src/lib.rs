@@ -22,8 +22,10 @@
 //!
 //! All stake and escrowed tokens are SEL held in the registry's own bank account
 //! (`TokenHolder::Module(<the registry's id>)`); the `escrow` map records how much of it is
-//! escrowed for each [`DerivedHolder`] (a deferred blob), and a sequencer's [`KnownSequencer`]
-//! entry how much is its stake (6d0894e).
+//! escrowed for each [`DerivedHolder`] (a deferred blob), a sequencer's [`KnownSequencer`]
+//! entry how much is its stake (6d0894e), and `owed_burn` how much is waiting to be burned (the
+//! escrow of a batch whose sequencer was slashed meanwhile). The account holds exactly the
+//! stakes, the escrow entries and `owed_burn`.
 //!
 //! **One key, one registration (plan D7).** The registry is keyed by DA address alone: it relies
 //! on no rollup-address or credential uniqueness (one rollup address may own several DA
@@ -65,7 +67,7 @@ use selendra_interface::da::DaSpec;
 use selendra_modules_api::{
     Amount, ConsensusType, Context, GenesisState, Module, ModuleId, ModuleInfo, Spec, TxState,
 };
-use selendra_state::{Kernel, KernelStateMap, StateReader, StateValue, User};
+use selendra_state::{Kernel, KernelStateMap, KernelStateValue, StateReader, StateValue, User};
 use serde::{Deserialize, Serialize};
 
 /// How many slots a blob is deferred at most. Upstream's production value; Phase 8's blob storage
@@ -180,6 +182,12 @@ pub struct SequencerRegistry<S: Spec> {
     /// stake). Kernel state.
     #[state(item = 3)]
     escrow: KernelStateMap<DerivedHolder, Amount>,
+    /// The SEL in the registry's account that is owed to a burn: the escrow of batches whose
+    /// sequencer was no longer registered when they ended
+    /// ([`absorb_unregistered_escrow`](SequencerRegistry::absorb_unregistered_escrow)). Missing
+    /// is zero. Kernel state; Phase 8 burns it where the preferred sequencer and the nodes agree.
+    #[state(item = 4)]
+    owed_burn: KernelStateValue<Amount>,
 }
 
 impl<S: Spec> Module for SequencerRegistry<S> {
@@ -369,5 +377,21 @@ impl<S: Spec> SequencerRegistry<S> {
             .get(state)
             .map_err(SequencerRegistryError::state)?
             .ok_or(SequencerRegistryError::MinimumBondUnset)
+    }
+
+    /// The SEL in the registry's account that waits to be burned: what
+    /// [`absorb_unregistered_escrow`](Self::absorb_unregistered_escrow) took in. Zero if none.
+    ///
+    /// # Errors
+    /// The read failed.
+    pub fn owed_burn<A: StateReader<Kernel>>(
+        &self,
+        state: &mut A,
+    ) -> Result<Amount, SequencerRegistryError> {
+        Ok(self
+            .owed_burn
+            .get(state)
+            .map_err(SequencerRegistryError::state)?
+            .unwrap_or(Amount::ZERO))
     }
 }

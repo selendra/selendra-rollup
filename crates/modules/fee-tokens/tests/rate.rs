@@ -20,7 +20,7 @@ use selendra_price_oracle::{
 #[test]
 fn sel_rate_is_one() {
     // No feeds at all, no listed token: SEL needs no oracle.
-    let config = genesis_with(Vec::new(), Default::default());
+    let config = genesis_with(Vec::new(), no_tokens());
     let mut runner = Runner::new(Rt::default(), &config).unwrap();
     assert_eq!(rate_at(&mut runner, None, 0), Ok(ConversionRate::ONE));
     assert_eq!(
@@ -116,7 +116,7 @@ fn unusable_feed_disables_the_token() {
             feed_genesis(SEL_USD_FEED_ID, None),
             feed_genesis(feed(1), Some(USDC_PRICE)),
         ],
-        Default::default(),
+        no_tokens(),
     );
     let mut no_sel_price = Runner::new(Rt::default(), &config).unwrap();
     list(&mut no_sel_price, tok(1));
@@ -127,10 +127,7 @@ fn unusable_feed_disables_the_token() {
         }))
     );
     // Unknown (SEL's feed was never registered).
-    let config = genesis_with(
-        vec![feed_genesis(feed(1), Some(USDC_PRICE))],
-        Default::default(),
-    );
+    let config = genesis_with(vec![feed_genesis(feed(1), Some(USDC_PRICE))], no_tokens());
     let mut no_sel_feed = Runner::new(Rt::default(), &config).unwrap();
     list(&mut no_sel_feed, tok(1));
     assert_eq!(
@@ -280,7 +277,7 @@ fn rate_for_out_of_range() {
             feed_genesis(SEL_USD_FEED_ID, Some(px(1_000, 0, -18))),
             feed_genesis(feed(1), Some(px(1, 0, 0))),
         ],
-        Default::default(),
+        no_tokens(),
     );
     let mut runner = Runner::new(Rt::default(), &config).unwrap();
     list(&mut runner, tok0());

@@ -223,6 +223,54 @@ fn enable_disable_and_noop_errors() {
     assert!(rate_at(&mut runner, Some(tok(1)), 1).is_ok());
 }
 
+/// `SetTreasury` is the admin's: the treasury changes, and a stranger or a refused call changes
+/// nothing. The same address is accepted (no check on the new one).
+#[test]
+fn set_treasury_is_the_admins() {
+    let mut runner = runner();
+    assert_eq!(treasury(&mut runner), addr(TREASURY));
+    let set = |runner: &mut Runner, sender: u8, new: u8| {
+        call(
+            runner,
+            sender,
+            CallMessage::SetTreasury {
+                treasury: addr(new),
+            },
+        )
+    };
+    assert_rejected(
+        &set(&mut runner, X, 91),
+        FeeTokenError::NotAdmin {
+            sender: addr(X).to_string(),
+        },
+    );
+    assert_eq!(treasury(&mut runner), addr(TREASURY));
+    set(&mut runner, A, 91).expect_committed();
+    assert_eq!(treasury(&mut runner), addr(91));
+    set(&mut runner, A, 91).expect_committed();
+    assert_eq!(treasury(&mut runner), addr(91));
+}
+
+#[cfg(feature = "native")]
+#[test]
+fn treasury_event() {
+    use selendra_fee_tokens::Event;
+    let mut runner = runner();
+    let result = call(
+        &mut runner,
+        A,
+        CallMessage::SetTreasury { treasury: addr(91) },
+    )
+    .expect_committed();
+    assert_eq!(
+        result.events_of::<Event<S>>(),
+        [&Event::TreasuryUpdated {
+            previous: addr(TREASURY),
+            new: addr(91)
+        }]
+    );
+}
+
 #[cfg(feature = "native")]
 #[test]
 fn events_of_each_call() {
@@ -230,7 +278,7 @@ fn events_of_each_call() {
     let mut runner = runner();
     let result = add(&mut runner, A, tok(1), feed(1), 100).expect_committed();
     assert_eq!(
-        result.events_of::<Event>(),
+        result.events_of::<Event<S>>(),
         [&Event::FeeTokenAdded {
             token_id: tok(1),
             config: listed(feed(1), true, 100)
@@ -247,7 +295,7 @@ fn events_of_each_call() {
     )
     .expect_committed();
     assert_eq!(
-        result.events_of::<Event>(),
+        result.events_of::<Event<S>>(),
         [&Event::FeeTokenUpdated {
             token_id: tok(1),
             config: listed(feed(2), true, 5)
@@ -255,12 +303,12 @@ fn events_of_each_call() {
     );
     let result = set_enabled(&mut runner, A, tok(1), false).expect_committed();
     assert_eq!(
-        result.events_of::<Event>(),
+        result.events_of::<Event<S>>(),
         [&Event::FeeTokenDisabled { token_id: tok(1) }]
     );
     let result = set_enabled(&mut runner, A, tok(1), true).expect_committed();
     assert_eq!(
-        result.events_of::<Event>(),
+        result.events_of::<Event<S>>(),
         [&Event::FeeTokenEnabled { token_id: tok(1) }]
     );
     let result = call(
@@ -270,7 +318,7 @@ fn events_of_each_call() {
     )
     .expect_committed();
     assert_eq!(
-        result.events_of::<Event>(),
+        result.events_of::<Event<S>>(),
         [&Event::FeeTokenRemoved { token_id: tok(1) }]
     );
     // A refused call emits nothing.

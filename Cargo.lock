@@ -2781,13 +2781,24 @@ name = "selendra-capabilities"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "proptest",
  "selendra-accounts",
+ "selendra-bank",
  "selendra-capabilities",
+ "selendra-fee-params",
+ "selendra-fee-sponsor",
+ "selendra-fee-tokens",
+ "selendra-governance",
  "selendra-interface",
  "selendra-modules-api",
+ "selendra-operator-incentives",
+ "selendra-price-oracle",
  "selendra-primitives",
+ "selendra-prover-incentives",
+ "selendra-sequencer-registry",
  "selendra-state",
  "selendra-uniqueness",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

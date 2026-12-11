@@ -144,9 +144,10 @@ pub use selendra_state::{
 };
 pub use state::{
     BlockState, EventContainer, FinalizedGenesis, FinalizedPreExec, FinalizedWorkingSet,
-    GenesisState, GenesisStateAccessor, InfallibleKernelStateAccessor, InfallibleStateAccessor,
-    NotAtGenesis, PreExecWorkingSet, PrivilegedKernelAccessor, RevertableTxState, SpecCheckpoint,
-    StateAccessor, TxOutcome, TxState, TxStateError, TypeErasedEvent, WorkingSet,
+    GenesisState, GenesisStateAccessor, InfallibleKernelStateAccessor, InfallibleKernelStateReader,
+    InfallibleStateAccessor, NotAtGenesis, PreExecWorkingSet, PrivilegedKernelAccessor,
+    RevertableTxState, SpecCheckpoint, StateAccessor, TxOutcome, TxState, TxStateError,
+    TypeErasedEvent, WorkingSet,
 };
 pub use transaction::{
     AuthenticatedTransactionData, PriorityFeeApplyOverflowError, PriorityFeeBips, TxDetails,

@@ -52,6 +52,8 @@ pub const M: u8 = 3;
 pub const P: u8 = 4;
 pub const Q: u8 = 5;
 pub const X: u8 = 6;
+/// The fee tokens' treasury (no balance: the sponsorship tests never pay it).
+pub const TREASURY: u8 = 90;
 
 /// The target every helper transaction calls, and another.
 pub const TARGET: CallTarget = CallTarget::Module(5);
@@ -151,6 +153,7 @@ pub fn genesis_config() -> RtGenesisConfig<S> {
                 fee_margin_bps: 100,
                 enabled: true,
             }],
+            treasury: addr(TREASURY),
         },
         fee_sponsor: (),
     }

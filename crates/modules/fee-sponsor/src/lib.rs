@@ -18,7 +18,7 @@
 //!   collect at most the tips the owner's cap allows (none with a cap of 0), but they never move
 //!   the budget. A manager can resume a sponsorship the owner paused; `SetManagers` is what
 //!   stops a manager. Anyone may deposit, and the deposit becomes the owner's to withdraw.
-//! - **The budget** sits in the module's own bank account, [`TokenHolder::Module`]. Invariant: for
+//! - **The budget** sits in the module's own bank account, [`TokenHolder::Module`](selendra_bank::TokenHolder::Module). Invariant: for
 //!   each token, that account's balance is the sum of the budgets in that token. The fees
 //!   reserved for a transaction leave it for the bank's account until the settlement.
 //! - **Close** pays the budget to the owner and marks the sponsorship closed; the record stays.

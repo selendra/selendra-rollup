@@ -26,20 +26,23 @@ pub struct FeeTokenGenesis {
 /// The module's genesis configuration (strict JSON: unknown fields are rejected).
 ///
 /// Genesis applies the checks of `AddFeeToken` to each entry, refuses a token listed twice, and
-/// sets the count. The list may be empty. It reads the bank and the oracle, so their genesis
-/// must run first.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-#[schemars(rename = "FeeTokensConfig")]
-pub struct FeeTokensConfig {
+/// sets the count and the treasury. The list may be empty; the treasury is required. It reads
+/// the bank and the oracle, so their genesis must run first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(bound = "", deny_unknown_fields)]
+#[schemars(bound = "S: Spec", rename = "FeeTokensConfig")]
+pub struct FeeTokensConfig<S: Spec> {
     /// The tokens listed from the start (at most `MAX_FEE_TOKENS`).
     pub tokens: Vec<FeeTokenGenesis>,
+    /// The treasury: the address that receives the fees paid in fee tokens (the admin changes
+    /// it with `SetTreasury`).
+    pub treasury: S::Address,
 }
 
 impl<S: Spec> FeeTokens<S> {
     pub(crate) fn init_module(
         &mut self,
-        config: &FeeTokensConfig,
+        config: &FeeTokensConfig<S>,
         state: &mut impl GenesisState<S>,
     ) -> anyhow::Result<()> {
         // Every rule first, before any write: `check_new_token` sees the earlier entries only
@@ -71,6 +74,7 @@ impl<S: Spec> FeeTokens<S> {
         }
         let count = u32::try_from(config.tokens.len()).unwrap_or(u32::MAX);
         self.count.set(&count, state)?;
+        self.treasury.set(&config.treasury, state)?;
         Ok(())
     }
 }

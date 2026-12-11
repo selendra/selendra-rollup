@@ -234,6 +234,45 @@ impl<S: Spec> SequencerRegistry<S> {
             .map_err(AddToStakeError::state)
     }
 
+    /// Takes `amount` SEL of `from`'s into the registry's account for a burn that is still owed:
+    /// what is left of the escrow of a batch whose sequencer is no longer registered (slashed
+    /// meanwhile), where [`add_to_stake`](Self::add_to_stake) has no stake to add it to. The
+    /// bank transfer is exactly `add_to_stake`'s (`from` to the registry's account), so the
+    /// user state is the same whichever of the two runs; `owed_burn` grows by `amount` instead
+    /// of a stake. Nothing is burned here: the supply stays (burning it would make the user
+    /// state depend on whether the sequencer is registered, a kernel fact the preferred
+    /// sequencer may not have seen yet). Phase 8 burns [`owed_burn`](Self::owed_burn) where the
+    /// preferred sequencer and the nodes agree.
+    ///
+    /// Called by the fee enforcer's `return_escrowed_funds_to_sequencer`.
+    ///
+    /// # Errors
+    /// `from` is the registry's own account, `owed_burn` would overflow, the bank refuses the
+    /// transfer, or a state access failed; nothing is written then.
+    pub fn absorb_unregistered_escrow<A: RegistryState>(
+        &mut self,
+        amount: Amount,
+        from: TokenHolder<S>,
+        state: &mut A,
+    ) -> Result<(), AddToStakeError> {
+        let registry = self.account();
+        if from == registry {
+            return Err(AddToStakeError::RegistryAccountAsPayer);
+        }
+        let owed = self
+            .owed_burn(state)
+            .map_err(|error| AddToStakeError::state(&error))?;
+        let updated = owed
+            .checked_add(amount)
+            .ok_or(AddToStakeError::OwedBurnOverflow { owed, amount })?;
+        self.bank
+            .transfer_from(from, registry, sel(amount), state)
+            .map_err(AddToStakeError::from_bank)?;
+        self.owed_burn
+            .set(&updated, state)
+            .map_err(AddToStakeError::state)
+    }
+
     /// Removes a sequencer (it posted an invalid batch) and burns its stake: the SEL moves to the
     /// bank's module account and is burned there, so the total supply falls by the stake and
     /// both accounts end as they were. The preferred sequencer is cleared if it is this one.

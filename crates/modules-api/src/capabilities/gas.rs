@@ -7,8 +7,8 @@ use selendra_state::VersionReader;
 use super::{GasReservation, SettleOutcome, TipTo};
 use crate::transaction::{AuthenticatedTransactionData, TransactionConsumption};
 use crate::{
-    Amount, CallTarget, Context, Gas, InfallibleKernelStateAccessor, InfallibleStateAccessor,
-    OperatingMode, Spec, StateAccessor,
+    Amount, CallTarget, Context, Gas, InfallibleKernelStateAccessor, InfallibleKernelStateReader,
+    InfallibleStateAccessor, OperatingMode, Spec, StateAccessor,
 };
 
 /// What a sequencer accumulated over a batch: rewards for the transactions it included, and
@@ -105,11 +105,18 @@ pub trait GasEnforcer<S: Spec> {
     /// ([`AuthenticatedTransactionData::gas_meter`]). `target` is what the transaction calls
     /// (a sponsorship may only pay for some targets).
     ///
-    /// It must reserve at least the cost of the pre-execution checks, and fail if the funds do
-    /// not cover them. It takes the reserved funds from the payer now: the payer's balance may
-    /// change while the transaction runs. It refuses a fee token that is SEL's own id
-    /// (`Some(SEL)`: SEL is `None`), and a named sponsorship that does not cover the transaction
-    /// (no fallback to the sender).
+    /// It takes the reserved funds from the payer now: the payer's balance may change while the
+    /// transaction runs. It refuses a fee token that is SEL's own id (`Some(SEL)`: SEL is
+    /// `None`), and a named sponsorship that does not cover the transaction (no fallback to the
+    /// sender).
+    ///
+    /// The enforcer does not know what the pre-execution checks cost. The state transition
+    /// function charges them to the meter built on the reservation
+    /// ([`AuthenticatedTransactionData::gas_meter`]), and fails the transaction if
+    /// [`reservation.funds()`](GasReservation::funds) does not cover them.
+    ///
+    /// `state` is the pre-execution state: its [`VersionReader`] gives the rollup height the
+    /// fee token's rate and a sponsorship's expiry are read at (it cannot read kernel state).
     ///
     /// # Errors
     /// The transaction cannot pay: it is not run, and nothing was taken.
@@ -119,7 +126,7 @@ pub trait GasEnforcer<S: Spec> {
         target: CallTarget,
         gas_price: <S::Gas as Gas>::Price,
         context: &Context<S>,
-        state: &mut impl StateAccessor,
+        state: &mut (impl StateAccessor + VersionReader),
     ) -> anyhow::Result<GasReservation<S>>;
 
     /// Like [`try_reserve_gas`](Self::try_reserve_gas), for a proof submitted by `sender`: SEL
@@ -140,26 +147,39 @@ pub trait GasEnforcer<S: Spec> {
 
     /// Settles `reservation` after the transaction ran with `consumption` (computed from the
     /// meter built on the reservation): refunds what was not used to the payer, pays the base
-    /// share (burned, and to the prover or the operator, per the operating mode), and pays the
-    /// tip to `tip_to`: with [`TipTo::Sequencer`] a SEL tip is returned in the outcome, for the
-    /// batch's [`Rewards`], and a fee-token tip is paid to that address in the token; with
-    /// [`TipTo::Payer`] the tip goes back to the payer. The reservation is consumed, so it
-    /// cannot be settled twice by accident.
+    /// share, and pays the tip to `tip_to`. A SEL base share is split by the fee parameters'
+    /// burn percentage: the burned part leaves the supply now (nobody burns it again later), the
+    /// rest goes to the operator or the prover, per the operating mode. A fee-token base share
+    /// goes whole to the treasury: no SEL moves or burns. With [`TipTo::Sequencer`] a SEL tip is
+    /// returned in the outcome, for the batch's [`Rewards`], and a fee-token tip is paid to that
+    /// address in the token; with [`TipTo::Payer`] the tip goes back to the payer.
+    ///
+    /// The reservation is consumed, so it cannot be settled twice by accident; settling it once
+    /// is the caller's duty. The funds' presence in the bank's account does not prove the
+    /// reservation was not settled before: a batch's bond sits in the same account.
     ///
     /// Compute the amounts with [`GasReservation::settlement`] and return its
     /// [`outcome`](super::Settlement::outcome). Check everything before the first write.
     ///
+    /// `state` reads kernel state (the fee parameters at its rollup height) but never writes it,
+    /// so a transaction's [`TxScratchpad`](selendra_state::TxScratchpad) is one: the state
+    /// transition function settles on it, before committing it.
+    ///
     /// # Errors
-    /// The reserved funds are not where the reservation put them, or `consumption` is not from a
-    /// meter built on it: a bug or corrupt state (upstream panicked). Phase 8's state transition
-    /// function decides how to treat it.
-    fn settle(
+    /// The reserved funds are not where the reservation put them, a value genesis must have set
+    /// is missing, or `consumption` is not from a meter built on it: a bug or corrupt state
+    /// (upstream panicked). Every error found by the checks, which come before the first write,
+    /// wrote nothing. A bank error after the checks (a supply below the burn, a recipient's
+    /// balance overflowing) means corrupt state and may leave earlier writes: the caller must
+    /// then drop the scratchpad it settled on. Phase 8's state transition function decides what
+    /// to do with the transaction.
+    fn settle<A: InfallibleStateAccessor + InfallibleKernelStateReader + VersionReader>(
         &mut self,
         reservation: GasReservation<S>,
         consumption: &TransactionConsumption<S::Gas>,
         tip_to: TipTo<'_, S>,
         operating_mode: OperatingMode,
-        state: &mut impl InfallibleStateAccessor,
+        state: &mut A,
     ) -> anyhow::Result<SettleOutcome>;
 
     /// Pays the prover `funds_used` from the sequencer's balance: the authentication of a
@@ -168,14 +188,23 @@ pub trait GasEnforcer<S: Spec> {
     /// Unmetered: keep it cheap (a transfer between known accounts). Coupled with
     /// [`SequencerRemuneration`](super::SequencerRemuneration).
     ///
+    /// The funds come from the bank's account, where the batch's bond sits, not from the
+    /// sequencer's own balance (the test mock debits that instead). The implementation checks
+    /// only that this shared account holds `funds_used`, not whose bond it is: the caller must
+    /// cap each penalty at what is left of that batch's bond.
+    ///
     /// # Errors
-    /// The sequencer cannot pay.
-    fn reward_prover_from_sequencer_balance(
+    /// The bank's account cannot pay, or a value genesis must have set is missing: nothing was
+    /// written. As for [`settle`](Self::settle), a bank error after the checks means corrupt
+    /// state and may be partial: the caller must drop the state it ran on.
+    fn reward_prover_from_sequencer_balance<
+        A: InfallibleStateAccessor + InfallibleKernelStateReader + VersionReader,
+    >(
         &mut self,
         funds_used: Amount,
         sequencer: &S::Address,
         operating_mode: OperatingMode,
-        state: &mut impl InfallibleStateAccessor,
+        state: &mut A,
     ) -> anyhow::Result<()>;
 
     /// Returns what is left of the sequencer's escrow, `initial_escrow` plus its batch's
@@ -183,6 +212,11 @@ pub trait GasEnforcer<S: Spec> {
     ///
     /// Unmetered: keep it cheap. Coupled with
     /// [`SequencerRemuneration`](super::SequencerRemuneration).
+    ///
+    /// # Errors
+    /// The penalties are above the escrow and the rewards, the bank's account cannot pay, or a
+    /// state access failed: nothing was written, and the caller decides what to do with the
+    /// escrow.
     fn return_escrowed_funds_to_sequencer<
         A: InfallibleStateAccessor + InfallibleKernelStateAccessor + VersionReader,
     >(
@@ -191,7 +225,7 @@ pub trait GasEnforcer<S: Spec> {
         rewards: Rewards,
         sequencer: &<S::Da as DaSpec>::Address,
         state: &mut A,
-    );
+    ) -> anyhow::Result<()>;
 }
 
 impl<S: Spec, T: GasEnforcer<S> + ?Sized> GasEnforcer<S> for &mut T {
@@ -201,7 +235,7 @@ impl<S: Spec, T: GasEnforcer<S> + ?Sized> GasEnforcer<S> for &mut T {
         target: CallTarget,
         gas_price: <S::Gas as Gas>::Price,
         context: &Context<S>,
-        state: &mut impl StateAccessor,
+        state: &mut (impl StateAccessor + VersionReader),
     ) -> anyhow::Result<GasReservation<S>> {
         (**self).try_reserve_gas(tx, target, gas_price, context, state)
     }
@@ -216,23 +250,25 @@ impl<S: Spec, T: GasEnforcer<S> + ?Sized> GasEnforcer<S> for &mut T {
         (**self).try_reserve_gas_for_proof(tx, gas_price, sender, state)
     }
 
-    fn settle(
+    fn settle<A: InfallibleStateAccessor + InfallibleKernelStateReader + VersionReader>(
         &mut self,
         reservation: GasReservation<S>,
         consumption: &TransactionConsumption<S::Gas>,
         tip_to: TipTo<'_, S>,
         operating_mode: OperatingMode,
-        state: &mut impl InfallibleStateAccessor,
+        state: &mut A,
     ) -> anyhow::Result<SettleOutcome> {
         (**self).settle(reservation, consumption, tip_to, operating_mode, state)
     }
 
-    fn reward_prover_from_sequencer_balance(
+    fn reward_prover_from_sequencer_balance<
+        A: InfallibleStateAccessor + InfallibleKernelStateReader + VersionReader,
+    >(
         &mut self,
         funds_used: Amount,
         sequencer: &S::Address,
         operating_mode: OperatingMode,
-        state: &mut impl InfallibleStateAccessor,
+        state: &mut A,
     ) -> anyhow::Result<()> {
         (**self).reward_prover_from_sequencer_balance(funds_used, sequencer, operating_mode, state)
     }
@@ -245,8 +281,8 @@ impl<S: Spec, T: GasEnforcer<S> + ?Sized> GasEnforcer<S> for &mut T {
         rewards: Rewards,
         sequencer: &<S::Da as DaSpec>::Address,
         state: &mut A,
-    ) {
-        (**self).return_escrowed_funds_to_sequencer(initial_escrow, rewards, sequencer, state);
+    ) -> anyhow::Result<()> {
+        (**self).return_escrowed_funds_to_sequencer(initial_escrow, rewards, sequencer, state)
     }
 }
 

@@ -8,7 +8,8 @@
 //! `test_authentication_out_of_gas_error`): Phase 8's (`docs/provenance.md`). The module-level
 //! parts are tested here with the functions called directly: `add_to_stake_adds_to_the_stake`
 //! (the reward), `slash_burns_the_stake` (the penalty), and for cc4758a's rewards of slashed
-//! sequencers `add_to_stake_for_a_slashed_sequencer_is_an_error`. In-crate (`tests.rs`): the
+//! sequencers `add_to_stake_for_a_slashed_sequencer_is_an_error`, and for what Phase 8 burns later
+//! `absorb_unregistered_escrow_takes_what_add_to_stake_takes`. In-crate (`tests.rs`): the
 //! stake overflows, which need state no call can reach.
 
 mod common;
@@ -636,6 +637,112 @@ fn add_to_stake_errors_write_nothing() {
     });
 }
 
+/// S13 review V1: `absorb_unregistered_escrow` makes exactly the bank transfer `add_to_stake`
+/// makes (the payer's, the registry's and the bank's balances and the supply move alike), so the
+/// user state does not depend on whether the sequencer is registered; `owed_burn` counts the
+/// amount instead of a stake, and nothing is burned. Fails if it burned (the supply would fall)
+/// or moved SEL elsewhere.
+#[test]
+fn absorb_unregistered_escrow_takes_what_add_to_stake_takes() {
+    let moved = |absorb: bool| {
+        let mut runner = with_u();
+        let before = snap(&mut runner);
+        assert_eq!(
+            runner.query(|rt, state| rt.sequencer_registry.owed_burn(state).unwrap()),
+            amount(0)
+        );
+        runner
+            .transact(|rt, state| {
+                if absorb {
+                    rt.sequencer_registry
+                        .absorb_unregistered_escrow(amount(70), user(V), state)
+                } else {
+                    rt.sequencer_registry
+                        .add_to_stake(&da(5), amount(70), user(V), state)
+                }
+            })
+            .unwrap();
+        let after = snap(&mut runner);
+        let owed = runner.query(|rt, state| rt.sequencer_registry.owed_burn(state).unwrap());
+        (before, after, owed)
+    };
+    let (before, staked, owed) = moved(false);
+    assert_eq!(owed, amount(0));
+    let (_, absorbed, owed) = moved(true);
+    assert_eq!(owed, amount(70));
+    // Every balance and the supply are as `add_to_stake` leaves them.
+    assert_eq!(absorbed.registry, staked.registry);
+    assert_eq!(absorbed.v, staked.v);
+    assert_eq!(absorbed.bank_account, staked.bank_account);
+    assert_eq!(absorbed.supply, staked.supply);
+    assert_eq!(absorbed.supply, before.supply);
+    // No stake grew.
+    assert_eq!(absorbed.stakes, before.stakes);
+
+    // It adds up, and also takes from the bank's account.
+    let mut runner = with_u();
+    for (payer, value) in [(user(V), 5), (user(V), 7)] {
+        runner
+            .transact(|rt, state| {
+                rt.sequencer_registry
+                    .absorb_unregistered_escrow(amount(value), payer, state)
+            })
+            .unwrap();
+    }
+    runner
+        .transact(|rt, state| {
+            rt.bank.reserve_from(
+                user(V),
+                Coins {
+                    amount: amount(30),
+                    token_id: GAS_TOKEN_ID,
+                },
+                state,
+            )?;
+            rt.sequencer_registry
+                .absorb_unregistered_escrow(amount(30), bank_account(), state)
+                .map_err(|e| BankError::State {
+                    message: e.to_string(),
+                })
+        })
+        .unwrap();
+    assert_eq!(
+        runner.query(|rt, state| rt.sequencer_registry.owed_burn(state).unwrap()),
+        amount(42)
+    );
+    // The registry's account holds the stakes, the escrow and `owed_burn`.
+    assert_eq!(snap(&mut runner).registry, GENESIS_BOND + 600 + 42);
+}
+
+/// S13 review V1: the errors of `absorb_unregistered_escrow` write nothing.
+#[test]
+fn absorb_unregistered_escrow_errors_write_nothing() {
+    let mut runner = with_u();
+    runner.query(|rt, state| {
+        let before = snapshot(rt, state);
+        assert_eq!(
+            rt.sequencer_registry
+                .absorb_unregistered_escrow(amount(1), registry_account(), state),
+            Err(AddToStakeError::RegistryAccountAsPayer)
+        );
+        // `V` has 10 000.
+        assert_eq!(
+            rt.sequencer_registry
+                .absorb_unregistered_escrow(amount(10_001), user(V), state),
+            Err(AddToStakeError::Bank {
+                error: BankError::InsufficientBalance {
+                    holder: user(V).to_string(),
+                    token_id: GAS_TOKEN_ID.to_string(),
+                    balance: amount(10_000),
+                    amount: amount(10_001),
+                }
+            })
+        );
+        assert_eq!(snapshot(rt, state), before);
+        assert_eq!(rt.sequencer_registry.owed_burn(state), Ok(amount(0)));
+    });
+}
+
 // -------------------------------------------------------------------------------------------
 // slash_sequencer
 
@@ -839,13 +946,13 @@ fn burn_part_of_the_stake_errors_write_nothing() {
 
 /// Over a sequence of calls and capability functions the SEL adds up: the balances of every
 /// holder sum to the supply (less what slashing burned), and the registry's account holds exactly
-/// the stakes and the escrow.
+/// the stakes, the escrow and `owed_burn`.
 #[test]
 fn the_registry_account_matches_the_stakes_and_the_escrow() {
     let mut runner = runner();
     let mut burned = 0;
     let check = |runner: &mut Runner, burned: u128| {
-        let (registry, stakes, escrow, total, supply_now) = runner.query(|rt, state| {
+        let (registry, stakes, escrow, owed, total, supply_now) = runner.query(|rt, state| {
             let registry = &rt.sequencer_registry;
             let stakes: u128 = [0, 5, 6]
                 .iter()
@@ -857,6 +964,7 @@ fn the_registry_account_matches_the_stakes_and_the_escrow() {
                 .filter_map(|byte| registry.escrowed(&holder(*byte), state).unwrap())
                 .map(|a| a.get())
                 .sum();
+            let owed = registry.owed_burn(state).unwrap().get();
             let balance_of = |holder: TokenHolder<S>, state: &mut WorkingSet<S>| {
                 rt.bank
                     .balance_of(holder, &GAS_TOKEN_ID, state)
@@ -879,11 +987,12 @@ fn the_registry_account_matches_the_stakes_and_the_escrow() {
                 balance_of(registry_account(), state),
                 stakes,
                 escrow,
+                owed,
                 total,
                 supply,
             )
         });
-        assert_eq!(registry, stakes + escrow, "the registry's account");
+        assert_eq!(registry, stakes + escrow + owed, "the registry's account");
         assert_eq!(total, supply_now, "the balances sum to the supply");
         assert_eq!(supply_now, SUPPLY - burned, "only slashing burns");
     };
@@ -939,6 +1048,13 @@ fn the_registry_account_matches_the_stakes_and_the_escrow() {
         .transact(|rt, state| {
             rt.sequencer_registry
                 .refund_all_reserved_gas(&holder(2), user(V), state)
+        })
+        .unwrap();
+    check(&mut runner, burned);
+    runner
+        .transact(|rt, state| {
+            rt.sequencer_registry
+                .absorb_unregistered_escrow(amount(35), user(U), state)
         })
         .unwrap();
     check(&mut runner, burned);

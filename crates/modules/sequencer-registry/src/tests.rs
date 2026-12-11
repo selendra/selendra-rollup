@@ -397,3 +397,36 @@ fn register_maps_a_failed_bank_access_to_state() {
         "{result:?}"
     );
 }
+
+/// S13 review V1: `absorb_unregistered_escrow` refuses an `owed_burn` that would overflow, and
+/// nothing is written (the funds stay with the payer).
+#[test]
+fn owed_burn_overflow_is_an_error() {
+    let mut runner = runner();
+    runner.query(|rt, state| {
+        let near_max = Amount::MAX.checked_sub(Amount::new(5)).unwrap();
+        rt.sequencer_registry
+            .owed_burn
+            .set(&near_max, state)
+            .unwrap();
+        let before = rt.bank.balance_of(user(2), &GAS_TOKEN_ID, state).unwrap();
+        assert_eq!(
+            rt.sequencer_registry
+                .absorb_unregistered_escrow(Amount::new(6), user(2), state),
+            Err(AddToStakeError::OwedBurnOverflow {
+                owed: near_max,
+                amount: Amount::new(6),
+            })
+        );
+        assert_eq!(rt.sequencer_registry.owed_burn(state), Ok(near_max));
+        assert_eq!(
+            rt.bank.balance_of(user(2), &GAS_TOKEN_ID, state).unwrap(),
+            before
+        );
+        // 5 still fits.
+        rt.sequencer_registry
+            .absorb_unregistered_escrow(Amount::new(5), user(2), state)
+            .unwrap();
+        assert_eq!(rt.sequencer_registry.owed_burn(state), Ok(Amount::MAX));
+    });
+}

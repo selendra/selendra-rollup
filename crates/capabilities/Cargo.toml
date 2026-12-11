@@ -1,6 +1,6 @@
 [package]
 name = "selendra-capabilities"
-description = "Selendra's capabilities: AccountsAuthorizer, the transaction authorizer over the accounts and uniqueness modules."
+description = "Selendra's capabilities: AccountsAuthorizer (the transaction authorizer over the accounts and uniqueness modules) and FeeEnforcer (the gas enforcer over the bank, fee tokens, sponsorships, fee parameters and incentive modules)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,38 +10,84 @@ publish.workspace = true
 [dependencies]
 anyhow = { workspace = true }
 selendra-accounts = { workspace = true }
+# The bank's account holds the reserved fees; it moves, burns and pays them.
+selendra-bank = { workspace = true }
+# The burn percentage.
+selendra-fee-params = { workspace = true }
+# A sponsorship reserves and refunds the fees of the transactions it pays for.
+selendra-fee-sponsor = { workspace = true }
+# A fee token's rate, and the treasury.
+selendra-fee-tokens = { workspace = true }
 # `Bytes` and the DA types.
 selendra-interface = { workspace = true }
 selendra-modules-api = { workspace = true }
+# The operator's reward address (Operator mode).
+selendra-operator-incentives = { workspace = true }
+# The prover module's account (Zk mode).
+selendra-prover-incentives = { workspace = true }
+# A sequencer's stake receives its escrow back.
+selendra-sequencer-registry = { workspace = true }
 # The accessor traits and the `User` namespace.
 selendra-state = { workspace = true }
 selendra-uniqueness = { workspace = true }
+thiserror = { workspace = true }
 
 # The self dev-dependency turns on `test-utils` only, never `native`: the tests also build and run
 # in the guest configuration (`make guest`).
 [dev-dependencies]
 selendra-capabilities = { path = ".", features = ["test-utils"] }
+# The fee enforcer's test runtime: governance (SEL's mint authority) and the price oracle.
+selendra-governance = { workspace = true }
+selendra-price-oracle = { workspace = true }
 # The test users' public keys (`Ed25519PublicKey`, `EthereumPublicKey`).
 selendra-primitives = { workspace = true }
+proptest = { workspace = true }
 
 [features]
 default = []
 # Node-only code (never in the zk guest).
 native = [
     "selendra-accounts/native",
+    "selendra-bank/native",
+    "selendra-fee-params/native",
+    "selendra-fee-sponsor/native",
+    "selendra-fee-tokens/native",
+    "selendra-governance/native",
     "selendra-modules-api/native",
+    "selendra-operator-incentives/native",
+    "selendra-price-oracle/native",
+    "selendra-prover-incentives/native",
+    "selendra-sequencer-registry/native",
     "selendra-uniqueness/native",
 ]
 # `arbitrary::Arbitrary` for the types of the crates below.
 arbitrary = [
     "selendra-accounts/arbitrary",
+    "selendra-bank/arbitrary",
+    "selendra-fee-params/arbitrary",
+    "selendra-fee-sponsor/arbitrary",
+    "selendra-fee-tokens/arbitrary",
+    "selendra-governance/arbitrary",
     "selendra-modules-api/arbitrary",
+    "selendra-operator-incentives/arbitrary",
+    "selendra-price-oracle/arbitrary",
+    "selendra-prover-incentives/arbitrary",
+    "selendra-sequencer-registry/arbitrary",
     "selendra-uniqueness/arbitrary",
 ]
 # Test support. Never in a node or guest build.
 test-utils = [
     "selendra-accounts/test-utils",
+    "selendra-bank/test-utils",
+    "selendra-fee-params/test-utils",
+    "selendra-fee-sponsor/test-utils",
+    "selendra-fee-tokens/test-utils",
+    "selendra-governance/test-utils",
     "selendra-modules-api/test-utils",
+    "selendra-operator-incentives/test-utils",
+    "selendra-price-oracle/test-utils",
+    "selendra-prover-incentives/test-utils",
+    "selendra-sequencer-registry/test-utils",
     "selendra-uniqueness/test-utils",
 ]
 

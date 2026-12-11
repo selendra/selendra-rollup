@@ -83,6 +83,9 @@ pub enum FeeTokenError {
     /// corrupt state.
     #[error("the count of fee tokens is inconsistent")]
     CountCorrupt,
+    /// The treasury was never set (genesis sets it): corrupt state.
+    #[error("the treasury is unset")]
+    TreasuryUnset,
     /// The token is not listed, so it cannot pay fees (this covers SEL's own id).
     #[error("the token {token_id} is not a fee token")]
     NotAFeeToken {

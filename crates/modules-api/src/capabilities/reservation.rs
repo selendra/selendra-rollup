@@ -27,9 +27,13 @@
 //! use selendra_modules_api::capabilities::{FeePayer, GasReservation};
 //! use selendra_modules_api::test_utils::TestSpec;
 //! use selendra_modules_api::{Amount, ConversionRate};
+//! use selendra_primitives::{Address, MultiAddressEvm};
 //!
 //! let _reservation = GasReservation::<TestSpec> {
-//!     payer: FeePayer::Sponsorship(selendra_modules_api::SponsorshipId::new([0; 32])),
+//!     payer: FeePayer::Sponsorship {
+//!         id: selendra_modules_api::SponsorshipId::new([0; 32]),
+//!         sender: MultiAddressEvm::Standard(Address::new([1; 28])),
+//!     },
 //!     token: None,
 //!     reserved: Amount::ZERO,
 //!     rate: ConversionRate::ONE,
@@ -91,8 +95,15 @@ impl<S: Spec> Copy for TipTo<'_, S> {}
 pub enum FeePayer<S: Spec> {
     /// An account paid: the sender, or the account the transaction's fee token was taken from.
     Account(S::Address),
-    /// A sponsorship paid.
-    Sponsorship(SponsorshipId),
+    /// A sponsorship paid, for a transaction of `sender` (the resolved sender, an address
+    /// override included): the one whose usage the sponsorship counted, and so the one its refund
+    /// is counted for.
+    Sponsorship {
+        /// The sponsorship.
+        id: SponsorshipId,
+        /// The transaction's sender.
+        sender: S::Address,
+    },
 }
 
 /// The funds a transaction's fees reserved before it ran: who paid, in which token, how much,

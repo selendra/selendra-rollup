@@ -110,7 +110,8 @@ system's own (`docs/serialization.md`, "Module system types").
   &context(sender))`) with the runtime's transaction hooks, blocks (`next_block`, with the block
   hooks and a new height), and reads (`query`). It reports each call's outcome (committed, or
   reverted by the module or by a failed access, out of gas included), its events and its gas.
-  It is not the STF: no batches, authentication or gas reservation (Phase 8 tests those).
+  It is not the STF: no batches or authentication (Phase 8 tests those). A runtime with a gas
+  enforcer (`HasGasEnforcer`) runs `call_with_fees`: reserve, call, settle.
 
 Events are kept only with `native` (the guest charges and drops them), so a test that reads
 them is `#[cfg(feature = "native")]`. Ported upstream tests that need the full STF (batches,

@@ -22,8 +22,8 @@ fn hex(text: &str) -> Vec<u8> {
         .collect()
 }
 
-/// Discriminant 6, name `sequencer_registry`, four state items in upstream's order, holding the
-/// bank (2).
+/// Discriminant 6, name `sequencer_registry`, five state items (upstream's four, then `owed_burn`), holding
+/// the bank (2).
 #[test]
 fn module_layout_known_answer() {
     assert_module_layout::<SequencerRegistry<S>>(
@@ -34,6 +34,7 @@ fn module_layout_known_answer() {
             StateItem::new(1, "preferred_sequencer"),
             StateItem::new(2, "minimum_bond"),
             StateItem::new(3, "escrow"),
+            StateItem::new(4, "owed_burn"),
         ],
         &[(2, "bank")],
     );
@@ -271,6 +272,13 @@ fn error_details() {
     assert_eq!(
         detail(&AddToStakeError::RegistryAccountAsPayer),
         serde_json::json!({"error_code": "registry_account_as_payer"})
+    );
+    assert_eq!(
+        detail(&AddToStakeError::OwedBurnOverflow {
+            owed: amount(5),
+            amount: amount(6)
+        }),
+        serde_json::json!({"error_code": "owed_burn_overflow", "owed": "5", "amount": "6"})
     );
     assert_eq!(
         detail(&AddToStakeError::SequencerNotRegistered {

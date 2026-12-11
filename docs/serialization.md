@@ -916,7 +916,20 @@ compressed key and `r ‖ s`, low-S) in borsh, `0x` + lowercase hex in JSON (ups
   `GasReservation` (payer, token, amount, rate, the gas price checked, the SEL credit the meter
   starts with) and settling consumes it (`GasEnforcer::settle`, which says where the tip goes:
   `TipTo::Sequencer(address)` or `TipTo::Payer`, the tip refunded on the forced path and for
-  proofs); neither is serialized. A `CallTarget` is what a transaction
+  proofs); neither is serialized. The reservation's payer is `FeePayer::Account(address)` or
+  `FeePayer::Sponsorship { id, sender }` (the resolved sender, whose usage the sponsorship
+  counted and whose refund it corrects). `FeeEnforcer` (`selendra-capabilities`) settles in
+  SEL (the base share burned by the fee parameters' percentage, `reward = (100 - burn)% of
+  base` rounded down and `burned = base - reward`, the rest to the operator's reward address
+  or the prover module's account; the SEL tip stays in the bank's account for the batch's
+  rewards) and in a fee token (the whole base share to the `fee_tokens` treasury, the tip to the
+  sequencer's address in the token; no SEL moves and nothing is burned). The burn happens at
+  settlement: Phase 8's proof rewards must not burn again. Every error `settle` finds by its checks
+  (before the first write) wrote nothing; a bank error after them means corrupt state and may leave
+  earlier writes, so the caller drops the scratchpad it settled on (`settle` reads kernel state
+  only, and runs on the transaction's `TxScratchpad`). A slashed sequencer's remaining escrow is
+  taken into the registry's `owed_burn` (the same bank transfer as a registered sequencer's
+  stake), not burned at once. A `CallTarget` is what a transaction
   calls, for a sponsorship's target check (the state transition function builds
   `CallTarget::Module(call.module_discriminant())`).
 - **Authorization data** (`AuthorizationData`, never serialized): the credential id and the
@@ -1334,6 +1347,7 @@ bank account, `TokenHolder::Module(<the module's id>)`.
 | 1 | `preferred_sequencer` | user | the preferred DA address (genesis sets it, a slash clears it) |
 | 2 | `minimum_bond` | user | `Amount` |
 | 3 | `escrow` | kernel | `DerivedHolder` → `Amount`: how much of the registry's SEL is escrowed for each holder (a deferred blob's reserved stake) |
+| 4 | `owed_burn` | kernel | `Amount` (borsh `u128` LE; missing is zero): SEL in the registry's account that waits for a burn (the escrow of a batch whose sequencer was slashed meanwhile; Phase 8 burns it) |
 
 The key of item 0 is the DA layer's address type (the mock's: 32 bytes; JSON `"0x…"`). Phase 9:
 the DA layer's address type must be the canonical form the layer reports as a blob's sender.
@@ -1342,8 +1356,8 @@ the DA layer's address type must be the canonical form the layer reports as a bl
   `balance_state`: tag `0` `Active`, or tag `1` `PendingWithdrawal` then `ready_at` (a visible slot
   number, `u64` LE). JSON: `{"address": "sel1…", "balance": "1000", "balance_state": "active"}`, or
   `"balance_state": {"pending_withdrawal": {"ready_at": 300}}`; no unknown fields.
-- **The stake and the escrow** add up: the registry's account holds exactly the sum of the stakes
-  and the sum of the escrow entries (a supply-invariant test).
+- **The stake, the escrow and `owed_burn`** add up: the registry's account holds exactly the sum of
+  the stakes, the sum of the escrow entries and `owed_burn` (a supply-invariant test).
 
 | Tag | Call | JSON |
 |---|---|---|
@@ -1400,8 +1414,8 @@ borsh: the tag, the 32-byte DA address, then (calls 0 and 1) the amount (`u128` 
   "withdrawal_already_pending" | "no_pending_withdrawal" | "withdrawal_not_ready" |
   "slot_overflow" | "not_active" | "stake_too_low" | "escrow_holder_in_use" | "escrow_not_found" |
   "escrow_too_low" | "registry_account_as_holder" | "bank" | "state", …}`; `AddToStakeError`
-  (`sequencer_not_registered` | `balance_overflow` | `registry_account_as_payer` | `bank` |
-  `state`) and `NotAllowed` (`not_registered` | `not_active` | `state`) are separate.
+  (`sequencer_not_registered` | `balance_overflow` | `owed_burn_overflow` |
+  `registry_account_as_payer` | `bank` | `state`) and `NotAllowed` (`not_registered` | `not_active` | `state`) are separate.
 
 **Functions for other modules** (Phase 8 wires them; they run on an accessor of user and kernel
 state, read and write, and every one checks before its first write, the balances the bank would find
@@ -1418,7 +1432,10 @@ entry, no transfer; a holder with an entry is `escrow_holder_in_use`, upstream `
 the rest to the recipient, then the entry is deleted: P6-11);
 `refund_all_reserved_gas(holder, recipient)` (the whole entry to the recipient; no entry is a no-op,
 upstream's); `add_to_stake(da, amount, from)` (any state of sequencer, so a refund lands during a
-pending withdrawal); `slash_sequencer(da)` (removes the sequencer, clears the preferred sequencer if
+pending withdrawal); `absorb_unregistered_escrow(amount, from)` (what `add_to_stake` does for a
+sequencer that is no longer registered: the very same bank transfer from `from` to the registry's
+account, and `owed_burn` grows by `amount`; nothing is burned, so the user state does not depend
+on kernel state; `owed_burn_overflow` if the sum passes `u128::MAX`), `owed_burn()` (the read); `slash_sequencer(da)` (removes the sequencer, clears the preferred sequencer if
 it is this one, and **burns the stake**: SEL goes to the bank's module account and is burned there,
 so the supply falls and the account ends as it was; P6-18: upstream left it in the registry's
 account for good). The slashed sequencer's escrow entries are untouched: they belong to its deferred
@@ -1636,6 +1653,7 @@ Holds `governance`, `bank` and `price_oracle`. The admin's list of tokens accept
 |---|---|---|---|
 | 0 | `tokens` | user | `TokenId` → `FeeTokenConfig` |
 | 1 | `count` | user | `u32`: how many are listed (genesis sets it; missing is `count_unset`) |
+| 2 | `treasury` | user | the address that receives the fees paid in fee tokens (genesis sets it; missing is `treasury_unset`) |
 
 - **`FeeTokenConfig`**: borsh `feed_id` (32 bytes), `enabled` (one byte), `fee_margin_bps` (`u16`
   LE, `0..=5000`, a placeholder). JSON the three fields, unknown fields rejected.
@@ -1648,8 +1666,10 @@ Holds `governance`, `bank` and `price_oracle`. The admin's list of tokens accept
 | 2 | `EnableFeeToken { token_id }` | `{"enable_fee_token": {"token_id": "token_1…"}}` |
 | 3 | `DisableFeeToken { token_id }` | `{"disable_fee_token": {"token_id": "token_1…"}}` |
 | 4 | `RemoveFeeToken { token_id }` | `{"remove_fee_token": {"token_id": "token_1…"}}` |
+| 5 | `SetTreasury { treasury }` | `{"set_treasury": {"treasury": "sel1…"}}` |
 
-borsh: the tag, then the fields in order. Every call is the admin's (`not_admin`).
+borsh: the tag, then the fields in order (`SetTreasury`: the tag and the address, which is its own
+tag byte then 28 bytes for a `Standard` one). Every call is the admin's (`not_admin`).
 
 - **`AddFeeToken`** is refused, in order, for SEL's id (`sel_is_implicit`), a token the bank does
   not have (`unknown_token`), a token already listed (`already_listed`), a feed the oracle does
@@ -1658,7 +1678,10 @@ borsh: the tag, then the fields in order. Every call is the admin's (`not_admin`
 - **`UpdateFeeToken`** (`not_listed`, the same feed and margin checks) keeps `enabled`.
   **`EnableFeeToken`** and **`DisableFeeToken`** are errors when they change nothing
   (`already_enabled`, `already_disabled`). **`RemoveFeeToken`** deletes the entry and decrements
-  `count` (it frees a place under the cap).
+  `count` (it frees a place under the cap). **`SetTreasury`** replaces the treasury (any address,
+  the same one too: it is not checked). The treasury is an address, so a multisig can spend what
+  it receives without a withdrawal call of this module (the operator's reward address works the
+  same way).
 - **`rate_for(token, height)`**: `None` (SEL) is rate 1/1 with no read. `Some(t)`: `not_a_fee_token`
   if not listed (SEL's own id included), `disabled`, `token_price { feed_id, cause }` if the
   token's feed is not usable at `height`, `sel_price { cause }` if the SEL/USD feed is not (a
@@ -1673,17 +1696,18 @@ borsh: the tag, then the fields in order. Every call is the admin's (`not_admin`
   1 234 567, conf 1 000, expo -8, margin 100: `12479226700 / 999400000000000000000000`; token 18
   decimals, price 50 000 000, conf 1 000 000, expo -8 against SEL price 3, conf 1, expo 0, margin
   250: `4100000000000 / 490000000000`.
-- **Events** (borsh: tags 0 to 4): `FeeTokenAdded { token_id, config }`, `FeeTokenUpdated
+- **Events** (borsh: tags 0 to 5): `FeeTokenAdded { token_id, config }`, `FeeTokenUpdated
   { token_id, config }`, `FeeTokenEnabled { token_id }`, `FeeTokenDisabled { token_id }`,
-  `FeeTokenRemoved { token_id }`.
+  `FeeTokenRemoved { token_id }`, `TreasuryUpdated { previous, new }`.
 - **Genesis**: `{"tokens": [{"token_id": "token_1…", "feed_id": "feed_1…", "fee_margin_bps": 100,
-  "enabled": true}]}`. The checks of `AddFeeToken` apply to each entry, a token named twice is
-  refused (`already_listed`), and `count` is set. The bank's and the oracle's genesis must run
+  "enabled": true}], "treasury": "sel1…"}` (`treasury` required). The checks of `AddFeeToken`
+  apply to each entry, a token named twice is refused (`already_listed`), and `count` and the
+  treasury are set. The bank's and the oracle's genesis must run
   first (the test runtime lists the modules in discriminant order).
 - **Errors**: `{"error_code": "not_admin" | "governance" | "sel_is_implicit" | "unknown_token" |
   "already_listed" | "not_listed" | "unknown_feed" | "margin_out_of_range" |
   "too_many_fee_tokens" | "already_enabled" | "already_disabled" | "count_unset" |
-  "count_corrupt" | "not_a_fee_token" | "disabled" | "token_price" | "sel_price" |
+  "count_corrupt" | "treasury_unset" | "not_a_fee_token" | "disabled" | "token_price" | "sel_price" |
   "rate_out_of_range" | "bank" | "oracle" | "state", …}`; `token_price` and `sel_price` carry the
   oracle's error as `cause`.
 

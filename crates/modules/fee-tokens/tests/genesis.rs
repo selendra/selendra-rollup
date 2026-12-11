@@ -22,13 +22,19 @@ fn entry(token_id: TokenId, feed_id: selendra_price_oracle::FeedId) -> FeeTokenG
 fn error_of(tokens: Vec<FeeTokenGenesis>) -> String {
     TestRunner::<S, Rt<S>>::new(
         Rt::default(),
-        &genesis_with(feeds(), FeeTokensConfig { tokens }),
+        &genesis_with(
+            feeds(),
+            FeeTokensConfig {
+                tokens,
+                treasury: addr(TREASURY),
+            },
+        ),
     )
     .unwrap_err()
     .to_string()
 }
 
-/// The entries are stored as given (enabled or not), and the count is set.
+/// The entries are stored as given (enabled or not), the count and the treasury are set.
 #[test]
 fn genesis_lists_tokens_and_sets_the_count() {
     let mut disabled = entry(tok(2), feed(2));
@@ -38,10 +44,12 @@ fn genesis_lists_tokens_and_sets_the_count() {
         feeds(),
         FeeTokensConfig {
             tokens: vec![entry(tok(1), feed(1)), disabled],
+            treasury: addr(TREASURY),
         },
     );
     let mut runner = TestRunner::<S, Rt<S>>::new(Rt::default(), &config).unwrap();
     assert_eq!(count(&mut runner), 2);
+    assert_eq!(treasury(&mut runner), addr(TREASURY));
     assert_eq!(
         config_of(&mut runner, tok(1)),
         Some(FeeTokenConfig {
@@ -97,7 +105,13 @@ fn genesis_refuses_bad_input() {
     };
     let mut runner = TestRunner::<S, Rt<S>>::new(
         Rt::default(),
-        &genesis_with(feeds(), FeeTokensConfig { tokens: many(32) }),
+        &genesis_with(
+            feeds(),
+            FeeTokensConfig {
+                tokens: many(32),
+                treasury: addr(TREASURY),
+            },
+        ),
     )
     .unwrap();
     assert_eq!(count(&mut runner), MAX_FEE_TOKENS);
@@ -113,16 +127,20 @@ fn genesis_json_is_strict() {
         "feed_id": feed(1).to_string(),
         "fee_margin_bps": 100,
         "enabled": true
-    }]});
-    let parsed: FeeTokensConfig = serde_json::from_value(ok.clone()).unwrap();
+    }], "treasury": addr(TREASURY).to_string()});
+    let parsed: FeeTokensConfig<S> = serde_json::from_value(ok.clone()).unwrap();
     assert_eq!(parsed.tokens, vec![entry(tok(1), feed(1))]);
+    assert_eq!(parsed.treasury, addr(TREASURY));
     let mut missing = ok.clone();
     missing["tokens"][0]
         .as_object_mut()
         .unwrap()
         .remove("enabled");
-    assert!(serde_json::from_value::<FeeTokensConfig>(missing).is_err());
+    assert!(serde_json::from_value::<FeeTokensConfig<S>>(missing).is_err());
+    let mut no_treasury = ok.clone();
+    no_treasury.as_object_mut().unwrap().remove("treasury");
+    assert!(serde_json::from_value::<FeeTokensConfig<S>>(no_treasury).is_err());
     let mut extra = ok;
     extra["x"] = 1.into();
-    assert!(serde_json::from_value::<FeeTokensConfig>(extra).is_err());
+    assert!(serde_json::from_value::<FeeTokensConfig<S>>(extra).is_err());
 }

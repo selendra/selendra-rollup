@@ -37,7 +37,8 @@ pub use genesis::{FinalizedGenesis, GenesisStateAccessor, NotAtGenesis};
 pub use pre_exec::{FinalizedPreExec, PreExecWorkingSet};
 pub use revertable::RevertableTxState;
 pub use traits::{
-    GenesisState, InfallibleKernelStateAccessor, InfallibleStateAccessor, PrivilegedKernelAccessor,
-    SpecCheckpoint, StateAccessor, TxState, TxStateError,
+    GenesisState, InfallibleKernelStateAccessor, InfallibleKernelStateReader,
+    InfallibleStateAccessor, PrivilegedKernelAccessor, SpecCheckpoint, StateAccessor, TxState,
+    TxStateError,
 };
 pub use working_set::{FinalizedWorkingSet, TxOutcome, WorkingSet};

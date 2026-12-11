@@ -197,12 +197,14 @@ fn mock_capabilities_rules() {
         .unwrap();
     assert_eq!(mock.balance(&sequencer_address()), Amount::new(3));
     assert_eq!(mock.prover_rewards(), Amount::new(2));
-    mock.gas_enforcer().return_escrowed_funds_to_sequencer(
-        Amount::new(9),
-        Rewards::new(Amount::new(1), Amount::ZERO),
-        &SEQUENCER,
-        &mut block,
-    );
+    mock.gas_enforcer()
+        .return_escrowed_funds_to_sequencer(
+            Amount::new(9),
+            Rewards::new(Amount::new(1), Amount::ZERO),
+            &SEQUENCER,
+            &mut block,
+        )
+        .unwrap();
     assert_eq!(
         mock.returned_escrow(),
         [(
@@ -317,6 +319,46 @@ fn mock_sel_round_trip() {
     assert_eq!(mock.settlements()[0].refund(), Amount::new(670));
 }
 
+/// S13 review M1: a settlement only reads kernel state, so a transaction's `TxScratchpad` (which
+/// cannot write it) is an accessor `settle` accepts: the state transition function settles on the
+/// scratchpad of the finished transaction, before committing it. The test is the compile-level
+/// proof (the call below does not compile with a read and write kernel bound) and runs it.
+#[test]
+fn settle_runs_on_a_transaction_scratchpad() {
+    let mut mock = MockCapabilities::<S>::new();
+    let sender = *auth_data(None).default_address();
+    mock.set_balance(sender, Amount::new(1000));
+    let tx = tx(1000);
+    let (context, reservation) = reserve(&mut mock, &tx).unwrap();
+    let mut meter = tx.gas_meter(&reservation, GasUnit::from([u64::MAX; 2]));
+    meter.charge_gas(GasUnit::from([100, 200])).unwrap();
+    let consumption = TransactionConsumption::from_meter(&meter, PriorityFeeBips(0));
+    let checkpoint = MockKernel::checkpoint(TestStorage::default(), ArrayWitness::default());
+    let mut scratchpad = TxScratchpad::new(checkpoint);
+    let outcome = mock
+        .gas_enforcer()
+        .settle(
+            reservation,
+            &consumption,
+            TipTo::Sequencer(context.sequencer()),
+            OperatingMode::Zk,
+            &mut scratchpad,
+        )
+        .unwrap();
+    assert_eq!(outcome.sequencer_reward().amount(), Amount::ZERO);
+    assert_eq!(mock.balance(&sender), Amount::new(700));
+    // The prover's reward is read on the scratchpad as well.
+    mock.gas_enforcer()
+        .reward_prover_from_sequencer_balance(
+            Amount::ZERO,
+            context.sequencer(),
+            OperatingMode::Zk,
+            &mut scratchpad,
+        )
+        .unwrap();
+    drop(scratchpad.commit());
+}
+
 /// A fee token from an account: the reservation is in the token, settling refunds the payer in
 /// the token, pays the tip to the sequencer in the token and the base to the prover per token;
 /// the outcome carries no SEL tip.
@@ -364,7 +406,13 @@ fn mock_sponsorship_round_trip() {
     mock.fund_sponsorship(id, Some(token), Amount::new(1000));
     let tx = tx_with(600, Some(token), Some(id));
     let (context, reservation) = reserve(&mut mock, &tx).unwrap();
-    assert_eq!(reservation.payer(), &FeePayer::Sponsorship(id));
+    assert_eq!(
+        reservation.payer(),
+        &FeePayer::Sponsorship {
+            id,
+            sender: *context.sender()
+        }
+    );
     assert_eq!(mock.sponsorship_balance(&id, Some(token)), Amount::new(400));
     assert_eq!(mock.balance(&sender), Amount::new(5000));
 
@@ -531,7 +579,7 @@ impl GasEnforcer<S> for FreeGas {
         _target: CallTarget,
         gas_price: <<S as crate::Spec>::Gas as Gas>::Price,
         context: &Context<S>,
-        _state: &mut impl StateAccessor,
+        _state: &mut (impl StateAccessor + selendra_state::VersionReader),
     ) -> anyhow::Result<GasReservation<S>> {
         self.reservations += 1;
         GasReservation::new(
@@ -562,23 +610,31 @@ impl GasEnforcer<S> for FreeGas {
         .ok_or_else(|| anyhow::anyhow!("no reservation"))
     }
 
-    fn settle(
+    fn settle<
+        A: crate::InfallibleStateAccessor
+            + crate::InfallibleKernelStateReader
+            + selendra_state::VersionReader,
+    >(
         &mut self,
         _reservation: GasReservation<S>,
         _consumption: &TransactionConsumption<<S as crate::Spec>::Gas>,
         _tip_to: TipTo<'_, S>,
         _operating_mode: OperatingMode,
-        _state: &mut impl crate::InfallibleStateAccessor,
+        _state: &mut A,
     ) -> anyhow::Result<SettleOutcome> {
         Ok(SettleOutcome::new(SequencerReward::ZERO))
     }
 
-    fn reward_prover_from_sequencer_balance(
+    fn reward_prover_from_sequencer_balance<
+        A: crate::InfallibleStateAccessor
+            + crate::InfallibleKernelStateReader
+            + selendra_state::VersionReader,
+    >(
         &mut self,
         _funds_used: Amount,
         _sequencer: &MultiAddressEvm,
         _operating_mode: crate::OperatingMode,
-        _state: &mut impl crate::InfallibleStateAccessor,
+        _state: &mut A,
     ) -> anyhow::Result<()> {
         Ok(())
     }
@@ -593,7 +649,8 @@ impl GasEnforcer<S> for FreeGas {
         _rewards: Rewards,
         _sequencer: &MockAddress,
         _state: &mut A,
-    ) {
+    ) -> anyhow::Result<()> {
+        Ok(())
     }
 }
 

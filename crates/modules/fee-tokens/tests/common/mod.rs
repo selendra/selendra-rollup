@@ -133,7 +133,21 @@ pub fn feeds() -> Vec<FeedGenesis<S>> {
     ]
 }
 
-pub fn genesis_with(feeds: Vec<FeedGenesis<S>>, fee_tokens: FeeTokensConfig) -> RtGenesisConfig<S> {
+/// The treasury of the genesis configurations.
+pub const TREASURY: u8 = 90;
+
+/// A configuration with no listed token, and the treasury `addr(TREASURY)`.
+pub fn no_tokens() -> FeeTokensConfig<S> {
+    FeeTokensConfig {
+        tokens: Vec::new(),
+        treasury: addr(TREASURY),
+    }
+}
+
+pub fn genesis_with(
+    feeds: Vec<FeedGenesis<S>>,
+    fee_tokens: FeeTokensConfig<S>,
+) -> RtGenesisConfig<S> {
     let mut tokens: Vec<_> = (1..=40).map(|byte| bank_token(tok(byte))).collect();
     tokens.push(bank_token(tok18()));
     tokens.push(bank_token(tok0()));
@@ -149,14 +163,14 @@ pub fn genesis_with(feeds: Vec<FeedGenesis<S>>, fee_tokens: FeeTokensConfig) -> 
 }
 
 pub fn genesis_config() -> RtGenesisConfig<S> {
-    genesis_with(feeds(), FeeTokensConfig::default())
+    genesis_with(feeds(), no_tokens())
 }
 
 pub fn runner() -> Runner {
     TestRunner::new(Rt::default(), &genesis_config()).unwrap()
 }
 
-pub fn call(runner: &mut Runner, sender: u8, message: CallMessage) -> CallResult<S> {
+pub fn call(runner: &mut Runner, sender: u8, message: CallMessage<S>) -> CallResult<S> {
     runner.call_module::<FeeTokens<S>>(message, &context(addr(sender)))
 }
 
@@ -226,6 +240,12 @@ pub fn config_of(runner: &mut Runner, token_id: TokenId) -> Option<FeeTokenConfi
 pub fn count(runner: &mut Runner) -> u32 {
     runner
         .query(|rt, state| rt.fee_tokens.count(state))
+        .unwrap()
+}
+
+pub fn treasury(runner: &mut Runner) -> Address {
+    runner
+        .query(|rt, state| rt.fee_tokens.treasury(state))
         .unwrap()
 }
 
