@@ -295,7 +295,8 @@ fn details(bytes: &mut Bytes<'_>) -> TxDetails<S> {
     let fee = bytes.u64();
     let max_fee = Amount::new(u128::from(bytes.u64()) << (bytes.u8() % 65));
     let gas_limit = (bytes.u8() & 1 == 1).then(|| GasUnit::from([bytes.u64(), bytes.u64()]));
-    let fee_token = (bytes.u8() & 1 == 1).then(|| TokenId::new(std::array::from_fn(|_| bytes.u8())));
+    let fee_token =
+        (bytes.u8() & 1 == 1).then(|| TokenId::new(std::array::from_fn(|_| bytes.u8())));
     let fee_sponsorship =
         (bytes.u8() & 1 == 1).then(|| SponsorshipId::new(std::array::from_fn(|_| bytes.u8())));
     TxDetails {

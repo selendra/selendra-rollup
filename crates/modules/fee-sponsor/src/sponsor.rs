@@ -35,7 +35,8 @@ fn period_over(period_start: RollupHeight, period_heights: u64, height: RollupHe
 }
 
 impl<S: Spec> FeeSponsor<S> {
-    /// Reserves the fees of a sponsored transaction: takes `details.max_fee` from the
+    /// Reserves the fees of a sponsored transaction. Called by the fee enforcer only: no
+    /// transaction reaches it. It takes `details.max_fee` from the
     /// sponsorship's budget, counts it in the account's usage, and moves the tokens from the
     /// module's account to the bank's (`reserve_from`, to be released by `settle`).
     ///
@@ -193,7 +194,8 @@ impl<S: Spec> FeeSponsor<S> {
         Ok(())
     }
 
-    /// Gives back what a sponsored transaction did not use. It reads the state again: the
+    /// Gives back what a sponsored transaction did not use. Called by the fee enforcer only: no
+    /// transaction reaches it. It reads the state again: the
     /// transaction may itself have paused, changed or closed the sponsorship.
     ///
     /// - open: the tokens go from the bank's account to the module's (`release_to`) and the

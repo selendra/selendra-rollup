@@ -14,9 +14,11 @@
 //! - **Roles:** the owner and the managers (at most [`MAX_MANAGERS`]) change payees and
 //!   targets, and pause and resume. Only the owner changes the terms and the managers, withdraws
 //!   and closes. Managers choose who is sponsored and for what, within the owner's terms: they
-//!   can let the budget be spent on fees, and through a sequencer they collude with they can
-//!   collect at most the tips the owner's cap allows (none with a cap of 0), but they never move
-//!   the budget. A manager can resume a sponsorship the owner paused; `SetManagers` is what
+//!   can let the budget be spent on fees, but they never move it. What bounds a manager is the
+//!   budget, the per-transaction policy and the account limits; the tip cap bounds only the
+//!   tips. A manager colluding with the operator (or whoever controls its reward address) can
+//!   direct the budget to it: besides the tips the cap allows (none with a cap of 0), in
+//!   Operator mode the operator earns the unburned base share of every sponsored fee. A manager can resume a sponsorship the owner paused; `SetManagers` is what
 //!   stops a manager. Anyone may deposit, and the deposit becomes the owner's to withdraw.
 //! - **The budget** sits in the module's own bank account, [`TokenHolder::Module`](selendra_bank::TokenHolder::Module). Invariant: for
 //!   each token, that account's balance is the sum of the budgets in that token. The fees
@@ -25,7 +27,8 @@
 //!   The transaction that closes a sponsorship may itself be paid by it, so a refund can arrive
 //!   after the close: it goes straight to the owner.
 //! - **For the gas enforcer:** [`FeeSponsor::reserve`] before the transaction, and
-//!   [`FeeSponsor::refund`] after it. They emit no events.
+//!   [`FeeSponsor::refund`] after it. Only the fee enforcer calls them: no transaction reaches
+//!   them. They emit no events.
 //! - **Reads:** [`FeeSponsor::sponsorship`], [`budget`](FeeSponsor::budget),
 //!   [`managers`](FeeSponsor::managers), [`is_payee`](FeeSponsor::is_payee),
 //!   [`is_target`](FeeSponsor::is_target), [`usage`](FeeSponsor::usage).

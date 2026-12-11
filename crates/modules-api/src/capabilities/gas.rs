@@ -110,6 +110,10 @@ pub trait GasEnforcer<S: Spec> {
     /// `None`), and a named sponsorship that does not cover the transaction (no fallback to the
     /// sender).
     ///
+    /// It refuses a gas limit (`tx.0.gas_limit`) whose value at `gas_price` is above
+    /// [`reservation.funds()`](GasReservation::funds) (or overflows): the funds could not pay for
+    /// the gas the transaction may use. The mock refuses it too.
+    ///
     /// The enforcer does not know what the pre-execution checks cost. The state transition
     /// function charges them to the meter built on the reservation
     /// ([`AuthenticatedTransactionData::gas_meter`]), and fails the transaction if

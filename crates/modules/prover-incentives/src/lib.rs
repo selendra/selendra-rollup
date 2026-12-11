@@ -17,8 +17,10 @@
 //!   holds this module).
 //!
 //! All bonds are SEL held in this module's own bank account (`TokenHolder::Module(<its id>)`):
-//! its SEL balance is exactly the sum of `bonded_provers`. Every operation checks everything
-//! before its first write, and none panics.
+//! its SEL balance is exactly the sum of `bonded_provers`. The provers' rewards are not held
+//! there: in Zk mode the fee enforcer's settlement pays the provers' share into the separate
+//! [`REWARD_POOL`] account ([`ProverIncentives::reward_pool`]), which Phase 8's proof rewards
+//! are paid from. Every operation checks everything before its first write, and none panics.
 //!
 //! Ported from upstream `sov-prover-incentives` (42d8e5c, not c7046e2): `docs/provenance.md`
 //! lists what changed. Upstream's `StakeRegistration` trait (`registration_lib`) is not ported:
@@ -43,7 +45,7 @@ pub use call::CallMessage;
 pub use error::ProverIncentivesError;
 pub use event::Event;
 pub use genesis::ProverIncentivesConfig;
-use selendra_bank::{Bank, Coins, GAS_TOKEN_ID, TokenHolder};
+use selendra_bank::{Bank, Coins, DerivedHolder, GAS_TOKEN_ID, TokenHolder};
 use selendra_interface::da::DaSpec;
 use selendra_modules_api::{
     Amount, Context, GenesisState, Module, ModuleId, ModuleInfo, Spec, TxState,
@@ -57,6 +59,19 @@ pub(crate) const fn sel(amount: Amount) -> Coins {
         token_id: GAS_TOKEN_ID,
     }
 }
+
+/// The domain of [`REWARD_POOL`]'s hash.
+pub const REWARD_POOL_DOMAIN: &[u8] = b"SELENDRA/prover-reward-pool/v1";
+
+/// The provers' reward pool: `SHA-256("SELENDRA/prover-reward-pool/v1")`
+/// (`derived_1qzc4wkksq0ukc5h47a9frvepxr38f0c4ek3z2gsynf6hd60t4mpq2lvp08`), an account derived
+/// apart from the bonds so that the bond account's balance stays exactly the sum of the bonds.
+/// In Zk mode the fee enforcer pays the provers' share of the SEL base fee here; Phase 8's proof
+/// rewards are paid from it. Pinned by a known-answer test computed independently.
+pub const REWARD_POOL: DerivedHolder = DerivedHolder::new([
+    0x00, 0xb1, 0x57, 0x5a, 0xd0, 0x03, 0xf9, 0x6c, 0x52, 0xf5, 0xf7, 0x4a, 0x91, 0xb3, 0x21, 0x30,
+    0xe2, 0x74, 0xbf, 0x15, 0xcd, 0xa2, 0x25, 0x22, 0x04, 0x9a, 0x75, 0x76, 0xe9, 0xeb, 0xae, 0xc2,
+]);
 
 /// The prover incentives module: the bonded provers, their count and the minimum bond.
 #[derive(Clone, ModuleInfo)]
@@ -115,10 +130,19 @@ impl<S: Spec> Module for ProverIncentives<S> {
 /// The reads. They fail only on a failed state access, or a value genesis must have set that is
 /// missing (corrupt state); none panics.
 impl<S: Spec> ProverIncentives<S> {
-    /// The module's own bank account, where the bonds are held.
+    /// The module's own bank account, where the bonds are held (and nothing else: its balance is
+    /// exactly the sum of the bonds).
     #[must_use]
     pub fn account(&self) -> TokenHolder<S> {
         TokenHolder::Module(*self.id())
+    }
+
+    /// The provers' reward pool ([`REWARD_POOL`]): where Zk-mode settlement pays the provers'
+    /// share of the base fee, and where Phase 8's proof rewards are paid from. Not the bonds'
+    /// account.
+    #[must_use]
+    pub fn reward_pool(&self) -> TokenHolder<S> {
+        TokenHolder::Derived(REWARD_POOL)
     }
 
     /// How many provers are bonded.

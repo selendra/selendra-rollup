@@ -10,7 +10,7 @@ Selendra is a fast, low-cost, **EVM-compatible zk rollup**. Transactions run on 
 | **EVM compatible** | Deploy Solidity contracts; use MetaMask, Foundry, Hardhat, ethers and viem as on Ethereum |
 | **Low cost** | Data is posted to Avail in large batches, and **nothing is posted when there are no transactions** |
 | **Sponsored fees (fee payer)** | A dApp or any account can pay transaction fees for a list of accounts, so users can use the dApp with **zero SEL** |
-| **Pay gas in many tokens** | SEL is the default; other approved tokens (e.g. stablecoins) can pay gas at live oracle prices |
+| **Pay gas in many tokens** | SEL is the default; other approved tokens (e.g. stablecoins) can pay gas, priced by an on-chain price oracle with safety limits |
 | **zk-proven security** | Every state change is proven with SP1 zero-knowledge proofs; anyone can verify them |
 | **Secure data availability** | Avail guarantees the data is published (KZG commitments + data availability sampling) |
 | **Censorship resistant** | If the sequencer ignores a transaction, users can submit it directly to Avail and it is force-included |
@@ -26,7 +26,7 @@ Selendra is a fast, low-cost, **EVM-compatible zk rollup**. Transactions run on 
 | Decimals | 18 |
 | Initial supply | 300,000,000 SEL |
 | Used for | Gas fees, sequencer bonds, prover rewards, governance |
-| Burn | 10% of every base fee is burned |
+| Burn | 10% of the base fee is burned when a fee is paid in SEL |
 
 ## How the chain works
 
@@ -66,9 +66,12 @@ fee = gas used × (base fee + optional tip)
 ```
 
 - The **base fee** rises when blocks are busy and falls when they're quiet (EIP-1559 style), changing smoothly second by second.
-- **10%** of the base fee is burned; **90%** rewards provers. The **tip** goes to the sequencer.
+- Fees paid in **SEL**: **10%** of the base fee is burned and **90%** rewards the provers (the operator, while the chain runs in operator mode). The **tip** goes to the sequencer.
+- Fees paid in **another token**: the tip goes to the sequencer and the rest to the governance treasury, in that token. Nothing is burned.
 - A simple transfer costs about **0.00002 SEL**.
-- Fees can be paid in SEL or another approved token. The price comes from an oracle, with safety checks that fall back to SEL if a price is stale.
+- Fees can be paid in SEL or another approved token. Its price comes from an on-chain price oracle with safety limits, and the rate includes a small safety margin.
+- If a price is stale or unsafe, the transaction is refused. There is no automatic fallback: the user can send it again, paying in SEL.
+- The maximum fee a user signs is in the token they pay with, and they never pay more than it. Unused gas is refunded in the same token.
 
 ## Sponsored fees (fee payer)
 
@@ -78,14 +81,16 @@ A **payer** (usually a dApp) pays transaction fees for its users, so new users d
 1. Payer creates a sponsorship:
      accounts:  [alice, bob, carol]          ← list of accounts it pays for
      only for:  [dApp contract 0xABC…]       ← only these contracts/modules
-     limits:    max 0.01 SEL per tx, 100 txs per account per day,
-                total budget 1,000 SEL, expires 2027-06-30
+     limits:    max 0.01 SEL per tx, 100 txs per account per period,
+                total budget 1,000 SEL, expires at a set block height
      funded:    1,000 SEL deposited
 
 2. Alice (0 SEL) sends a tx to 0xABC…
 3. Chain checks: alice in list? target allowed? within limits? budget left?
-     yes → fee taken from the payer's deposit   no → alice pays as normal
-4. Unused gas is refunded to the payer
+     yes → fee taken from the sponsorship's budget
+     no  → the transaction is refused (alice is never charged for it)
+   A transaction that names no sponsorship is paid by its sender.
+4. Unused gas returns to the sponsorship's budget
 ```
 
 **What a payer can set:**
@@ -94,18 +99,18 @@ A **payer** (usually a dApp) pays transaction fees for its users, so new users d
 |---|---|
 | Account list | Which accounts are sponsored (add/remove any time); or "all accounts" for open promotions |
 | Allowed targets | Only pay for calls to the dApp's own contracts/modules, so sponsored users can't spend the budget elsewhere |
-| Per-tx limit | Max fee and max gas price per transaction |
-| Per-account limit | Max transactions or fees per account per day |
-| Total budget | Deposit in SEL (or another fee token); sponsorship stops when it runs out |
-| Expiry | Date after which the sponsorship ends |
-| Managers | Accounts allowed to update the list, limits and budget (e.g. the dApp's backend) |
+| Per-tx limit | Max fee, max gas price and max tip per transaction |
+| Per-account limit | Max transactions or fees per account per period (a length in blocks that the sponsor sets) |
+| Total budget | Deposit in SEL or in one approved fee token, chosen when the sponsorship is created; it stops when the budget runs out |
+| Expiry | Block height after which the sponsorship ends |
+| Managers | Accounts (e.g. the dApp's backend) that can change the account list and the allowed targets, and pause or resume. Only the owner changes the limits, withdraws or closes |
 
 **How a transaction chooses its payer:**
-- **Native and EIP-712 transactions** name the payer in a `fee_payer` field. With EIP-712, MetaMask users just sign a message, so their wallet doesn't need any SEL.
+- **Native and EIP-712 transactions** name the **sponsorship** in a `fee_sponsorship` field. With EIP-712, MetaMask users just sign a message, so their wallet doesn't need any SEL.
 - **Standard EVM transactions** are matched automatically: if the sender is on a sponsorship list for the contract being called, that sponsorship pays.
 - Several dApps can sponsor the same user at once; each pays only for calls to its own contracts.
 
-**Protection for payers:** strict per-account and total limits, allowed-target lists, and expiry. Failed transactions still cost gas, so limits also stop a sponsored account from draining the budget with failing calls. The payer can pause or withdraw the remaining deposit at any time.
+**Protection for payers:** strict per-account and total limits, allowed-target lists, and expiry. Failed transactions still cost gas, so limits also stop a sponsored account from draining the budget with failing calls. The owner can withdraw the remaining budget at any time, and the owner or a manager can pause.
 
 ## Governance
 

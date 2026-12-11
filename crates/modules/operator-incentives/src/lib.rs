@@ -2,8 +2,9 @@
 //! the address the operator's rewards are paid to.
 //!
 //! - **The reward address** ([`OperatorIncentives::reward_address`]): set at genesis
-//!   ([`OperatorIncentivesConfig`]). Phase 8's remuneration pays the operator's rewards to it
-//!   while the rollup is in Operator mode.
+//!   ([`OperatorIncentivesConfig`]). In Operator mode `FeeEnforcer::settle`
+//!   (`selendra-capabilities`) already pays the operator's share of the base fee to it; Phase 8
+//!   must not pay it again.
 //! - **Changing it** ([`CallMessage::UpdateRewardAddress`]): in one step, by its current holder
 //!   (upstream's; unlike the admin, which changes in two). The new address is not checked: that
 //!   it can receive and spend is the holder's responsibility.

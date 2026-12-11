@@ -17,13 +17,16 @@ selendra-interface = { path = "../crates/interface" }
 selendra-mock-da = { path = "../crates/adapters/mock-da" }
 selendra-mock-zkvm = { path = "../crates/adapters/mock-zkvm" }
 selendra-modules-api = { path = "../crates/modules-api", features = ["test-utils"] }
-# The modules of the `phase6_runtime_call` test runtime (Part A; Part B's go here too).
+# The modules of the `phase6_runtime_call` test runtime (Parts A and B).
 selendra-accounts = { path = "../crates/modules/accounts" }
 selendra-bank = { path = "../crates/modules/bank" }
 selendra-fee-params = { path = "../crates/modules/fee-params" }
+selendra-fee-sponsor = { path = "../crates/modules/fee-sponsor" }
+selendra-fee-tokens = { path = "../crates/modules/fee-tokens" }
 selendra-governance = { path = "../crates/modules/governance" }
 selendra-operating-mode = { path = "../crates/modules/operating-mode" }
 selendra-operator-incentives = { path = "../crates/modules/operator-incentives" }
+selendra-price-oracle = { path = "../crates/modules/price-oracle" }
 selendra-prover-incentives = { path = "../crates/modules/prover-incentives" }
 selendra-sequencer-registry = { path = "../crates/modules/sequencer-registry" }
 selendra-uniqueness = { path = "../crates/modules/uniqueness" }

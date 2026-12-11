@@ -5,8 +5,7 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use selendra_interface::da::DaSpec;
 use serde::{Deserialize, Serialize};
 
-use crate::transaction::SequencerReward;
-use crate::{Amount, ConsensusType, InfallibleKernelStateAccessor, InfallibleStateAccessor, Spec};
+use crate::{Amount, ConsensusType, InfallibleStateAccessor, Spec};
 
 /// A sequencer allowed to sequence: its rollup address and staked balance.
 ///
@@ -51,23 +50,18 @@ impl<S: Spec, T: SequencerAuthorization<S> + ?Sized> SequencerAuthorization<S> f
     }
 }
 
-/// Rewards and slashes the sequencer.
+/// The sequencer's remuneration: which sequencer is preferred.
+///
+/// This trait pays nothing (upstream's `reward_sequencer_or_refund` is removed: Selendra's
+/// settlement already pays the tip). Where a transaction's tip goes: for a registered
+/// sequencer, [`GasEnforcer::settle`](super::GasEnforcer::settle) returns it in the
+/// [`SettleOutcome`](super::SettleOutcome), which the batch adds to its
+/// [`Rewards`](super::Rewards); on the forced path (`TipTo::Payer`) `settle` refunds it to the
+/// payer. Never pay a tip a second time.
 ///
 /// Coupled with the [`GasEnforcer`](super::GasEnforcer) and the blob selector (Phase 8): they
 /// move the same funds.
 pub trait SequencerRemuneration<S: Spec> {
-    /// Rewards the sequencer for a forced registration it processed correctly; if the
-    /// registration was reverted, refunds `sequencer_rollup_address` instead.
-    ///
-    /// Unmetered: keep it cheap.
-    fn reward_sequencer_or_refund<A: InfallibleStateAccessor + InfallibleKernelStateAccessor>(
-        &mut self,
-        sequencer: &<S::Da as DaSpec>::Address,
-        sequencer_rollup_address: &S::Address,
-        reward: SequencerReward,
-        state: &mut A,
-    );
-
     /// The preferred sequencer, if there is one.
     fn preferred_sequencer(
         &self,
@@ -76,16 +70,6 @@ pub trait SequencerRemuneration<S: Spec> {
 }
 
 impl<S: Spec, T: SequencerRemuneration<S> + ?Sized> SequencerRemuneration<S> for &mut T {
-    fn reward_sequencer_or_refund<A: InfallibleStateAccessor + InfallibleKernelStateAccessor>(
-        &mut self,
-        sequencer: &<S::Da as DaSpec>::Address,
-        sequencer_rollup_address: &S::Address,
-        reward: SequencerReward,
-        state: &mut A,
-    ) {
-        (**self).reward_sequencer_or_refund(sequencer, sequencer_rollup_address, reward, state);
-    }
-
     fn preferred_sequencer(
         &self,
         state: &mut impl InfallibleStateAccessor,

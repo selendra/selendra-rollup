@@ -680,7 +680,8 @@ fn tx_details_json(data: &[u8]) {
         let word = u64_at(data, i).to_le_bytes();
         std::array::from_fn(|j| word[j % 8])
     };
-    let fee_token = (data.get(5).copied().unwrap_or(0) & 2 != 0).then(|| TokenId::new(id_bytes(14)));
+    let fee_token =
+        (data.get(5).copied().unwrap_or(0) & 2 != 0).then(|| TokenId::new(id_bytes(14)));
     let fee_sponsorship =
         (data.get(5).copied().unwrap_or(0) & 4 != 0).then(|| SponsorshipId::new(id_bytes(15)));
     fields.push((
@@ -694,8 +695,8 @@ fn tx_details_json(data: &[u8]) {
     let missing = flaw(0);
     if missing {
         // Any field, the options included (a missing option is an error, not `None`).
-        let index = usize::try_from(u64_at(data, 16) % u64::try_from(fields.len()).unwrap())
-            .unwrap();
+        let index =
+            usize::try_from(u64_at(data, 16) % u64::try_from(fields.len()).unwrap()).unwrap();
         fields.remove(index);
     }
     let extra = flaw(1);

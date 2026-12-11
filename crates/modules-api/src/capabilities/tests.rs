@@ -295,6 +295,71 @@ fn run_and_settle_to(
     )
 }
 
+/// Wrap-up B R6: like the real enforcer, the mock refuses a gas limit whose value at the gas
+/// price is above the reserved funds, in both reservation functions, and takes nothing.
+#[test]
+fn mock_refuses_a_gas_limit_above_the_funds() {
+    let mut mock = MockCapabilities::<S>::new();
+    let auth = auth_data(None);
+    let sender = *auth.default_address();
+    mock.set_balance(sender, Amount::new(1000));
+    let context = resolve(&mut mock, &auth, &mut working_set()).unwrap();
+    let limited = |limit: [u64; 2]| {
+        let mut tx = tx(100);
+        tx.0.gas_limit = Some(GasUnit::from(limit));
+        tx
+    };
+    let mut state = working_set();
+    // 60 + 41 = 101 of gas at a price of 1 per unit, against 100 of funds.
+    let too_much = limited([60, 41]);
+    assert!(
+        mock.gas_enforcer()
+            .try_reserve_gas(
+                &too_much,
+                CallTarget::Module(0),
+                unit_price(),
+                &context,
+                &mut state
+            )
+            .is_err()
+    );
+    assert!(
+        mock.gas_enforcer()
+            .try_reserve_gas_for_proof(&too_much, unit_price(), &sender, &mut state)
+            .is_err()
+    );
+    // A value that overflows is refused too.
+    assert!(
+        mock.gas_enforcer()
+            .try_reserve_gas_for_proof(
+                &limited([u64::MAX, u64::MAX]),
+                GasPrice::from([Amount::MAX; 2]),
+                &sender,
+                &mut state
+            )
+            .is_err()
+    );
+    assert_eq!(mock.balance(&sender), Amount::new(1000));
+    assert_eq!(mock.reserved(&sender), Amount::ZERO);
+    // Exactly the funds is accepted.
+    let exact = limited([60, 40]);
+    let _first = mock
+        .gas_enforcer()
+        .try_reserve_gas(
+            &exact,
+            CallTarget::Module(0),
+            unit_price(),
+            &context,
+            &mut state,
+        )
+        .unwrap();
+    let _second = mock
+        .gas_enforcer()
+        .try_reserve_gas_for_proof(&exact, unit_price(), &sender, &mut state)
+        .unwrap();
+    assert_eq!(mock.balance(&sender), Amount::new(800));
+}
+
 /// SEL from an account: the reservation takes `max_fee`, settling refunds what was not used,
 /// the prover gets the base fee and the SEL tip is the outcome's reward.
 #[test]

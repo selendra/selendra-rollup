@@ -149,7 +149,8 @@ fn coins(token: Option<TokenId>, amount: Amount) -> Coins {
 ///     `reward = burn.complement().apply(base)` and `burned = base - reward` (the rounding unit
 ///     is burned). The burn happens here: the supply falls at once, and Phase 8's prover
 ///     rewards must not burn again. The reward is paid to the operator's reward address
-///     (Operator mode) or to the prover module's account (Zk mode).
+///     (Operator mode) or to the provers' reward pool (Zk mode:
+///     [`ProverIncentives::reward_pool`], apart from the bonds' account).
 ///   - **A fee token**: all of it to the treasury ([`FeeTokens::treasury`]). Nothing is burned,
 ///     and no SEL moves.
 ///
@@ -352,7 +353,7 @@ impl<'a, S: Spec> FeeEnforcer<'a, S> {
             OperatingMode::Operator => {
                 TokenHolder::User(self.operator_incentives.reward_address(state)?)
             }
-            OperatingMode::Zk => self.prover_incentives.account(),
+            OperatingMode::Zk => self.prover_incentives.reward_pool(),
         };
         Ok(SelSplit {
             burned,

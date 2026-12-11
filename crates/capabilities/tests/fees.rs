@@ -156,6 +156,11 @@ fn prover_account() -> TokenHolder<S> {
     module_account::<ProverIncentives<S>>()
 }
 
+/// The provers' reward pool: where Zk-mode settlement pays the provers' share.
+fn prover_pool() -> TokenHolder<S> {
+    ProverIncentives::<S>::default().reward_pool()
+}
+
 fn sponsor_account() -> TokenHolder<S> {
     module_account::<FeeSponsor<S>>()
 }
@@ -167,6 +172,7 @@ fn holders() -> Vec<TokenHolder<S>> {
         bank_account(),
         registry_account(),
         prover_account(),
+        prover_pool(),
         sponsor_account(),
     ]);
     holders
@@ -1002,12 +1008,15 @@ fn operator_mode_pays_the_reward_address() {
     );
     assert_eq!(consumption.base_fee_value().amount(), amt(200));
     assert_eq!(sel(&mut runner, OP), 180);
-    assert_eq!(bal(&mut runner, prover_account(), None), 0);
+    assert_eq!(bal(&mut runner, prover_pool(), None), 0);
 }
 
+/// Wrap-up B R1: in Zk mode the provers' share goes to the reward pool, never to the bonds'
+/// account, whose balance stays the sum of the bonds.
 #[test]
-fn zk_mode_pays_the_prover_account() {
+fn zk_mode_pays_the_prover_reward_pool() {
     let mut runner = runner();
+    let bonds = bal(&mut runner, prover_account(), None);
     run(
         &mut runner,
         U,
@@ -1016,7 +1025,8 @@ fn zk_mode_pays_the_prover_account() {
         false,
         zk(),
     );
-    assert_eq!(bal(&mut runner, prover_account(), None), 180);
+    assert_eq!(bal(&mut runner, prover_pool(), None), 180);
+    assert_eq!(bal(&mut runner, prover_account(), None), bonds);
     assert_eq!(sel(&mut runner, OP), 0);
     assert_supply_is_the_sum(&mut runner);
 }
@@ -1209,7 +1219,7 @@ fn burn_percentages_zero_and_one_hundred() {
         let recipient = if mode == operator() {
             user(OP)
         } else {
-            prover_account()
+            prover_pool()
         };
         for (burn, paid, burned) in [(0u8, 200u128, 0u128), (100, 0, 200)] {
             let mut runner = runner_with_burn(burn);
@@ -1775,7 +1785,7 @@ fn a_settle_with_a_missing_recipient_writes_nothing() {
 
 #[test]
 fn the_prover_is_paid_from_the_bank_account() {
-    for (mode, recipient) in [(operator(), user(OP)), (zk(), prover_account())] {
+    for (mode, recipient) in [(operator(), user(OP)), (zk(), prover_pool())] {
         let mut runner = runner();
         bond_in_the_bank(&mut runner, 700);
         let supply0 = supply(&mut runner, None);
@@ -2024,7 +2034,7 @@ fn burn_accounting(mode: OperatingMode) {
     let recipient = if mode == operator() {
         user(OP)
     } else {
-        prover_account()
+        prover_pool()
     };
     assert_eq!(bal(&mut runner, recipient, None), rewards);
     assert_eq!(bal(&mut runner, bank_account(), None), tips);
@@ -2107,7 +2117,7 @@ proptest! {
             prop_assert_eq!(bal(&mut runner, user(T), Some(tok())), treasury_paid);
             prop_assert_eq!(bal(&mut runner, user(SEQ), Some(tok())), sequencer_paid);
             prop_assert_eq!(bal(&mut runner, user(OP), None), operator_paid);
-            prop_assert_eq!(bal(&mut runner, prover_account(), None), prover_paid);
+            prop_assert_eq!(bal(&mut runner, prover_pool(), None), prover_paid);
         }
         prop_assert_eq!(supply(&mut runner, None), supplies0[0] - burned);
         prop_assert_eq!(supply(&mut runner, Some(tok())), supplies0[1]);

@@ -1,7 +1,8 @@
-//! The runtime call codec on a test runtime that holds every Phase 6 Part A module with its real
-//! types (accounts, bank, fee parameters, governance, operating mode, operator incentives, prover
-//! incentives, sequencer registry, uniqueness): `{Runtime}Call` (`DispatchCall`) and its
-//! `CallMessage`s. To add a module (Part B), add a line to the `runtime!` list below.
+//! The runtime call codec on a test runtime that holds every Phase 6 module of Parts A and B with
+//! its real types (accounts, bank, fee parameters, fee sponsor, fee tokens, governance, operating
+//! mode, operator incentives, price oracle, prover incentives, sequencer registry, uniqueness):
+//! `{Runtime}Call` (`DispatchCall`) and its `CallMessage`s. To add a module, add a line to the
+//! `runtime!` list below, its `use` line and its path dependency in `fuzz/Cargo.toml`.
 //!
 //! - borsh, against an independent oracle: a value decodes exactly when the first byte is the
 //!   discriminant of a module that has calls (read from its `ModuleInfo`) and the rest decodes,
@@ -64,9 +65,12 @@ macro_rules! runtime {
 use selendra_accounts::Accounts;
 use selendra_bank::Bank;
 use selendra_fee_params::FeeParamsModule;
+use selendra_fee_sponsor::FeeSponsor;
+use selendra_fee_tokens::FeeTokens;
 use selendra_governance::Governance;
 use selendra_operating_mode::OperatingModeModule;
 use selendra_operator_incentives::OperatorIncentives;
+use selendra_price_oracle::PriceOracle;
 use selendra_prover_incentives::ProverIncentives;
 use selendra_sequencer_registry::SequencerRegistry;
 use selendra_uniqueness::Uniqueness;
@@ -81,6 +85,9 @@ runtime! {
     (operator_incentives, OperatorIncentives, OperatorIncentives),
     (prover_incentives, ProverIncentives, ProverIncentives),
     (operating_mode, OperatingMode, OperatingModeModule),
+    (price_oracle, PriceOracle, PriceOracle),
+    (fee_tokens, FeeTokens, FeeTokens),
+    (fee_sponsor, FeeSponsor, FeeSponsor),
 }
 
 /// Uniqueness has no calls: its message type is uninstantiable, so its tag never decodes.

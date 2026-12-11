@@ -5,7 +5,8 @@
 //!   may act as the address (`true`) or may not (`false`, a revocation). A pair with no entry
 //!   is governed by the admission rule below.
 //! - **Admission** ([`Accounts::resolve_sender`]): the address a transaction runs as. Without an
-//!   address override the credential's default address ([`AccountAddress::default_for`]) is the
+//!   address override the credential's default address
+//!   ([`AccountAddress::default_for`](selendra_modules_api::AccountAddress::default_for)) is the
 //!   sender, unless an explicit `false` entry revoked it. With an override the sender is the
 //!   override, and only an explicit `true` entry admits it. The rule does not depend on
 //!   [`Accounts::mappings_enabled`]: the flag only gates the calls below.

@@ -14,9 +14,7 @@ use crate::capabilities::{
     SequencerAuthorization, SequencerRemuneration, SettleOutcome, Settlement,
     SpecAggregatedProofPublicData, TipTo, TransactionAuthorizer,
 };
-use crate::transaction::{
-    AuthenticatedTransactionData, AuthorizationData, SequencerReward, TransactionConsumption,
-};
+use crate::transaction::{AuthenticatedTransactionData, AuthorizationData, TransactionConsumption};
 use crate::{
     Amount, CallTarget, Context, ConversionRate, Gas, InfallibleKernelStateAccessor,
     InfallibleKernelStateReader, InfallibleStateAccessor, OperatingMode, SequencerType, Spec,
@@ -44,7 +42,6 @@ use crate::{
 ///   override if [`allow_override`](Self::allow_override) allowed it for that credential; a
 ///   non-malleable hash marked attempted is not unique any more;
 /// - [`SequencerAuthorization`]/[`SequencerRemuneration`]: one preferred sequencer, if set;
-///   rewards are recorded;
 /// - [`ProofProcessor`]: every proof is rejected (`PreconditionNotMet`).
 #[derive(Debug, Clone)]
 pub struct MockCapabilities<S: Spec> {
@@ -57,7 +54,6 @@ pub struct MockCapabilities<S: Spec> {
     preferred_sequencer: Option<<S::Da as DaSpec>::Address>,
     prover_rewards: BTreeMap<Option<TokenId>, Amount>,
     settlements: Vec<Settlement>,
-    sequencer_rewards: Vec<(<S::Da as DaSpec>::Address, Amount)>,
     returned_escrow: Vec<(<S::Da as DaSpec>::Address, Amount, Rewards)>,
 }
 
@@ -73,7 +69,6 @@ impl<S: Spec> Default for MockCapabilities<S> {
             preferred_sequencer: None,
             prover_rewards: BTreeMap::new(),
             settlements: Vec::new(),
-            sequencer_rewards: Vec::new(),
             returned_escrow: Vec::new(),
         }
     }
@@ -182,11 +177,6 @@ impl<S: Spec> MockCapabilities<S> {
         &self.settlements
     }
 
-    /// The sequencer rewards (or refunds) paid so far, in order.
-    pub fn sequencer_rewards(&self) -> &[(<S::Da as DaSpec>::Address, Amount)] {
-        &self.sequencer_rewards
-    }
-
     /// The escrows returned to sequencers so far, in order: the sequencer, the initial escrow
     /// and its batch's rewards.
     pub fn returned_escrow(&self) -> &[(<S::Da as DaSpec>::Address, Amount, Rewards)] {
@@ -211,6 +201,26 @@ impl<S: Spec> MockCapabilities<S> {
         self.balances.insert((payer, token), left);
         self.reserved.insert((payer, token), reserved);
         Ok(())
+    }
+
+    /// The real enforcer's rule: the transaction's gas limit, valued at `gas_price`, must be at
+    /// most the reservation's funds (a value that overflows is refused too).
+    fn check_gas_limit(
+        tx: &AuthenticatedTransactionData<S>,
+        gas_price: <S::Gas as Gas>::Price,
+        reservation: &GasReservation<S>,
+    ) -> anyhow::Result<()> {
+        let Some(gas_limit) = tx.0.gas_limit else {
+            return Ok(());
+        };
+        match gas_limit.checked_value(gas_price) {
+            Some(value) if value <= reservation.funds() => Ok(()),
+            Some(value) => anyhow::bail!(
+                "the gas limit costs {value}, above the funds {}",
+                reservation.funds()
+            ),
+            None => anyhow::bail!("the gas limit's value overflows"),
+        }
     }
 
     fn sender(&self, auth_data: &AuthorizationData<S>) -> anyhow::Result<S::Address> {
@@ -255,6 +265,7 @@ impl<S: Spec> GasEnforcer<S> for MockCapabilities<S> {
         let reserved = tx.0.max_fee;
         let reservation = GasReservation::new(payer, token, reserved, rate, gas_price)
             .ok_or_else(|| anyhow::anyhow!("{reserved} converted to SEL overflows"))?;
+        Self::check_gas_limit(tx, gas_price, &reservation)?;
         match reservation.payer() {
             FeePayer::Account(payer) => self.reserve(*payer, token, reserved)?,
             FeePayer::Sponsorship { id, .. } => {
@@ -287,6 +298,7 @@ impl<S: Spec> GasEnforcer<S> for MockCapabilities<S> {
             gas_price,
         )
         .ok_or_else(|| anyhow::anyhow!("{reserved} converted to SEL overflows"))?;
+        Self::check_gas_limit(tx, gas_price, &reservation)?;
         self.reserve(*sender, None, reserved)?;
         Ok(reservation)
     }
@@ -447,16 +459,6 @@ impl<S: Spec> SequencerAuthorization<S> for MockCapabilities<S> {
 }
 
 impl<S: Spec> SequencerRemuneration<S> for MockCapabilities<S> {
-    fn reward_sequencer_or_refund<A: InfallibleStateAccessor + InfallibleKernelStateAccessor>(
-        &mut self,
-        sequencer: &<S::Da as DaSpec>::Address,
-        _sequencer_rollup_address: &S::Address,
-        reward: SequencerReward,
-        _state: &mut A,
-    ) {
-        self.sequencer_rewards.push((*sequencer, reward.amount()));
-    }
-
     fn preferred_sequencer(
         &self,
         _state: &mut impl InfallibleStateAccessor,

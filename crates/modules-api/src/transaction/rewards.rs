@@ -1,6 +1,15 @@
-//! What a transaction's fees pay: [`TransactionConsumption`], split into the prover's reward
-//! ([`ProverReward`]), the sequencer's ([`SequencerReward`]) and the refund
+//! What a transaction's gas meter consumed: [`TransactionConsumption`], split into the base fee's
+//! value ([`ProverReward`]), the priority fee's ([`SequencerReward`]) and the funds left
 //! ([`RemainingFunds`]).
+//!
+//! **These are SEL meter values, not what is paid.** The names are upstream's. For a transaction
+//! paid in a fee token they are SEL amounts the token's payment does not equal, and even in SEL
+//! the burn, the rounding and the tip's destination decide what moves. What is paid is
+//! [`GasReservation::settlement`](crate::capabilities::GasReservation::settlement) and the
+//! [`SettleOutcome`](crate::capabilities::SettleOutcome) it gives: pay from those. Never add
+//! [`priority_fee`](TransactionConsumption::priority_fee) to `Rewards` directly: a registered
+//! sequencer's tip reaches `Rewards` through the `SettleOutcome`, and the forced path's tip goes
+//! back to the payer.
 //!
 //! These values move tokens (the capabilities pay them out, Phase 5 S11 and Phase 6), so they
 //! can only be computed from a transaction's gas meter: their fields are private, the reward
@@ -207,35 +216,39 @@ impl<GU: Gas> TransactionConsumption<GU> {
         self.gas_price
     }
 
-    /// The base fee's value in gas tokens: the prover's reward.
+    /// The base fee's value in gas tokens (SEL): what the meter charged for the base fee, not what
+    /// is paid to the provers (see [`TransactionConsumption`]).
     pub const fn base_fee_value(&self) -> ProverReward {
         ProverReward(self.base_fee_value)
     }
 
-    /// The priority fee: the sequencer's reward.
+    /// The priority fee, in SEL: what the meter computed as the tip, not what is paid. Never add
+    /// it to `Rewards` directly: the `SettleOutcome` carries the tip that is paid.
     pub const fn priority_fee(&self) -> SequencerReward {
         SequencerReward(self.priority_fee)
     }
 
-    /// The funds left: refunded to the payer.
+    /// The funds the meter left, in SEL: not what is refunded (the refund is the settlement's,
+    /// and is in the fee token for a fee-token payer).
     pub const fn remaining_funds(&self) -> RemainingFunds {
         RemainingFunds(self.remaining_funds)
     }
 }
 
-/// The prover's reward: a transaction's base fee value
-/// ([`TransactionConsumption::base_fee_value`]).
+/// A transaction's base fee value in SEL ([`TransactionConsumption::base_fee_value`]): the SEL
+/// meter value upstream calls the prover's reward. What is paid is the settlement's.
 #[derive(Copy, Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ProverReward(Amount);
 
-/// The funds a transaction did not spend, refunded to its payer
-/// ([`TransactionConsumption::remaining_funds`]).
+/// The SEL funds the meter did not spend ([`TransactionConsumption::remaining_funds`]); what is
+/// refunded to the payer is the settlement's.
 #[derive(Copy, Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct RemainingFunds(Amount);
 
-/// The sequencer's reward: a transaction's priority fee
-/// ([`TransactionConsumption::priority_fee`]), or the sum of several
-/// ([`accumulate`](Self::accumulate)).
+/// A transaction's priority fee in SEL ([`TransactionConsumption::priority_fee`]), or the sum of
+/// several ([`accumulate`](Self::accumulate)): the SEL meter value upstream calls the
+/// sequencer's reward. What is paid is the `SettleOutcome`'s; never add the priority fee to
+/// `Rewards` directly.
 ///
 /// Upstream's also decoded (borsh and serde), so a value could be built from any bytes.
 #[derive(Copy, Debug, Clone, PartialEq, Eq, serde::Serialize)]

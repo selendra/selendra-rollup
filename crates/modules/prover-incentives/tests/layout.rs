@@ -4,11 +4,16 @@
 mod common;
 
 use common::*;
+use selendra_bank::TokenHolder;
+use selendra_interface::reexports::digest::Digest;
 use selendra_modules_api::StateItem;
 use selendra_modules_api::test_utils::{
     assert_call_tags, assert_consensus_roundtrip, assert_module_layout,
 };
-use selendra_prover_incentives::{CallMessage, Event, ProverIncentives, ProverIncentivesError};
+use selendra_prover_incentives::{
+    CallMessage, Event, ProverIncentives, ProverIncentivesError, REWARD_POOL, REWARD_POOL_DOMAIN,
+};
+use selendra_state::StateHasher;
 
 fn hex(text: &str) -> Vec<u8> {
     (0..text.len())
@@ -211,4 +216,25 @@ fn error_details() {
 selendra_modules_api::consensus_roundtrip_tests! {
     call_message_round_trips: CallMessage,
     event_round_trips: Event<S>,
+}
+
+/// Wrap-up B R1: `REWARD_POOL` is `SHA-256("SELENDRA/prover-reward-pool/v1")` and its string,
+/// computed independently (Python's `hashlib` and the BIP-350 reference bech32m encoder), and
+/// it is not the bonds' account.
+#[test]
+fn reward_pool_known_answer() {
+    let hashed: [u8; 32] = StateHasher::digest(REWARD_POOL_DOMAIN).into();
+    assert_eq!(REWARD_POOL_DOMAIN, b"SELENDRA/prover-reward-pool/v1");
+    assert_eq!(REWARD_POOL.as_bytes(), &hashed);
+    assert_eq!(
+        hex("00b1575ad003f96c52f5f74a91b32130e274bf15cda22522049a7576e9ebaec2"),
+        hashed
+    );
+    assert_eq!(
+        REWARD_POOL.to_string(),
+        "derived_1qzc4wkksq0ukc5h47a9frvepxr38f0c4ek3z2gsynf6hd60t4mpq2lvp08"
+    );
+    let module = ProverIncentives::<S>::default();
+    assert_eq!(module.reward_pool(), TokenHolder::Derived(REWARD_POOL));
+    assert_ne!(module.reward_pool(), module.account());
 }

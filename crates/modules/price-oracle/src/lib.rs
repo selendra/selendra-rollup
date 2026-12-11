@@ -28,12 +28,16 @@
 //!   every token at once. Governance keeps the bands plausible ([`CallMessage::SetFeedConfig`])
 //!   as markets move. A price outside its band is stored but unusable until an in-band one
 //!   arrives.
+//! - **The band does not bound `conf`.** A source can also widen a price's `conf` up to the
+//!   feed's `max_conf_bps` (a wider one is unusable). `conf` moves the rate against the payer
+//!   only, never in the payer's favour, so it is bounded by each payer's `max_fee`, not by the
+//!   band.
 //! - **The max change is per update.** A source that updates repeatedly can walk the price by
 //!   `max_change_bps` each time, many times in a block. The breaker guards against typos and
 //!   sudden jumps, not against a walk inside the band. A drop is never more than 100%, so
 //!   `max_change_bps = 10_000` never trips on a drop.
 //! - **Staleness counts rollup heights**, not time, until chain time exists (Phase 8 and 11;
-//!   S14 adds Pyth's `publish_time`).
+//!   the Pyth sub-phase adds Pyth's `publish_time`).
 //!
 //! Selendra's own module: nothing in upstream corresponds to it (`docs/provenance.md`).
 

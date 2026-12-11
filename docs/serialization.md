@@ -921,7 +921,7 @@ compressed key and `r ‖ s`, low-S) in borsh, `0x` + lowercase hex in JSON (ups
   counted and whose refund it corrects). `FeeEnforcer` (`selendra-capabilities`) settles in
   SEL (the base share burned by the fee parameters' percentage, `reward = (100 - burn)% of
   base` rounded down and `burned = base - reward`, the rest to the operator's reward address
-  or the prover module's account; the SEL tip stays in the bank's account for the batch's
+  or the provers' reward pool (`prover_incentives`' `REWARD_POOL`, apart from the bonds); the SEL tip stays in the bank's account for the batch's
   rewards) and in a fee token (the whole base share to the `fee_tokens` treasury, the tip to the
   sequencer's address in the token; no SEL moves and nothing is burned). The burn happens at
   settlement: Phase 8's proof rewards must not burn again. Every error `settle` finds by its checks
@@ -1450,6 +1450,9 @@ Holds `governance`.
 |---|---|---|---|
 | 0 | `reward_address` | user | the address the operator's rewards are paid to (`S::Address`) |
 
+In Operator mode `FeeEnforcer::settle` (`selendra-capabilities`) pays the operator's share of the SEL base
+fee to this address; Phase 8 must not pay it again.
+
 | Tag | Call | JSON |
 |---|---|---|
 | 0 | `UpdateRewardAddress { new_reward_address }` | `{"update_reward_address": {"new_reward_address": "sel1…"}}` |
@@ -1474,7 +1477,11 @@ Call 1 is the governance admin's override (lost or stolen key, typo): the sender
 
 Holds `bank` (and so `governance`). Registration only; proof processing, rewards and penalties are
 Phase 8's. All bonds are SEL in the module's own bank account, `TokenHolder::Module(<the module's
-id>)`: it holds exactly the sum of `bonded_provers`.
+id>)`: it holds exactly the sum of `bonded_provers`. The provers' rewards are not held there: in
+Zk mode the fee enforcer pays the provers' share of the SEL base fee into the reward pool,
+`TokenHolder::Derived(REWARD_POOL)` (`derived_1qzc4wkksq0ukc5h47a9frvepxr38f0c4ek3z2gsynf6hd60t4mpq2lvp08`),
+`REWARD_POOL` = `SHA-256("SELENDRA/prover-reward-pool/v1")`; Phase 8's proof rewards are paid from
+it.
 
 | Item | Name | Namespace | Key → value |
 |---|---|---|---|
@@ -1624,11 +1631,13 @@ borsh: the tag, then the fields in order.
   `breaker_tripped`, `stale` (`height − updated_at > max_age_heights`, saturating), `confidence_too_wide`
   (`conf × 10 000 > max_conf_bps × price`), `outside_band` (the price and the band's bounds brought
   to the smaller exponent in 256 bits; `min ≤ price ≤ max`; an overflow counts as outside).
-- **Accepted risks**: each payer is bounded by their signed `max_fee`; the chain by the bands (a
+- **Accepted risks**: a source can also widen `conf` up to `max_conf_bps`, which the band does not
+  bound: it moves the rate against the payer only (bounded by each `max_fee`), never in the
+  payer's favour; each payer is bounded by their signed `max_fee`; the chain by the bands (a
   compromised source moves a usable price only within `[min, max]`, for each of the two feeds a
   rate uses); the max change is per update, so a repeating source can walk the price inside the
   band (it guards typos and jumps; a drop never exceeds 100%, so `max_change_bps = 10000` never
-  trips on a drop); staleness counts heights until chain time exists (Phase 8 and 11; S14 for
+  trips on a drop); staleness counts heights until chain time exists (Phase 8 and 11; the Pyth sub-phase for
   Pyth's `publish_time`).
 - **Events** (borsh: tags 0 to 4): `FeedRegistered { feed_id, config }`, `FeedConfigUpdated
   { feed_id, config }`, `PriceUpdated { feed_id, price }`, `CircuitBreakerTripped { feed_id,
@@ -1761,8 +1770,11 @@ borsh: the tag, then the fields in order. `token` is `null` for SEL (`Some(SEL's
 on an unknown sponsorship fails `unknown_sponsorship`, on a closed one `closed`. The deposit of a
 creation may be 0, a `Deposit` or `Withdraw` needs at least 1; managers choose who is
 sponsored and for what, within the owner's terms: they can let the budget be spent on fees, and
-through a sequencer they collude with they can collect at most the tips the owner's cap allows
-(none with a cap of 0), but they never move the budget, and only the owner changes the terms; a
+they never move the budget. What bounds a manager is the budget, the per-transaction policy and
+the account limits; the tip cap bounds only the tips, and a manager colluding with the operator (or
+whoever controls its reward address) can direct the budget to it: besides the tips the cap allows
+(none with a cap of 0), in Operator mode the operator earns the unburned base share of every
+sponsored fee. Only the owner changes the terms; a
 manager can resume a sponsorship the owner paused (`SetManagers` is what stops a manager); `Withdraw` works while paused or expired, and takes only the unreserved
 budget (`insufficient_budget`); `Close` pays the budget to the owner and is permanent.
 `Pause` and `Resume` fail `already_paused` and `not_paused` when they change nothing. A creation
