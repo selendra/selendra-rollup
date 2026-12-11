@@ -2831,6 +2831,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "selendra-fee-sponsor"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "arbitrary",
+ "borsh",
+ "proptest",
+ "schemars 1.2.3",
+ "selendra-bank",
+ "selendra-fee-sponsor",
+ "selendra-fee-tokens",
+ "selendra-governance",
+ "selendra-interface",
+ "selendra-modules-api",
+ "selendra-price-oracle",
+ "selendra-state",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "selendra-fee-tokens"
 version = "0.1.0"
 dependencies = [

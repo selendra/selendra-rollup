@@ -106,7 +106,11 @@ pub enum FeePayer<S: Spec> {
 /// [`new`](Self::new) from the getters, is the responsibility of the enforcer and the state
 /// transition function: the holder of the `GasEnforcer` is trusted, as the callers of
 /// `Bank::transfer_from` are.
-#[must_use = "settle the reservation on every path, including a failed pre-execution charge"]
+///
+/// Settle it on every path unless the state it was reserved on was reverted: a failed
+/// pre-execution charge whose writes were kept (the reservation's too) still needs its
+/// settlement, while one whose phase was reverted took no funds, so there is nothing to settle.
+#[must_use = "settle the reservation unless the state it was reserved on was reverted"]
 #[derive(Debug, PartialEq, Eq)]
 pub struct GasReservation<S: Spec> {
     payer: FeePayer<S>,

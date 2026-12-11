@@ -719,7 +719,7 @@ module crate pins its row (`test_utils::assert_module_layout`).
 | 9 | `operating_mode` | `selendra-operating-mode` | 6 |
 | 10 | `price_oracle` | `selendra-price-oracle` | 6 |
 | 11 | `fee_tokens` | `selendra-fee-tokens` | 6 |
-| 12 | `fee_sponsor` | `selendra-fee-sponsor` | 6 (Part B) |
+| 12 | `fee_sponsor` | `selendra-fee-sponsor` | 6 |
 | 13 | `chain_state` | reserved | 8 |
 | 14 | `blob_storage` | reserved | 8 |
 | 15 | `evm` | reserved | 7 |
@@ -1686,6 +1686,100 @@ borsh: the tag, then the fields in order. Every call is the admin's (`not_admin`
   "count_corrupt" | "not_a_fee_token" | "disabled" | "token_price" | "sel_price" |
   "rate_out_of_range" | "bank" | "oracle" | "state", …}`; `token_price` and `sel_price` carry the
   oracle's error as `cause`.
+
+### `fee_sponsor` (12)
+
+Holds `bank` and `fee_tokens`. Many concurrent sponsorships, each a deposited budget that pays the
+fees of the transactions it covers (a transaction names its sponsorship in
+`TxDetails::fee_sponsorship`). No genesis configuration (`()`).
+
+| Item | Name | Namespace | Key → value |
+|---|---|---|---|
+| 0 | `sponsorships` | user | `SponsorshipId` → `Sponsorship` |
+| 1 | `budgets` | user | `SponsorshipId` → `Amount` (its own item: written twice per transaction) |
+| 2 | `managers` | user | `SponsorshipId` → at most 8 addresses (missing: none) |
+| 3 | `payees` | user | `SponsorshipId/address` → `()` (an empty value; present means listed) |
+| 4 | `targets` | user | `SponsorshipId/module:n` → `()` |
+| 5 | `usage` | user | `SponsorshipId/address` → `Usage` |
+| 6 | `next_index` | user | owner address → `u64`: how many sponsorships it created |
+
+- **Id**: `SHA-256("SELENDRA/sponsorship-id/v1" ‖ borsh(owner) ‖ index as u64 LE)`, `index` the
+  owner's own counter (`next_index`). Known answer (Python `hashlib`): the owner `sel1…` of 28
+  bytes `0x02` (borsh: a `0` tag byte then the 28 bytes), index 0, is
+  `701dad0f68ec8cdd98a23e75b738fca1adc4cf2ee583d9e9aa18fec898405e42`. The hash is metered.
+- **Types** (borsh, all fields in order): `PayeeRule` (`All` = 0, `Listed` = 1); `TxPolicy`
+  `{ max_fee: u128, max_priority_fee_bips: u64, max_gas_price: Option<price>, gas_limit:
+  Option<gas> }`; `AccountLimits { max_txs: u32, max_fee: u128, period_heights: u64 }`; `Terms
+  { payees, policy, account_limits: Option, expires_at: Option<u64> }`; `Sponsorship { owner,
+  token: Option<TokenId>, terms, paused, closed }`; `Usage { period_start: u64, txs: u32, fees:
+  u128 }`. JSON: the fields, unknown fields rejected, an `Option` may be `null` but not missing.
+- **Placeholders**: at most 8 managers, 32 entries per call, a tip cap of at most 10 000 bips.
+- **Terms' checks**: `policy.max_fee > 0`, `max_priority_fee_bips <= 10 000` (`0`: no tips),
+  every part of the account limits at least 1, `expires_at` above the current height.
+
+| Tag | Call | Who |
+|---|---|---|
+| 0 | `CreateSponsorship { token, terms, targets, managers, deposit }` | anyone (the owner) |
+| 1 | `AddPayees { sponsorship_id, payees }` | owner, managers |
+| 2 | `RemovePayees { sponsorship_id, payees }` | owner, managers |
+| 3 | `AddTargets { sponsorship_id, targets }` | owner, managers |
+| 4 | `RemoveTargets { sponsorship_id, targets }` | owner, managers |
+| 5 | `UpdateTerms { sponsorship_id, terms }` | owner |
+| 6 | `SetManagers { sponsorship_id, managers }` | owner |
+| 7 | `Deposit { sponsorship_id, amount }` | anyone |
+| 8 | `Withdraw { sponsorship_id, amount }` | owner |
+| 9 | `Pause { sponsorship_id }` | owner, managers |
+| 10 | `Resume { sponsorship_id }` | owner, managers |
+| 11 | `Close { sponsorship_id }` | owner |
+
+borsh: the tag, then the fields in order. `token` is `null` for SEL (`Some(SEL's id)` is
+`sel_is_implicit`) or a token listed in `fee_tokens` (`not_a_fee_token`); it is fixed. Every call
+on an unknown sponsorship fails `unknown_sponsorship`, on a closed one `closed`. The deposit of a
+creation may be 0, a `Deposit` or `Withdraw` needs at least 1; managers choose who is
+sponsored and for what, within the owner's terms: they can let the budget be spent on fees, and
+through a sequencer they collude with they can collect at most the tips the owner's cap allows
+(none with a cap of 0), but they never move the budget, and only the owner changes the terms; a
+manager can resume a sponsorship the owner paused (`SetManagers` is what stops a manager); `Withdraw` works while paused or expired, and takes only the unreserved
+budget (`insufficient_budget`); `Close` pays the budget to the owner and is permanent.
+`Pause` and `Resume` fail `already_paused` and `not_paused` when they change nothing. A creation
+with the same manager twice fails `duplicate_manager`.
+
+- **Held tokens**: the tokens of every budget sit in the module's bank account
+  (`TokenHolder::Module`). Invariant: per token, that account's balance is the sum of the budgets.
+- **`reserve(&SponsoredTx, state)`** (for the gas enforcer), checks in this order, before any
+  write: the sponsorship exists, is not closed, not paused (`paused`), and `height < expires_at`
+  (`expired`); `fee_token` is the sponsorship's token (`token_mismatch`); the policy, inclusive:
+  `max_fee` (`max_fee_above_policy`), the tip (`tip_above_cap`), the gas price per dimension
+  (`gas_price_above_policy`), the gas limit (`gas_limit_required`, `gas_limit_above_policy`); the
+  target is listed (`target_not_allowed`), then for `Listed` payees the sender (`not_a_payee`);
+  the account limits (a period over at `height >= period_start + period_heights`, an overflowing
+  sum is not over, starts again at `height`; `tx_limit_reached`, `account_fee_limit_reached`);
+  the budget (`budget_exhausted`). It then moves `max_fee` from the module's account to the
+  bank's (`reserve_from`) and writes the budget and the usage. No event.
+- **`refund(sponsorship, sender, refund, state)`** reads the state again: open, the tokens return
+  to the module's account and the budget grows; closed, they go to the owner. Only if the account
+  limits are set, the sender's usage `fees` fall by `refund` (saturating), `txs` stays; with the
+  limits off `reserve` counted nothing, so the entry is left alone (the one case not corrected:
+  limits the owner turned on by the sponsored transaction itself). A zero refund succeeds; an unknown id is
+  `unknown_sponsorship` (corrupt state). No event.
+- **Reads**: `sponsorship`, `budget`, `managers`, `is_payee`, `is_target`, `usage`, `next_index`.
+- **Events** (borsh tags 0 to 11): `SponsorshipCreated { sponsorship_id, owner, token, terms,
+  targets, managers, budget }`, `PayeesAdded`, `PayeesRemoved`, `TargetsAdded`, `TargetsRemoved`,
+  `TermsUpdated`, `ManagersSet`, `Deposited { …, depositor, amount, budget }`, `Withdrawn { …,
+  amount, budget }`, `Paused`, `Resumed`, `SponsorshipClosed { sponsorship_id, refunded }`.
+- **Notes**: `CallTarget::Module` is module-wide, so a module that dispatches nested calls must
+  not be listed; with `All` payees an attacker can use many accounts, so the budget is the only
+  real bound; the tip cap stops a payee colluding with a sequencer from turning `max_fee` into a
+  tip.
+- **Errors**: `{"error_code": "not_owner" | "not_owner_or_manager" | "unknown_sponsorship" |
+  "closed" | "paused" | "already_paused" | "not_paused" | "expired" | "expiry_in_past" |
+  "sel_is_implicit" | "not_a_fee_token" | "token_mismatch" | "zero_policy_max_fee" |
+  "tip_cap_too_high" | "zero_max_txs" | "zero_account_max_fee" | "zero_period" |
+  "duplicate_manager" | "zero_amount" | "insufficient_budget" | "max_fee_above_policy" |
+  "tip_above_cap" | "gas_price_above_policy" | "gas_limit_required" | "gas_limit_above_policy" |
+  "target_not_allowed" | "not_a_payee" | "tx_limit_reached" | "account_fee_limit_reached" |
+  "budget_exhausted" | "budget_overflow" | "budget_missing" | "index_overflow" | "id_taken" |
+  "bank" | "fee_tokens" | "state", …}`.
 
 ## Checking
 
