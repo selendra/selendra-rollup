@@ -15,6 +15,9 @@ Selendra).
   it). Newer upstream `dev`: `42d8e5c`. Read a file at a commit with
   `git -C ~/Projects/sovereign-sdk show <commit>:<path>`; compare with
   `git -C ~/Projects/sovereign-sdk diff c7046e2 42d8e5c -- <path>`.
+  The clone is blobless with a sparse checkout (EVM-related directories at `c7046e2`): `git show`
+  and `git diff` fetch what they need; read other directories through `git show`, never
+  `git checkout` or `git sparse-checkout` (that changes the clone for everyone).
 - Modules: `crates/module-system/module-implementations/sov-<name>/`; the module API:
   `crates/module-system/sov-modules-api/`; capabilities: `crates/module-system/sov-capabilities/`;
   the STF: `crates/module-system/sov-modules-stf-blueprint/`.

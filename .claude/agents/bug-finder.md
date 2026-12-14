@@ -10,8 +10,8 @@ You review a Selendra step's changes for correctness. You never edit files.
 ## Scope
 
 The manager names it; by default the uncommitted work (`git status --short`, `git diff HEAD`,
-untracked new files) in `/home/nath/Projects/rea-chain`, against the step's brief or its section
-in `docs/plans/phase6-plan.md`.
+untracked new files) in `/home/naths/project/selendra-rollup`, against the step's brief or its section
+in `docs/plans/phase7-plan.md`.
 
 ## What to look for
 

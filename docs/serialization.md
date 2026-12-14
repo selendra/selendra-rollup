@@ -21,7 +21,7 @@ Every value has exactly **one** accepted byte string. Decoders reject everything
 the fuzz targets check it: whenever decoding succeeds, re-encoding must give back the input.
 
 - Fixed-size types encode as raw bytes with no length prefix: `Address` (28), `EthereumAddress` (20),
-  `Ed25519PublicKey` (32), `EthereumPublicKey` (33, compressed SEC1), signatures (64), `CodeCommitmentHash` (32), `StorageRoot` (64).
+  `Ed25519PublicKey` (32), `EthereumPublicKey` (33, compressed SEC1), signatures (64), `CodeCommitmentHash` (32), `StorageRoot` (64), `Word` (32) and `EvmHash` (32).
 - Decoding validates: public keys must be valid curve points in their canonical encoding
   (ed25519 keys must also not be of small order, or anyone could sign for them); secp256k1
   signatures must be low-S; ed25519 signatures must have a canonical `R` (`y < p`, no sign bit
@@ -1059,6 +1059,45 @@ version, `chainId` = the chain ID, `salt` = the runtime commitment; Ethereum RLP
 **Test support** (`test-utils`): `MockCapabilities` implements every capability over in-memory
 maps (and `HasCapabilities`, for runtimes overriding one capability); `TestUser` (with `native`)
 signs native transactions and gives the account the authenticator assigns them.
+
+### EVM types (Phase 7)
+
+`selendra-evm` (S1). The EVM's base types, newtypes with their own encodings (nothing of revm's
+or alloy's is serialized). Each is a consensus type with a borsh round-trip proptest; the
+log, receipt, header, block environment and account record types are defined by the steps that
+store them (S3, S4, S9), from these. JSON hex is `0x` and lowercase digits, exactly 64 for a
+fixed 32-byte type, and the decoders reject anything else (no prefix, uppercase, odd or wrong
+length).
+
+| Type | Holds | borsh | JSON |
+|---|---|---|---|
+| `Word` | a 256-bit EVM word (a storage slot or value) | 32 bytes, **big-endian** | `0x` + 64 lowercase digits |
+| `EvmHash` | a keccak-256 hash (of code, a block, a transaction) | 32 bytes | `0x` + 64 lowercase digits |
+| `StorageKey` | `{ address: EthereumAddress, slot: Word }`, the `account_storage` key | 52 bytes: address (20) then slot (32) | `{"address": "0x…", "slot": "0x…"}`, no unknown fields; the address accepts EIP-55 |
+| `Code` | the raw bytecode of a deployed contract | `u32` LE length, then the bytes (the borsh of `SafeVec<u8, 131072>`) | `0x` + lowercase hex |
+| `EvmFork` | the forks Selendra can schedule | one byte: `0` = `Prague`, `1` = `Osaka` (tags never reused) | `"prague"`, `"osaka"` |
+
+- **`Word` is big-endian**, Ethereum's order, rather than the little-endian of Selendra's
+  integers: the keys of one contract's storage (address, then slot) sort by slot value, and the
+  derived order is the numeric one. Conversions to and from `U256` are exact.
+- **`StorageKey`** can be looked up from an address and a slot by reference, without building the
+  key: `BorshCodec` implements `EncodeLike<(&EthereumAddress, &Word), StorageKey>` with the same
+  bytes (tested).
+- **`Code` rules**, enforced by the constructor and by both decoders, so what encodes also
+  decodes: not empty (an account with no code has no entry); at most `MAX_CODE_BYTES` = 131,072
+  bytes (128 KiB, the cap governance may raise the code size limit to, plan D12; the limits of
+  a deployment are smaller and are checked at deployment); not starting with `0xEF` (EIP-3541;
+  EIP-7702 delegation designators, which start with it, are not supported, plan D3). Each has
+  its own error (`CodeError`). A length over the cap is rejected before any allocation (borsh by
+  the `SafeVec`, JSON before decoding the hex). `to_revm` builds revm's `Bytecode` from the raw
+  bytes (`Bytecode::new_raw`), whose jump-table analysis grows with the code: the caller
+  charges for it (S4, per byte).
+- **`EvmFork`** orders chronologically (a later fork is greater) and maps to revm's `SpecId`.
+  An unknown tag or name is rejected.
+- **revm** is pinned exactly (`=43.0.3`) and built without default features: no C backends and no
+  `std`, so native nodes and the guest run the same precompile code. `crates/modules/evm/tests/revm_smoke.rs`
+  checks a contract and every Prague precompile (including the KZG point
+  evaluation and BLS12-381) against known vectors in both builds.
 
 ## Runtime modules
 

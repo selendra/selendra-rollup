@@ -10,13 +10,13 @@ delete anything: if a check fails, report it; the coder or fixer fixes it.
 
 ## Setup
 
-Run every command from `/home/nath/Projects/rea-chain` with:
+Run every command from `/home/naths/project/selendra-rollup` with:
 
 `export PATH=$HOME/.local/share/selendra-udeps/bin:$HOME/.cargo/bin:$PATH`
 
-The shell is a Flatpak sandbox. i686 test binaries cannot run here (seccomp kills them), so the
-32-bit checks only build with `--no-run`. Some commands take minutes; use long timeouts (up to 40
-minutes) and do not interrupt them.
+The machine runs i686 musl binaries (checked 2026-12-14), so the 32-bit checks run their tests:
+`make test32`, plus each module crate with `--no-default-features` (item 9). Some commands take
+minutes; use long timeouts (up to 40 minutes) and do not interrupt them.
 
 ## The checks (run the ones the manager names; "all" means every one, in this order)
 
@@ -28,9 +28,8 @@ minutes) and do not interrupt them.
 6. `make deny`
 7. `make audit`
 8. `make udeps`
-9. 32-bit builds:
-   - the workspace: `cargo test --workspace --exclude rockbound --exclude selendra-db --features "$F" --locked --target i686-unknown-linux-musl --no-run`, where `F=$(make -pn test32 2>/dev/null | grep '^TEST32_FEATURES :=' | sed 's/.*:= //')`;
-   - each module crate and `selendra-modules-api`: `cargo test -p <crate> --no-default-features --locked --target i686-unknown-linux-musl --no-run`.
+9. 32-bit tests: `make test32` (the workspace with `TEST32_FEATURES`, `selendra-state`, and each
+   module crate with `--no-default-features`, all on `i686-unknown-linux-musl`).
 10. Fuzz build: `cd fuzz && RUSTFLAGS="" cargo +nightly fuzz build`.
 
 Redirect long output to a log in the scratchpad or `target/`, then extract only what matters:

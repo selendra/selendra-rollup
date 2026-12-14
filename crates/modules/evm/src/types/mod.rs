@@ -1,0 +1,62 @@
+//! The EVM's base types: [`Word`], [`EvmHash`], [`StorageKey`], [`Code`] and [`EvmFork`], each
+//! with a canonical borsh and JSON encoding (`docs/serialization.md`, "EVM types (Phase 7)").
+
+mod code;
+mod fork;
+mod hash;
+mod storage_key;
+mod word;
+
+pub use code::{Code, CodeError, MAX_CODE_BYTES};
+pub use fork::EvmFork;
+pub use hash::EvmHash;
+pub use storage_key::StorageKey;
+pub use word::Word;
+
+/// What a 32-byte hex type shares: `Debug` and `Display` as `0x` and 64 lowercase digits,
+/// `FromStr` of that canonical form only, and its JSON schema.
+macro_rules! impl_hex32 {
+    ($ty:ident, $schema_name:literal, $what:literal) => {
+        impl ::core::fmt::Display for $ty {
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                ::core::fmt::Display::fmt(&selendra_interface::common::HexHash::new(self.0), f)
+            }
+        }
+
+        impl ::core::fmt::Debug for $ty {
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                ::core::fmt::Display::fmt(self, f)
+            }
+        }
+
+        impl ::core::str::FromStr for $ty {
+            type Err = anyhow::Error;
+
+            /// Requires `0x` and exactly 64 lowercase hex digits: the form `Display` writes.
+            fn from_str(s: &str) -> Result<Self, Self::Err> {
+                selendra_interface::common::HexHash::from_str(s).map(|hash| Self(hash.0))
+            }
+        }
+
+        impl schemars::JsonSchema for $ty {
+            fn schema_name() -> ::std::borrow::Cow<'static, str> {
+                $schema_name.into()
+            }
+
+            fn json_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+                schemars::json_schema!({
+                    "type": "string",
+                    "pattern": "^0x[a-f0-9]{64}$",
+                    "description": $what,
+                })
+            }
+        }
+
+        impl AsRef<[u8]> for $ty {
+            fn as_ref(&self) -> &[u8] {
+                &self.0
+            }
+        }
+    };
+}
+pub(crate) use impl_hex32;

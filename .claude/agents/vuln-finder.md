@@ -12,7 +12,7 @@ same state. You review the step's changes and report vulnerabilities. You never 
 ## Scope
 
 The manager names it; by default the uncommitted work:
-`git -C /home/nath/Projects/rea-chain status --short` and `git diff HEAD`, plus untracked new
+`git -C /home/naths/project/selendra-rollup status --short` and `git diff HEAD`, plus untracked new
 files. Read the surrounding code a change relies on: callers, the traits it implements, the
 state containers, the metered accessors.
 

@@ -12,6 +12,7 @@ members = [
     "crates/modules-api",
     "crates/modules/accounts",
     "crates/modules/bank",
+    "crates/modules/evm",
     "crates/modules/fee-params",
     "crates/modules/fee-sponsor",
     "crates/modules/fee-tokens",
@@ -62,6 +63,7 @@ selendra-accounts = { path = "crates/modules/accounts", default-features = false
 selendra-bank = { path = "crates/modules/bank", default-features = false }
 selendra-capabilities = { path = "crates/capabilities", default-features = false }
 selendra-db = { path = "crates/db", default-features = false }
+selendra-evm = { path = "crates/modules/evm", default-features = false }
 selendra-fee-params = { path = "crates/modules/fee-params", default-features = false }
 selendra-fee-sponsor = { path = "crates/modules/fee-sponsor", default-features = false }
 selendra-fee-tokens = { path = "crates/modules/fee-tokens", default-features = false }
@@ -86,7 +88,10 @@ rockbound = { path = "crates/rockbound" }
 # hashing, EVM) are pinned exactly (`=x.y.z`) and only upgraded deliberately.
 # keccak256 (addresses, secp256k1 message hash) is consensus-critical: exact pin. The `tiny-keccak`
 # feature selects the SP1-patched backend (the default backend is `sha3` 0.11, which SP1 does not patch).
-alloy-primitives = { version = "=1.7.3", default-features = false, features = ["std", "tiny-keccak"] }
+# No `std`: revm turns on `alloy-primitives/k256` (through `revm-context-interface` and
+# `alloy-eip7702`), and with `std` that turns on `k256` 0.13's `std` and so `rand_core/getrandom`,
+# which must not reach the zk guest (`make guest`).
+alloy-primitives = { version = "=1.7.3", default-features = false, features = ["tiny-keccak"] }
 anyhow = "1.0.95"
 arbitrary = { version = "1.3.2", features = ["derive"] }
 async-trait = "0.1.81"
@@ -127,6 +132,12 @@ proptest-derive = "0.9"
 quick_cache = "0.7"
 quote = "1.0.47"
 rand_core = { version = "0.6", features = ["getrandom"] } # ed25519-consensus 2.1 uses rand_core 0.6
+# The EVM (Phase 7): its semantics are consensus, so an exact pin, upgraded only with a scheduled
+# hard fork (Phase 15). No default features, so no C backends (`secp256k1`, `blst`, `c-kzg`):
+# native nodes and the zk guest run the same precompile code (`k256` 0.13 for `ecrecover`,
+# arkworks for BN254, BLS12-381 and the KZG point evaluation, `aurora-engine-modexp`, `p256`),
+# and neither build has `std`.
+revm = { version = "=43.0.3", default-features = false }
 # Node-only (rockbound). Builds RocksDB from source: needs a C++ toolchain and libclang (bindgen).
 # Only LZ4 compression (rockbound's default). `bindgen-runtime`: the build script loads libclang
 # with `dlopen` (found through `LIBCLANG_PATH` or the usual locations) instead of linking it, so
