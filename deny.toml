@@ -25,6 +25,12 @@ ignore = [
   { id = "RUSTSEC-2026-0292", reason = "imbl-sized-chunks double free needs a panicking element Drop; nomt's imbl elements have none (node-only via nomt in selendra-db), see comment" },
   { id = "RUSTSEC-2026-0247", reason = "bitmaps unmaintained: via nomt -> imbl, node-only (selendra-db), see comment" },
   { id = "RUSTSEC-2025-0057", reason = "fxhash unmaintained: via nomt (page cache hashing), node-only (selendra-db), see comment" },
+  # crypto-bigint 0.5.5 has timing variability in operations on secret values. Path: revm ->
+  # alloy-eip7702 / revm-precompile -> k256 0.13 -> elliptic-curve 0.13 -> crypto-bigint 0.5.5.
+  # k256 0.13 is used there only for `ecrecover` and EIP-7702 authority recovery, on public
+  # inputs (signature, message hash), never to sign: Selendra signs with k256 0.14 in
+  # selendra-primitives. No upgrade exists until revm/alloy move to k256 0.14: re-check then.
+  { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5.5 timing variability on secrets: via revm's k256 0.13, public-input recovery only, never signs, see comment" },
 ]
 
 [licenses]
@@ -64,6 +70,14 @@ deny = [
   { name = "native-tls" },
   { name = "openssl" },
   { name = "blake3", reason = "state hashes are SHA-256 only (selendra_state::StateHasher); nomt-core's blake3-hasher must stay off" },
+  # Native nodes and the zk guest must run the same precompile backends (Phase 7 D11): no
+  # C-backed crypto that only one of them could use.
+  { name = "c-kzg", reason = "C-backed KZG: native nodes and the zk guest must run the same precompile backends (Phase 7 D11)" },
+  { name = "blst", reason = "C-backed BLS12-381: native nodes and the zk guest must run the same precompile backends (Phase 7 D11)" },
+  { name = "secp256k1-sys", reason = "C-backed secp256k1: native nodes and the zk guest must run the same precompile backends (Phase 7 D11)" },
+  { name = "gmp-mpfr-sys", reason = "C-backed bignum: native nodes and the zk guest must run the same precompile backends (Phase 7 D11)" },
+  { name = "aws-lc-sys", reason = "C-backed crypto: native nodes and the zk guest must run the same precompile backends (Phase 7 D11)" },
+  { name = "aws-lc-rs", reason = "C-backed crypto: native nodes and the zk guest must run the same precompile backends (Phase 7 D11)" },
 ]
 
 [sources]

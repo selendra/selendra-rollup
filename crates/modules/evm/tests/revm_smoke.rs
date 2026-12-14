@@ -69,9 +69,9 @@ fn word(value: u64) -> [u8; 32] {
     U256::from(value).to_be_bytes::<32>()
 }
 
-#[test]
-fn a_contract_is_deployed_called_and_changes_state() {
-    let mut evm = evm(SpecId::PRAGUE);
+/// Deploys the test contract at `spec`, calls it and checks the state it changes.
+fn deploy_and_call(spec: SpecId) {
+    let mut evm = evm(spec);
     let result = evm
         .transact_commit(tx(TxKind::Create, init_code().into(), 0))
         .expect("the deployment is valid");
@@ -97,6 +97,11 @@ fn a_contract_is_deployed_called_and_changes_state() {
         .get(&created)
         .and_then(|account| account.storage.get(&U256::ZERO).copied());
     assert_eq!(stored, Some(U256::from(42)));
+}
+
+#[test]
+fn a_contract_is_deployed_called_and_changes_state() {
+    deploy_and_call(SpecId::PRAGUE);
 }
 
 #[test]
@@ -254,7 +259,8 @@ fn the_precompiles_answer_known_vectors() {
 fn osaka_maps_to_a_spec_revm_accepts() {
     assert_eq!(EvmFork::Prague.spec_id(), SpecId::PRAGUE);
     assert_eq!(EvmFork::Osaka.spec_id(), SpecId::OSAKA);
-    // An EVM at Osaka runs a contract and a precompile.
+    // An EVM at Osaka runs a contract (P7-04) and a precompile.
+    deploy_and_call(EvmFork::Osaka.spec_id());
     let mut evm = evm(EvmFork::Osaka.spec_id());
     assert_eq!(
         run(

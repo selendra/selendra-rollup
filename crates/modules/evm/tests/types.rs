@@ -246,9 +246,11 @@ fn code_constructor_rules() {
 #[test]
 fn code_borsh_decoder_rejects_what_the_constructor_rejects() {
     // Empty.
-    assert!(borsh::from_slice::<Code>(&[0, 0, 0, 0]).is_err());
+    let error = borsh::from_slice::<Code>(&[0, 0, 0, 0]).unwrap_err();
+    assert!(error.to_string().contains("code is empty"), "{error}");
     // Starts with 0xEF.
-    assert!(borsh::from_slice::<Code>(&[1, 0, 0, 0, 0xef]).is_err());
+    let error = borsh::from_slice::<Code>(&[1, 0, 0, 0, 0xef]).unwrap_err();
+    assert!(error.to_string().contains("starts with 0xEF"), "{error}");
     // Too long: the length alone is rejected, with no bytes behind it to read or allocate.
     let too_long = u32::try_from(MAX_CODE_BYTES + 1).unwrap().to_le_bytes();
     let error = borsh::from_slice::<Code>(&too_long).unwrap_err();
@@ -274,6 +276,11 @@ fn code_borsh_decoder_rejects_what_the_constructor_rejects() {
 
 #[test]
 fn code_json_decoder_rejects_what_the_constructor_rejects() {
+    // P7-05: the errors say why, so an unrelated decode error cannot satisfy these.
+    let error = serde_json::from_str::<Code>("\"0x\"").unwrap_err();
+    assert!(error.to_string().contains("code is empty"), "{error}");
+    let error = serde_json::from_str::<Code>("\"0xef00\"").unwrap_err();
+    assert!(error.to_string().contains("starts with 0xEF"), "{error}");
     for bad in [
         "\"0x\"",
         "\"0xef00\"",
@@ -287,7 +294,11 @@ fn code_json_decoder_rejects_what_the_constructor_rejects() {
         assert!(serde_json::from_str::<Code>(bad).is_err(), "{bad}");
     }
     let too_long = format!("\"0x{}\"", "00".repeat(MAX_CODE_BYTES + 1));
-    assert!(serde_json::from_str::<Code>(&too_long).is_err());
+    let error = serde_json::from_str::<Code>(&too_long).unwrap_err();
+    assert!(
+        error.to_string().contains("more than 131072 bytes"),
+        "{error}"
+    );
     let at_cap = format!("\"0x{}\"", "00".repeat(MAX_CODE_BYTES));
     assert!(serde_json::from_str::<Code>(&at_cap).is_ok());
 }
@@ -317,6 +328,37 @@ fn fork_rejects_unknown_tags_and_names() {
     for bad in ["\"Prague\"", "\"cancun\"", "\"\"", "0"] {
         assert!(serde_json::from_str::<EvmFork>(bad).is_err(), "{bad}");
     }
+}
+
+/// P7-01: JSON has one encoding, the string; the map forms serde's derived decoder takes are
+/// rejected.
+#[test]
+fn fork_json_accepts_only_the_string_form() {
+    for bad in [
+        "{\"prague\":null}",
+        "{\"osaka\":null}",
+        "{\"prague\":{}}",
+        "[\"prague\"]",
+    ] {
+        assert!(serde_json::from_str::<EvmFork>(bad).is_err(), "{bad}");
+    }
+    assert_eq!(
+        serde_json::from_str::<EvmFork>("\"prague\"").unwrap(),
+        EvmFork::Prague
+    );
+    assert_eq!(
+        serde_json::from_str::<EvmFork>("\"osaka\"").unwrap(),
+        EvmFork::Osaka
+    );
+}
+
+/// P7-07: the schema bounds the length with `maxLength`, not a repeat count.
+#[test]
+fn code_schema_bounds_length_without_a_repeat_count() {
+    let schema = serde_json::to_value(schemars::schema_for!(Code)).unwrap();
+    assert_eq!(schema["pattern"], "^0x(?:[a-f0-9]{2})+$");
+    assert_eq!(schema["minLength"], 4);
+    assert_eq!(schema["maxLength"], 2 + 2 * MAX_CODE_BYTES);
 }
 
 // ---- Round trips (borsh and JSON) through `arbitrary` ----

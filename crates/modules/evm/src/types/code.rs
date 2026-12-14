@@ -48,12 +48,11 @@ impl Code {
     /// The code with these bytes, or why they are not valid code.
     pub fn new(bytes: Vec<u8>) -> Result<Self, CodeError> {
         Self::check(&bytes)?;
-        // `check` bounded the length, so this cannot fail.
+        let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        // `check` bounded the length, so this cannot fail; if it did, report the real length.
         SafeVec::try_from(bytes)
             .map(Self)
-            .map_err(|_| CodeError::TooLong {
-                len: u64::try_from(MAX_CODE_BYTES).unwrap_or(u64::MAX),
-            })
+            .map_err(|_| CodeError::TooLong { len })
     }
 
     /// The rules of valid code, in the order the errors are reported.
@@ -100,6 +99,7 @@ impl TryFrom<&[u8]> for Code {
     type Error = CodeError;
 
     fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
+        // Checked before copying, so an over-long slice is never copied (`new` checks again).
         Self::check(bytes)?;
         Self::new(bytes.to_vec())
     }
@@ -149,9 +149,12 @@ impl schemars::JsonSchema for Code {
     fn json_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
         schemars::json_schema!({
             "type": "string",
-            // At least one byte (the first byte is not `0xef`, which the pattern cannot say
-            // without lookahead; the decoder enforces it).
-            "pattern": format!("^0x(?:[a-f0-9]{{2}}){{1,{MAX_CODE_BYTES}}}$"),
+            // At least one byte, at most `MAX_CODE_BYTES` (a bounded repeat count is rejected by
+            // many regex engines, so the bound is `maxLength`). The first byte is not `0xef`,
+            // which the pattern cannot say without lookahead; the decoder enforces it.
+            "pattern": "^0x(?:[a-f0-9]{2})+$",
+            "minLength": 4,
+            "maxLength": 2 + 2 * MAX_CODE_BYTES,
             "description": format!("Contract code: 1 to {MAX_CODE_BYTES} bytes in lowercase hexadecimal format, with `0x` prefix, not starting with `0xef`."),
         })
     }

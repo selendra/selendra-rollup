@@ -55,6 +55,10 @@ guest:
 	$(call tree_lacks,-p selendra-interface -p selendra-primitives -p selendra-state -p selendra-mock-da -p selendra-mock-zkvm -p selendra-modules-api $(addprefix -p ,$(MODULE_CRATES)) --no-default-features -e normal --locked,getrandom)
 	$(call tree_lacks,-p selendra-state --no-default-features -e normal --target all --locked,(blake3|sha3) v)
 	$(call tree_lacks,-e features -i nomt-core --all-features --target all --locked,sha2-hasher|blake3-hasher)
+	# revm and revm-precompile take no features: a native-only backend would split nodes and guest (D11).
+	$(call tree_lacks,-e features -i revm-precompile -i revm --all-features --target all --locked,revm(-precompile)? feature)
+	# `install_crypto` is a process-global crypto override: never call it.
+	! grep -rn --include='*.rs' install_crypto crates/
 
 test:
 	cargo test --workspace --all-features --locked

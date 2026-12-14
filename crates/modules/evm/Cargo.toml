@@ -13,6 +13,8 @@ alloy-primitives = { workspace = true }
 anyhow = { workspace = true }
 arbitrary = { workspace = true, optional = true }
 borsh = { workspace = true }
+# `SpecId` and `Bytecode`; no default features, see the workspace entry.
+revm = { workspace = true }
 schemars = { workspace = true }
 # `hex_string_serde` and `SafeVec`.
 selendra-interface = { workspace = true }
@@ -21,8 +23,6 @@ selendra-modules-api = { workspace = true }
 selendra-primitives = { workspace = true }
 # The state container's `EncodeLike` and `BorshCodec` (a storage key looked up without building it).
 selendra-state = { workspace = true }
-# `SpecId` and `Bytecode`; no default features, see the workspace entry.
-revm = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 
