@@ -257,6 +257,8 @@ checked: an overflow is a `GasOverflow` failure, never a wrap or a panic.
 | `delete` (User, Kernel) | `set` with `len = 0` | – |
 | `set`/`delete` (Accessory) | `accessory_write + accessory_write_per_byte·(key_len + len)` (`len = 0` for a delete) | – |
 | open a nested scope (`open_scope`; `to_revertable`) | `scope_open`, before the scope is pushed | – |
+| per-block cache get (`MeteredRef::cache_get`) | `cache_get`, after the key bound (`MAX_CACHE_KEY_LEN` = 256) | – |
+| per-block cache put (`MeteredRef::cache_put`, `size` = `CacheSize::cache_size`) | `cache_put + cache_put_per_byte·(key_len + size)`, after the key bound and the size bound, before the value is kept | – |
 | emit an event (`EventContainer::add_event`) | `event_base + event_per_byte·(key_len + borsh_len)`, after the key bound (`key_len` ≤ 256, below), before the event is kept | – |
 
 - A read takes `size` from the transaction's journal, or from the checkpoint's size query
@@ -283,11 +285,88 @@ checked: an overflow is a `GasOverflow` failure, never a wrap or a panic.
   "Node state databases"), so every event a transaction keeps can be stored: a longer key would
   make the node fail to materialize the slot.
 
+**Per-block cache.** In-memory values that are not state and live as long as the block's
+`StateCheckpoint` (`PerBlockCache`): the EVM's analyzed bytecode by code hash, the block's
+pending transactions and receipts that the end hook reads (Phase 7).
+- *Keys.* An entry is keyed by the value's `TypeId` and a `SlotKey` the module builds from its
+  own prefix, like a state item key: one slot key with two types is two entries, and a lookup
+  of type `T` finds only a `T` (a failed downcast reads as absent, never a panic). It is never
+  stored, hashed, proven or put in the witness.
+- *Lifetime and revert.* A transaction's puts are journaled in its `TxScratchpad` next to its
+  state writes and share its scopes: a reverted scope, phase (`finalize(Err)`, a poisoned
+  phase) or transaction (`revert`) drops them, a leaked scope's are reverted with it, and an
+  overwrite that is reverted restores the previous value. `TxScratchpad::commit` moves the
+  rest into the checkpoint's cache, where the block's later transactions and the hooks
+  (`StateCheckpoint::cache_get`, `BlockState::cache_get`) see them. The checkpoint's cache is
+  dropped with it. There is no eviction, clear or delete.
+- *Revertable part (P7-10).* The checkpoint's cache has a revertable and a committed part,
+  like its storage caches. `TxScratchpad::commit` puts a transaction's entries, and the
+  unmetered `StateCheckpoint::cache_put` (a hook's, like a hook's state writes), in the
+  revertable part; `commit_revertable_storage_cache` (and `refresh_versions`) moves it into the
+  committed part; `discard_revertable_storage_cache` drops it. A lookup checks the revertable
+  part, then the committed one. So a transaction the sequencer drops (Phase 11) leaves no
+  entry; `freeze` and `materialize_update` drop both parts.
+- *Gas.* A key of more than `MAX_CACHE_KEY_LEN` (256) bytes is refused first
+  (`CacheKeyTooLong`, poisons, before any charge, on every metered and uncharged get and put:
+  `cache_get` is a flat charge, and free through `UnchargedRef`, while a lookup compares key
+  bytes). A put is refused above `MAX_STATE_VALUE_SIZE` (`ValueTooLarge { len: u64 }`,
+  poisons), then charged as above (checked arithmetic; more than `u32::MAX` units is
+  `GasOverflow`, unreachable today: size at most 1 MiB, key at most 256 bytes), then stored: a
+  failed put stores nothing. Upstream's cache was free (P5-49), so a transaction
+  could fill memory for nothing. The unmetered `StateCheckpoint::cache_put` (state transition
+  function, block hooks) only `debug_assert!`s the bounds (size and key length).
+- *`CacheSize`* (upstream `BorshSerializedSize`) is an estimate of the memory a value holds,
+  not an encoding: `bool`/`u8`/`i8` 1, `u16`/`i16` 2, `u32`/`i32` 4, `u64`/`i64`/`usize`/
+  `isize` 8, `u128`/`i128` 16, `[u8; N]` `N`, `Vec<u8>`/`String` `8 + len`, `Box<T>` as `T`,
+  `Option<T>` `1 +` (`T`, or 0). Never `size_of` or a `usize` length used as is; sums
+  saturate; no float impls; no generic `Vec<T>` (summing zero-sized elements would cost time
+  and no memory): composite types implement it by hand. `Vec<u8>` and `String` are charged on
+  `len`, not capacity: shrink before a put.
+- *No interior mutability (P7-13).* `cache_get` returns `&T` for any `Send + Sync` type, and
+  rust has no stable `Freeze` bound, so a cached `Cell`, `RefCell`, `OnceLock`, `Mutex` or
+  atomic could be mutated by a later transaction with no journal entry, revert or charge.
+  Cached values must have none (documented on `CacheSize`, `MeteredRef::cache_put` and
+  `UnchargedRef::cache_put`).
+- *Determinism.* A cache hit can change a later transaction's gas, because it skips work, and
+  under D8 the cache's contents reach consensus data: the end hook builds the header and block
+  hashes from the pending receipts held in it. That is deterministic only because the cache
+  depends on the block's earlier committed transactions, in order, natively and in the guest.
+  So it must be reverted on every path that reverts state (a scope, phase or transaction, a
+  discard of the revertable part), never hold a value derived from native-only data, and never
+  let an entry change anything but the work saved and what the block's own transactions put
+  there on purpose.
+
+**Uncharged access.** `MeteredRef::uncharged::<PricedByEvmGas>()` (transaction rights only)
+gives User state reads and writes that charge **no state gas**: under D1-B revm charges
+Ethereum gas for every account, storage and code access, and Selendra charges
+`evm_gas_used × EVM_GAS_RATIO[d]`; state gas on top would charge twice.
+- *Skipped:* the read and write charges. `cache_get` is uncharged too (the caller's gas prices
+  it); `cache_put` is charged exactly like the metered put (the cache outlives the transaction,
+  which EVM gas does not price). `charge`/`charge_linear` are as the metered accessor's.
+- *Kept:* the poison check (`Poisoned` before storage is touched), the scope check, the
+  `ValueTooLarge` bound (poisons, checked first), the journal (writes are kept on `Ok` and
+  reverted with the scope, phase or transaction) and the record (a read of storage is
+  recorded, put in the witness and verified: uncharged does not mean unrecorded).
+- *No* Kernel or Accessory access, scopes, events or versions. But User state is every module's
+  (P7-11): `UnchargedRef` implements `StateReader<User>` and `StateWriter<User>`, so through
+  the blanket `StateAccessor` impl it can be passed to any module function generic over
+  `StateAccessor` (bank, uniqueness, fee-sponsor, capabilities), which then runs with zero
+  state gas, and the guard sees nothing in those crates. Intended for S4 (bank balance reads
+  priced by EVM gas), but each module function the EVM hands it to must be priced by EVM gas.
+- *Opt-in.* The marker is a sealed trait (`UnchargedUse`), so every use names a reason defined
+  in `selendra-state` and a new reason needs an edit there. Rust has no visibility for "one
+  other crate", so any code holding a transaction accessor could call it: `make guest` fails
+  if `UnchargedRef`, `UnchargedUse` or `PricedByEvmGas` appears in a `.rs` file outside
+  `crates/state/` and `crates/modules/evm/`; inside the EVM crate it also fails on a bare-`pub`
+  `use` or `type` line that mentions one of them and on any `#[macro_export]`; review does the
+  rest. Every uncharged
+  access must be priced by something the caller charges.
+
 **Failures and reverts.** A metered phase (`MeteredTx`: pre-execution, or the call with its
 hooks) runs in a base scope of the transaction's journal (`TxScratchpad`) over the block's
 checkpoint.
 - The first failed access (`OutOfGas`, `GasOverflow`, `ValueTooLarge`, `EventKeyTooLong`,
-  `ScopeMisuse`; a
+  `CacheKeyTooLong`, `ScopeMisuse`; a
   refused scope open included) **poisons** the phase. A refused charge charges nothing. Every
   later access returns `Poisoned` before touching the meter or storage, so it adds neither gas
   nor a witness hint.
@@ -635,8 +714,8 @@ registry's `AllowedSequencer<S>`), and a spec's `Gas` and `Address`, a module's 
 | `GasPrice<N>` | the `N` amounts, `u128` LE each, no length prefix | an array of exactly `N` amount strings (schema `GasPrice{N}`, items `Amount`; upstream's schema said numbers) | as `[Amount; N]` |
 | `BlockGasInfo<G>` | `gas_limit`, `gas_used`, `base_fee_per_gas` (64 bytes for `GasUnit<2>`) | an object with exactly `gas_limit`, `gas_used`, `base_fee_per_gas`; no unknown fields, no array form | the fields in order |
 | `ModuleId` and every `hash32_id!` id | the 32 bytes | bech32m `<prefix>1…` (`module_1…` for `ModuleId`): lowercase only, the canonical encoding only (no extra padding symbol, zero padding bits); `FromStr`/`Display` the same. Schema named after the type, pattern `^<prefix>1[02-9ac-hj-np-z]{58}$` | the 32 bytes |
-| `OperatingMode` | one byte, explicit tags: `1` = `Zk`, `2` = `Operator` (`0` never assigned) | `"zk"` / `"operator"` | the variant index |
-| `SequencerType` | one byte: `0` = `Preferred`, `1` = `NonPreferred` | `"Preferred"` / `"NonPreferred"` | the variant index |
+| `OperatingMode` | one byte, explicit tags: `1` = `Zk`, `2` = `Operator` (`0` never assigned) | `"zk"` / `"operator"`, a string only (no map form `{"zk":null}`) | the variant index |
+| `SequencerType` | one byte: `0` = `Preferred`, `1` = `NonPreferred` | `"Preferred"` / `"NonPreferred"`, a string only (no map form `{"Preferred":null}`; P7-18) | the variant index |
 | `PriorityFeeBips` (basis points: `100` = 1%) | `u64` LE | a number | `u64` |
 | `Percent` (a whole percentage) | one byte, `0` to `100`; a larger byte is rejected (`InvalidData`) | a number `0` to `100`; another number, a string, a fraction or a negative one is rejected. Schema: integer, minimum 0, maximum 100 | `u8` |
 | `TxDetails<S>` (a transaction's fees, gas limit, fee token, fee sponsorship and runtime version) | `max_priority_fee_bips` (`u64`), `max_fee` (`u128`), `gas_limit` (`Option<S::Gas>`: tag `0`, or tag `1` and the gas), `fee_token` (`Option<TokenId>`), `fee_sponsorship` (`Option<SponsorshipId>`: tag `0`, or tag `1` and 32 bytes), `runtime_version` (`u32`), all LE: 31 bytes with the three options empty, 16 more with a gas limit (`GasUnit<2>`), 32 more for each id | an object with exactly these six fields: `gas_limit`, `fee_token` and `fee_sponsorship` a value or `null` (never missing), `max_fee` an amount string, the others numbers; unknown fields (upstream's `chain_hash_fragment` included) rejected | the fields in order |
@@ -1779,7 +1858,7 @@ fees of the transactions it covers (a transaction names its sponsorship in
   owner's own counter (`next_index`). Known answer (Python `hashlib`): the owner `sel1…` of 28
   bytes `0x02` (borsh: a `0` tag byte then the 28 bytes), index 0, is
   `701dad0f68ec8cdd98a23e75b738fca1adc4cf2ee583d9e9aa18fec898405e42`. The hash is metered.
-- **Types** (borsh, all fields in order): `PayeeRule` (`All` = 0, `Listed` = 1); `TxPolicy`
+- **Types** (borsh, all fields in order): `PayeeRule` (`All` = 0, `Listed` = 1; JSON `"all"` / `"listed"`, a string only, no map form: P7-18); `TxPolicy`
   `{ max_fee: u128, max_priority_fee_bips: u64, max_gas_price: Option<price>, gas_limit:
   Option<gas> }`; `AccountLimits { max_txs: u32, max_fee: u128, period_heights: u64 }`; `Terms
   { payees, policy, account_limits: Option, expires_at: Option<u64> }`; `Sponsorship { owner,

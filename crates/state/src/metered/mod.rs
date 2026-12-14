@@ -16,6 +16,10 @@
 //! 4. Nested scopes ([`MeteredRef::open_scope`]; upstream `RevertableTxState`), committed into
 //!    their parent or reverted by their owner.
 //!
+//! The journal also holds the transaction's puts into the per-block cache
+//! ([`PerBlockCache`](crate::PerBlockCache)), which share its scopes and land in the
+//! checkpoint's cache only if the transaction commits.
+//!
 //! # The hook
 //! Transaction accessors (`selendra-modules-api`'s working sets) implement [`Metered`] by
 //! lending the [`MeteredRef`] of the [`MeteredTx`] they own, and get their readers and writers
@@ -257,8 +261,14 @@
 //!
 //! # Not ported
 //! - `push_accessory` (P5-12, no upstream callers).
-//! - `UnmeteredStateWrapper`/`to_unmetered` (Phase 7, with its only user, the EVM).
-//! - `TempCache`/`PerBlockCache` (Phase 7, likewise).
+//! - `UnmeteredStateWrapper`/`to_unmetered`: replaced by [`MeteredRef::uncharged`]
+//!   ([`UnchargedRef`], Phase 7 S2). Upstream's forwarded straight to the inner accessor,
+//!   skipping the poison check and the size limit, behind a feature the EVM always turned on
+//!   (P5-48); this one keeps both, is sealed to named reasons ([`UnchargedUse`]) and is
+//!   allow-listed by `make guest`.
+//! - `TempCache`: replaced by the per-block cache ([`PerBlockCache`](crate::PerBlockCache),
+//!   [`MeteredRef::cache_get`], [`MeteredRef::cache_put`]): journaled with the transaction,
+//!   with charged puts (P5-49), checked sizes and no `expect`.
 //! - Metrics (dropped: they must never touch gas).
 
 mod blanket;
@@ -269,13 +279,15 @@ pub mod rights;
 mod scope;
 mod scratchpad;
 mod tx;
+mod uncharged;
 mod view;
 
 #[cfg(test)]
 mod tests;
 
 pub use costs::{
-    MAX_EVENT_KEY_LEN, MAX_STATE_VALUE_SIZE, StateAccessCosts, StateGas, StateGasMeter,
+    MAX_CACHE_KEY_LEN, MAX_EVENT_KEY_LEN, MAX_STATE_VALUE_SIZE, StateAccessCosts, StateGas,
+    StateGasMeter,
 };
 pub use error::{StateAccessError, StateOp};
 pub use rights::{
@@ -285,6 +297,7 @@ pub use rights::{
 pub use scope::{ScopeEnd, ScopeToken};
 pub use scratchpad::TxScratchpad;
 pub use tx::{Finalized, MeteredRef, MeteredTx, PhaseOutcome, RevertReason};
+pub use uncharged::{PricedByEvmGas, UnchargedRef, UnchargedUse};
 pub use view::MeteredView;
 
 use crate::Storage;

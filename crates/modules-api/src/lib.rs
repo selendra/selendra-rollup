@@ -136,8 +136,8 @@ pub use selendra_interface::common::ConsensusType;
 pub use selendra_interface::stf::ExecutionContext;
 // The metered state access the accessors are built on, for module code (`selendra-state`).
 pub use selendra_state::metered::{
-    MAX_EVENT_KEY_LEN, Metered, MeteredRef, MeteredView, PhaseOutcome, RevertReason, ScopeEnd,
-    StateAccessError, TxRights,
+    MAX_CACHE_KEY_LEN, MAX_EVENT_KEY_LEN, Metered, MeteredRef, MeteredView, PhaseOutcome,
+    RevertReason, ScopeEnd, StateAccessError, TxRights,
 };
 pub use selendra_state::{
     AccessoryStateReaderAndWriter, StateReader, StateReaderAndWriter, StateWriter, VersionReader,

@@ -4,8 +4,11 @@ use std::convert::Infallible;
 
 use selendra_interface::common::{RollupHeight, SlotNumber, VisibleSlotNumber};
 
+use std::any::Any;
+
 use super::journal::Journal;
 use crate::namespaces::{Accessory, Kernel, Namespace, ProvableNamespace, User};
+use crate::per_block::{cache_key, downcast};
 use crate::{
     SlotKey, SlotValue, StateCheckpoint, StateReader, StateWriter, Storage, VersionReader,
 };
@@ -53,13 +56,24 @@ impl<St: Storage> TxScratchpad<St> {
     }
 
     /// Applies the transaction's writes to the checkpoint, in key order (by namespace, then
-    /// key), and returns it.
+    /// key), moves its per-block cache puts into the checkpoint's cache (the order does not
+    /// matter: each key is put once) and returns it.
+    ///
+    /// Like the writes, the cache puts land in the checkpoint's *revertable* part: a later
+    /// [`discard_revertable_storage_cache`](StateCheckpoint::discard_revertable_storage_cache)
+    /// drops them with the writes, and
+    /// [`commit_revertable_storage_cache`](StateCheckpoint::commit_revertable_storage_cache)
+    /// keeps both.
     pub fn commit(self) -> StateCheckpoint<St> {
         let Self {
             mut checkpoint,
             journal,
         } = self;
-        for ((namespace, key), value) in journal.into_writes() {
+        let (writes, cache) = journal.into_parts();
+        for (key, value) in cache {
+            checkpoint.per_block.insert_revertable(key, value);
+        }
+        for ((namespace, key), value) in writes {
             let Ok(()) = match (namespace, value) {
                 (Namespace::User, Some(value)) => {
                     StateWriter::<User>::set(&mut checkpoint, &key, value)
@@ -80,8 +94,8 @@ impl<St: Storage> TxScratchpad<St> {
         checkpoint
     }
 
-    /// Drops the transaction's writes (accessory writes included) and returns the checkpoint.
-    /// Its reads stay recorded and verified.
+    /// Drops the transaction's writes (accessory writes and per-block cache puts included) and
+    /// returns the checkpoint. Its reads stay recorded and verified.
     pub fn revert(self) -> StateCheckpoint<St> {
         self.checkpoint
     }
@@ -97,6 +111,16 @@ impl<St: Storage> TxScratchpad<St> {
 
     pub(crate) fn journal(&self) -> &Journal {
         &self.journal
+    }
+
+    /// The `T` under `key` in the per-block cache: the transaction's own puts first, then the
+    /// checkpoint's.
+    pub(crate) fn cache_get<T: Any>(&self, key: &SlotKey) -> Option<&T> {
+        let entry = cache_key::<T>(key);
+        self.journal
+            .cache_entry(&entry)
+            .or_else(|| self.checkpoint.per_block.entry(&entry))
+            .and_then(downcast)
     }
 
     /// The size of the value of `key`: journal first, then the checkpoint (which, on a first

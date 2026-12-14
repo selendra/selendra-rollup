@@ -32,6 +32,8 @@ selendra-fee-sponsor = { path = ".", features = ["test-utils"] }
 selendra-governance = { workspace = true }
 selendra-price-oracle = { workspace = true }
 proptest = { workspace = true }
+# A binary serde format, for the enums' non-human-readable decoding.
+postcard = { workspace = true }
 # The calls' JSON.
 serde_json = { workspace = true }
 

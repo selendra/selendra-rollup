@@ -59,6 +59,16 @@ guest:
 	$(call tree_lacks,-e features -i revm-precompile -i revm --all-features --target all --locked,revm(-precompile)? feature)
 	# `install_crypto` is a process-global crypto override: never call it.
 	! grep -rn --include='*.rs' install_crypto crates/
+	# The uncharged state accessor charges no state gas (D1-B: the EVM prices its accesses with
+	# Ethereum gas): its names appear only in `selendra-state` and the EVM crate. Without one of
+	# them the type parameter of `MeteredRef::uncharged` cannot be given or inferred.
+	! grep -rnwE --include='*.rs' 'UnchargedRef|UnchargedUse|PricedByEvmGas' crates/ fuzz/ | grep -vE '^crates/(state|modules/evm)/'
+	# Inside the EVM crate the names must not leave it either (P7-11): a bare-`pub` `use` or `type`
+	# line that mentions one would re-export the accessor to every crate (`pub(crate)`,
+	# `pub(super)` and `pub(in ...)` are fine), and a `#[macro_export]` macro is callable from any
+	# crate without naming it.
+	! grep -rnE --include='*.rs' '^[[:space:]]*pub[[:space:]]+(use|type)[[:space:]].*(UnchargedRef|UnchargedUse|PricedByEvmGas)' crates/modules/evm/
+	! grep -rn --include='*.rs' '#\[macro_export' crates/modules/evm/
 
 test:
 	cargo test --workspace --all-features --locked

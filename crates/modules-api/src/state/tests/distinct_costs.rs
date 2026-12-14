@@ -7,6 +7,7 @@
 //! of `DISTINCT_GAS_SCHEDULE`: access [2, 3], hash_update [5, 7], hash_per_byte [11, 13], read
 //! [17, 19], read_per_byte [23, 29], write [31, 37], write_per_byte [41, 43], decode_per_byte
 //! [47, 53], accessory_write [59, 61], accessory_write_per_byte [67, 71], scope_open [73, 79],
+//! cache_get [179, 181], cache_put [191, 193], cache_put_per_byte [197, 199],
 //! event_base [157, 163], event_per_byte [167, 173]).
 
 use selendra_state::test_utils::{accessory_map, kernel_map, map, value};
@@ -156,4 +157,30 @@ fn metered_utilities_charge_the_named_costs() {
     let (used, hash) = gas_of(&mut ws, |s| MeteredHasher::digest(&[1; 32], s));
     assert_eq!(used, [357, 423]);
     hash.unwrap();
+}
+
+/// The per-block cache reads its own costs: a get `cache_get`, a put `cache_put +
+/// cache_put_per_byte·(key_len + size)` (a 3-byte key and a `u64` of 8 bytes: 191 + 197·11 and
+/// 193 + 199·11).
+#[test]
+fn cache_access_charges_the_named_costs() {
+    use crate::Metered;
+
+    let key = map().slot_key(&1);
+    let mut ws = working_set();
+    assert_eq!(
+        gas_of(&mut ws, |s| s.metered().cache_get::<u64>(&key).map(drop)),
+        ([179, 181], Ok(()))
+    );
+    assert_eq!(
+        gas_of(&mut ws, |s| s.metered().cache_put(&key, 7u64)),
+        ([2358, 2382], Ok(()))
+    );
+    assert_eq!(
+        gas_of(&mut ws, |s| s
+            .metered()
+            .cache_get::<u64>(&key)
+            .map(|v| v.copied())),
+        ([179, 181], Ok(Some(7)))
+    );
 }

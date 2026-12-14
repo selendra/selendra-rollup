@@ -5,7 +5,7 @@ use std::marker::PhantomData;
 use borsh::{BorshDeserialize, BorshSerialize};
 use selendra_interface::common::RollupHeight;
 use selendra_state::metered::{PhaseOutcome, RevertReason};
-use selendra_state::{BorshCodec, Prefix, StateValue, Storage};
+use selendra_state::{BorshCodec, Prefix, SlotKey, StateValue, Storage};
 use serde::{Deserialize, Serialize};
 
 use super::*;
@@ -23,6 +23,14 @@ const BEGIN: u8 = 1;
 const END: u8 = 2;
 const PRE: u8 = 3;
 const POST: u8 = 4;
+
+/// Logged by `tally`'s end hook, with the `u8` it found in the per-block cache.
+const CACHE_SEEN: u8 = 5;
+
+/// The per-block cache key the end hook looks at (a prefix outside both modules).
+fn cache_key() -> SlotKey {
+    SlotKey::from_parts(&Prefix::new(229, 1), &[0])
+}
 
 fn log() -> StateValue<Log> {
     StateValue::with_codec(Prefix::new(229, 0), BorshCodec)
@@ -148,6 +156,10 @@ impl<S: Spec> Module for Tally<S> {
 
     fn end_rollup_block_hook(&mut self, state: &mut BlockState<'_, S>) {
         append_in_block(state, (END, TALLY));
+        // What the block's committed transactions put in the per-block cache (D8).
+        if let Some(seen) = state.cache_get::<u8>(&cache_key()).copied() {
+            append_in_block(state, (CACHE_SEEN, seen));
+        }
     }
 
     fn pre_dispatch_tx_hook<T: TxState<S>>(
@@ -399,6 +411,56 @@ fn blocks_advance_and_run_hooks_in_field_order() {
     assert_eq!(
         runner.query(|_, state| state.current_visible_slot_number().get()),
         5
+    );
+}
+
+/// The end hook sees what the block's committed transactions put in the per-block cache, not
+/// what a reverted one put, and the next block starts with an empty cache.
+#[test]
+fn end_hook_sees_the_blocks_committed_cache_puts() {
+    let mut runner = runner(5);
+    let cached = |runner: &mut Runner| {
+        runner.with_block_state(|_, block| block.cache_get::<u8>(&cache_key()).copied())
+    };
+    let reverted: Result<(), &str> = runner.transact(|_, state| {
+        state.metered().cache_put(&cache_key(), 9u8).unwrap();
+        Err("module error")
+    });
+    assert!(reverted.is_err());
+    assert_eq!(cached(&mut runner), None);
+    let kept: Result<(), &str> = runner.transact(|_, state| {
+        state.metered().cache_put(&cache_key(), 7u8).unwrap();
+        Ok(())
+    });
+    assert!(kept.is_ok());
+    assert_eq!(cached(&mut runner), Some(7));
+    // A block hook puts one too, unmetered.
+    runner.with_block_state(|_, block| block.cache_put(&cache_key(), 8u16));
+    // It is read back (P7-15: a no-op `BlockState::cache_put` would fail here), and does not
+    // shadow the `u8` under the same key.
+    let hook_put = |runner: &mut Runner| {
+        runner.with_block_state(|_, block| block.cache_get::<u16>(&cache_key()).copied())
+    };
+    assert_eq!(hook_put(&mut runner), Some(8));
+    assert_eq!(cached(&mut runner), Some(7));
+
+    runner.next_block();
+    let log = hook_log(&mut runner);
+    assert_eq!(
+        log.iter()
+            .filter(|(hook, _)| *hook == CACHE_SEEN)
+            .collect::<Vec<_>>(),
+        [&(CACHE_SEEN, 7)]
+    );
+    // The next block starts with an empty cache: this is the check that a new checkpoint holds
+    // nothing of the last block (P7-16), for both entries.
+    assert_eq!(cached(&mut runner), None);
+    assert_eq!(hook_put(&mut runner), None);
+    runner.next_block();
+    let log = hook_log(&mut runner);
+    assert_eq!(
+        log.iter().filter(|(hook, _)| *hook == CACHE_SEEN).count(),
+        1
     );
 }
 

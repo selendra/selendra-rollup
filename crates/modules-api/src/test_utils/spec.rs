@@ -29,6 +29,9 @@ pub const DISTINCT_GAS_SCHEDULE: GasSchedule<GasUnit<GAS_DIMENSIONS>> = GasSched
         accessory_write: gas([59, 61]),
         accessory_write_per_byte: gas([67, 71]),
         scope_open: gas([73, 79]),
+        cache_get: gas([179, 181]),
+        cache_put: gas([191, 193]),
+        cache_put_per_byte: gas([197, 199]),
     },
     encode_per_byte: gas([83, 89]),
     pubkey_decode: SchemeCosts {

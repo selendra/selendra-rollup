@@ -87,6 +87,16 @@ system's own (`docs/serialization.md`, "Module system types").
 - **Gas.** State accesses are charged by the accessor. Charge any other work (hashing,
   computation that grows with the input) through the metered utilities before doing it. Block
   hooks are unmetered: their work must be O(1) per block, never proportional to state.
+  Uncharged state access (`MeteredRef::uncharged`) is for the EVM only: under D1-B revm prices
+  its accesses with Ethereum gas, and `make guest` fails if the marker names appear outside
+  `selendra-state` and the EVM crate (and bans a bare-`pub` re-export of them or a
+  `#[macro_export]` inside it). Every module function the EVM hands an uncharged accessor to
+  must be priced by EVM gas: User state is every module's. Per-block cache puts are charged
+  (the cache outlives the transaction), keys are at most 256 bytes, and nothing derived from
+  native-only data may be cached: a cache hit changes later gas and, under D8, the header, so
+  the cache must be the same natively and in the zk guest and is reverted with the state
+  (including a discard of the checkpoint's revertable part). Cached values have no interior
+  mutability.
 - **No logging.** No `tracing` in module code: events are the on-chain record.
 - **Governance.** A call only the admin may make checks `governance.ensure_admin(...)`, through
   a held `governance` module. A module never keeps its own admin.

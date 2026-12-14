@@ -1,6 +1,7 @@
 //! [`StateCheckpoint`]: the read/write set of a block over a [`Storage`], and the accessor
 //! the state transition function runs on.
 
+use std::any::Any;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::marker::PhantomData;
@@ -9,6 +10,7 @@ use selendra_interface::common::{RollupHeight, SlotNumber, VisibleSlotNumber};
 
 use crate::cache::{AccessSize, IsValueCached, ProvableStorageCache, StateAccesses};
 use crate::namespaces::{Accessory, Kernel, Namespace, ProvableNamespace, User};
+use crate::per_block::{CacheSize, PerBlockCache, cache_key};
 use crate::storage::{NodeLeafAndMaybeValue, Storage};
 use crate::version::{BootstrapReader, CheckpointVersions, VersionReader};
 use crate::{SlotKey, SlotValue, StateReader, StateWriter};
@@ -71,10 +73,18 @@ use crate::{SlotKey, SlotValue, StateReader, StateWriter};
 /// }
 /// ```
 ///
+/// # Per-block cache
+/// The checkpoint also holds the block's [`PerBlockCache`]: in-memory values that are not state
+/// (see [`PerBlockCache`]), read and written without gas by the
+/// state transition function and block hooks ([`cache_get`](Self::cache_get),
+/// [`cache_put`](Self::cache_put)); a transaction's puts are journaled in its
+/// [`TxScratchpad`](crate::TxScratchpad) and land here only if it commits. It is dropped with
+/// the checkpoint.
+///
 /// # Not here
-/// Upstream's checkpoint also carries a per-block cache (`TempCache`, Phase 7), metrics
-/// (dropped) and the sequencer's uncommitted-changes overlay (Phase 11). Gas metering is not
-/// the checkpoint's: the metered transaction accessors are built on top of it.
+/// Upstream's checkpoint also carries metrics (dropped) and the sequencer's
+/// uncommitted-changes overlay (Phase 11). Gas metering is not the checkpoint's: the metered
+/// transaction accessors are built on top of it.
 pub struct StateCheckpoint<St: Storage> {
     storage: St,
     witness: St::Witness,
@@ -83,6 +93,8 @@ pub struct StateCheckpoint<St: Storage> {
     /// `None` is a delete.
     accessory_writes: BTreeMap<SlotKey, Option<SlotValue>>,
     versions: CheckpointVersions,
+    /// In-memory values of the block that are not state.
+    pub(crate) per_block: PerBlockCache,
 }
 
 impl<St: Storage> std::fmt::Debug for StateCheckpoint<St> {
@@ -169,6 +181,7 @@ impl<St: Storage> StateCheckpoint<St> {
             kernel_cache: Default::default(),
             accessory_writes: BTreeMap::new(),
             versions: CheckpointVersions::GENESIS,
+            per_block: PerBlockCache::default(),
         }
     }
 
@@ -335,6 +348,36 @@ impl<St: Storage> StateCheckpoint<St> {
         }
     }
 
+    /// The `T` the block's committed transactions and hooks put under `key` in the per-block
+    /// cache. Unmetered (the state transition function's and the block hooks'): a transaction
+    /// goes through `MeteredRef::cache_get`, which charges.
+    pub fn cache_get<T: Any + Send + Sync>(&self, key: &SlotKey) -> Option<&T> {
+        debug_assert_unmetered_cache_key(key);
+        self.per_block.get::<T>(key)
+    }
+
+    /// Puts `value` under `key` in the per-block cache, replacing a `T` there. Unmetered and
+    /// infallible, for the state transition function and block hooks. Like the checkpoint's
+    /// other writes (a hook's state writes), it goes into the *revertable* part: a
+    /// [`discard_revertable_storage_cache`](Self::discard_revertable_storage_cache) drops it
+    /// and a [`commit_revertable_storage_cache`](Self::commit_revertable_storage_cache) (or a
+    /// [`refresh_versions`](Self::refresh_versions)) keeps it. Like other unmetered
+    /// writes, a size above [`MAX_STATE_VALUE_SIZE`](crate::metered::MAX_STATE_VALUE_SIZE) is
+    /// only `debug_assert!`ed (a release-mode panic on a user-sized value would halt the chain), and
+    /// so is a key above [`MAX_CACHE_KEY_LEN`](crate::metered::MAX_CACHE_KEY_LEN), here and in
+    /// [`cache_get`](Self::cache_get).
+    pub fn cache_put<T: CacheSize + Any + Send + Sync>(&mut self, key: &SlotKey, value: T) {
+        debug_assert_unmetered_cache_key(key);
+        debug_assert!(
+            usize::try_from(value.cache_size())
+                .is_ok_and(|size| size <= crate::metered::MAX_STATE_VALUE_SIZE),
+            "unmetered cache put of {} bytes to {key}",
+            value.cache_size()
+        );
+        self.per_block
+            .insert_revertable(cache_key::<T>(key), Box::new(value));
+    }
+
     /// The first reads that can still be reverted (since the last commit or discard), for the
     /// sequencer's cache warm-up.
     pub fn first_reads(&self) -> FirstTimeReads {
@@ -352,13 +395,19 @@ impl<St: Storage> StateCheckpoint<St> {
             .add_read_if_not_present_in_cache(reads.kernel);
     }
 
-    /// Commits the revertable part of the checkpoint's caches.
+    /// Commits the revertable part of the checkpoint's caches, the per-block cache's included.
     pub fn commit_revertable_storage_cache(&mut self) {
         self.user_cache.commit_revertable_storage_cache();
         self.kernel_cache.commit_revertable_storage_cache();
+        self.per_block.commit_revertable();
     }
 
-    /// Discards the revertable part of the checkpoint's caches.
+    /// Discards the revertable part of the checkpoint's caches, the per-block cache's included:
+    /// the cache puts of a committed transaction (moved here by
+    /// [`TxScratchpad::commit`](crate::TxScratchpad::commit)) and the unmetered
+    /// [`cache_put`](Self::cache_put)s since the last commit or discard are dropped, like the
+    /// writes. A dropped transaction must leave no cache entry: a later transaction's gas, and
+    /// the pending receipts the end hook reads (D8), would differ otherwise.
     ///
     /// ⚠️ The discarded reads are then never verified against the state root, while their
     /// hints stay in the witness: never discard on a path the zk guest executes (see
@@ -367,6 +416,7 @@ impl<St: Storage> StateCheckpoint<St> {
     pub fn discard_revertable_storage_cache(&mut self) {
         self.user_cache.discard_revertable_storage_cache();
         self.kernel_cache.discard_revertable_storage_cache();
+        self.per_block.discard_revertable();
     }
 
     /// Extracts the ordered reads and writes, the accessory writes and the witness.
@@ -385,6 +435,7 @@ impl<St: Storage> StateCheckpoint<St> {
             kernel_cache,
             accessory_writes,
             versions: _,
+            per_block: _,
         } = self;
         let accesses = StateAccesses {
             user: user_cache.to_ordered_writes_and_reads(),
@@ -453,6 +504,16 @@ pub(crate) fn debug_assert_unmetered_size(key: &SlotKey, value: &SlotValue) {
         value.len() <= crate::metered::MAX_STATE_VALUE_SIZE,
         "unmetered write of {} bytes to {key}",
         value.len()
+    );
+}
+
+/// Unmetered cache gets and puts are bounded like metered ones in debug builds only:
+/// `MAX_CACHE_KEY_LEN` (the keys are the module's own, built from a prefix).
+pub(crate) fn debug_assert_unmetered_cache_key(key: &SlotKey) {
+    debug_assert!(
+        key.len() <= crate::metered::MAX_CACHE_KEY_LEN,
+        "unmetered cache access with a key of {} bytes",
+        key.len()
     );
 }
 

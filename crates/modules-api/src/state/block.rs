@@ -1,11 +1,12 @@
 //! [`BlockState`]: the state block hooks run on.
 
+use std::any::Any;
 use std::convert::Infallible;
 use std::fmt;
 
 use selendra_interface::common::{RollupHeight, SlotNumber, VisibleSlotNumber};
 use selendra_state::{
-    Accessory, Kernel, SlotKey, SlotValue, StateReader, StateWriter, User, VersionReader,
+    Accessory, CacheSize, Kernel, SlotKey, SlotValue, StateReader, StateWriter, User, VersionReader,
 };
 
 use super::SpecCheckpoint;
@@ -44,8 +45,18 @@ use crate::Spec;
 /// }
 /// ```
 ///
+/// # Per-block cache
+/// [`cache_get`](Self::cache_get) and [`cache_put`](Self::cache_put) reach the block's
+/// in-memory cache (`selendra-state`'s `PerBlockCache`), unmetered and infallible like the rest
+/// of this accessor. An end hook reads what the block's committed transactions put there (the
+/// EVM's pending transactions and receipts, D8); a transaction's puts that were reverted are
+/// not there. Never put a value derived from native-only data: the cache must be the same
+/// natively and in the zk guest (see `selendra-state`'s `PerBlockCache` docs).
+///
 /// Its writes are not bounded in release builds yet (a debug assertion checks
-/// `MAX_STATE_VALUE_SIZE`): Phase 8 adds a release-mode error.
+/// `MAX_STATE_VALUE_SIZE`, and `MAX_CACHE_KEY_LEN` for cache keys, on gets and puts): Phase 8
+/// adds a release-mode error. A cache put goes into the checkpoint's revertable part, like a
+/// hook's state writes. Cached values must have no interior mutability (see `CacheSize`).
 pub struct BlockState<'a, S: Spec> {
     checkpoint: &'a mut SpecCheckpoint<S>,
 }
@@ -62,6 +73,21 @@ impl<'a, S: Spec> BlockState<'a, S> {
     /// The block state over `checkpoint` (the state transition function's).
     pub fn new(checkpoint: &'a mut SpecCheckpoint<S>) -> Self {
         Self { checkpoint }
+    }
+}
+
+impl<S: Spec> BlockState<'_, S> {
+    /// The `T` the block's committed transactions and hooks put under `key` in the per-block
+    /// cache. Module code builds `key` from its own prefix, like a state item key.
+    pub fn cache_get<T: Any + Send + Sync>(&self, key: &SlotKey) -> Option<&T> {
+        self.checkpoint.cache_get::<T>(key)
+    }
+
+    /// Puts `value` under `key` in the per-block cache, replacing a `T` there. Unmetered; the
+    /// size bound (`MAX_STATE_VALUE_SIZE`) is only `debug_assert!`ed, like this accessor's
+    /// other writes.
+    pub fn cache_put<T: CacheSize + Any + Send + Sync>(&mut self, key: &SlotKey, value: T) {
+        self.checkpoint.cache_put(key, value);
     }
 }
 

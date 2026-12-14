@@ -37,8 +37,11 @@ pub type SpecCheckpoint<S> = StateCheckpoint<<S as Spec>::Storage>;
 /// }
 /// ```
 ///
-/// Upstream's `to_unmetered` (only the EVM uses it) is not ported: Phase 7 designs it with
-/// its user.
+/// Upstream's `to_unmetered` (only the EVM uses it) is not ported: it forwarded to the inner
+/// accessor skipping the poison check and the size limit. Its replacement is
+/// `MeteredRef::uncharged` (`selendra-state`), reached through `state.metered()`: an explicit,
+/// sealed opt-in that charges no state gas but keeps the journal, the poison check and the
+/// size check, and that `make guest` allows in the EVM crate only.
 pub trait StateAccessor: StateReaderAndWriter<User> {}
 
 impl<T: StateReaderAndWriter<User>> StateAccessor for T {}

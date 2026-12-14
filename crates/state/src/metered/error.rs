@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use super::costs::{MAX_EVENT_KEY_LEN, MAX_STATE_VALUE_SIZE};
+use super::costs::{MAX_CACHE_KEY_LEN, MAX_EVENT_KEY_LEN, MAX_STATE_VALUE_SIZE};
 use crate::{Namespace, SlotKey};
 
 /// The access that failed.
@@ -34,6 +34,16 @@ pub enum StateOp {
     Charge,
     /// Opening a nested scope (`MeteredRef::open_scope`).
     OpenScope,
+    /// A per-block cache get (`MeteredRef::cache_get`).
+    CacheGet {
+        /// The key read.
+        key: SlotKey,
+    },
+    /// A per-block cache put (`MeteredRef::cache_put`).
+    CachePut {
+        /// The key written.
+        key: SlotKey,
+    },
 }
 
 impl fmt::Display for StateOp {
@@ -44,6 +54,8 @@ impl fmt::Display for StateOp {
             Self::Delete { namespace, key } => write!(f, "delete of {key} in {namespace:?}"),
             Self::Charge => f.write_str("charge"),
             Self::OpenScope => f.write_str("scope open"),
+            Self::CacheGet { key } => write!(f, "cache get of {key}"),
+            Self::CachePut { key } => write!(f, "cache put of {key}"),
         }
     }
 }
@@ -74,13 +86,22 @@ pub enum StateAccessError<E> {
         /// The access charged for.
         op: StateOp,
     },
-    /// A metered write of more than [`MAX_STATE_VALUE_SIZE`] bytes. Nothing was charged for it.
+    /// A metered write of more than [`MAX_STATE_VALUE_SIZE`] bytes, or a per-block cache put of
+    /// a value whose `CacheSize` is more than that. Nothing was charged for it.
     #[error("{op}: {len} bytes is more than the maximum of {MAX_STATE_VALUE_SIZE}")]
     ValueTooLarge {
         /// The write.
         op: StateOp,
-        /// The value's length in bytes.
-        len: usize,
+        /// The value's length in bytes (a cache put: its `CacheSize`). A `u64` so that it is
+        /// the same on every platform.
+        len: u64,
+    },
+    /// A per-block cache get or put with a key of more than [`MAX_CACHE_KEY_LEN`] bytes. Nothing
+    /// was charged for it and nothing was stored.
+    #[error("cache key: {len} bytes is more than the maximum of {MAX_CACHE_KEY_LEN}")]
+    CacheKeyTooLong {
+        /// The key's length in bytes.
+        len: u64,
     },
     /// An event key of more than [`MAX_EVENT_KEY_LEN`] bytes
     /// ([`MeteredRef::check_event_key`](super::MeteredRef::check_event_key)). Nothing was charged

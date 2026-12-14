@@ -9,7 +9,7 @@ use selendra_modules_api::{
     Amount, CallTarget, ConsensusType, Gas, PriorityFeeBips, Spec, SponsorshipId, TokenId,
     required_option,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::FeeSponsorError;
 
@@ -26,7 +26,8 @@ pub const MAX_SPONSORED_TIP_BIPS: u64 = 10_000;
 
 /// Who a sponsorship pays for.
 ///
-/// borsh: one tag byte. JSON: `"all"` or `"listed"`.
+/// borsh: one tag byte. JSON: `"all"` or `"listed"`, as a string only (P7-18: serde's derived
+/// decoder also takes the map form `{"all":null}`).
 #[derive(
     Debug,
     Clone,
@@ -36,7 +37,6 @@ pub const MAX_SPONSORED_TIP_BIPS: u64 = 10_000;
     BorshSerialize,
     BorshDeserialize,
     Serialize,
-    Deserialize,
     schemars::JsonSchema,
     ConsensusType,
 )]
@@ -49,6 +49,36 @@ pub enum PayeeRule {
     All = 0,
     /// The accounts listed with `AddPayees`.
     Listed = 1,
+}
+
+/// JSON accepts only the variant name as a string, so each rule has one JSON encoding (serde's
+/// derived decoder also takes the map form `{"all":null}`); binary formats keep serde's derived
+/// encoding (the variant index), which the derived `Serialize` writes. The same approach as
+/// `selendra-modules-api`'s `OperatingMode`.
+impl<'de> Deserialize<'de> for PayeeRule {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum Repr {
+            All,
+            Listed,
+        }
+
+        const VARIANTS: &[&str] = &["all", "listed"];
+        if deserializer.is_human_readable() {
+            let name = <String as Deserialize>::deserialize(deserializer)?;
+            match name.as_str() {
+                "all" => Ok(Self::All),
+                "listed" => Ok(Self::Listed),
+                other => Err(serde::de::Error::unknown_variant(other, VARIANTS)),
+            }
+        } else {
+            Ok(match Repr::deserialize(deserializer)? {
+                Repr::All => Self::All,
+                Repr::Listed => Self::Listed,
+            })
+        }
+    }
 }
 
 /// What a single transaction may cost the sponsorship; every check is inclusive (`<=`).
@@ -446,5 +476,42 @@ mod arbitrary_impls {
                 fees: u.arbitrary()?,
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// P7-18: JSON takes the rule's name as a string only, not serde's map form; every name is
+    /// accepted, and a binary format still takes the variant index.
+    #[test]
+    fn payee_rule_json_refuses_the_map_form() {
+        for (name, rule) in [("all", PayeeRule::All), ("listed", PayeeRule::Listed)] {
+            assert_eq!(serde_json::to_string(&rule).unwrap(), format!("\"{name}\""));
+            assert_eq!(
+                serde_json::from_str::<PayeeRule>(&format!("\"{name}\"")).unwrap(),
+                rule
+            );
+            for map in [
+                format!("{{\"{name}\":null}}"),
+                format!("{{\"{name}\":{{}}}}"),
+            ] {
+                assert!(serde_json::from_str::<PayeeRule>(&map).is_err(), "{map}");
+            }
+        }
+        for rejected in ["\"All\"", "\"other\"", "0", "null", "[]", "{}"] {
+            assert!(serde_json::from_str::<PayeeRule>(rejected).is_err());
+        }
+        // A binary format (not human readable) takes the variant index, as before.
+        assert_eq!(
+            postcard::from_bytes::<PayeeRule>(&[0]).unwrap(),
+            PayeeRule::All
+        );
+        assert_eq!(
+            postcard::from_bytes::<PayeeRule>(&[1]).unwrap(),
+            PayeeRule::Listed
+        );
+        assert!(postcard::from_bytes::<PayeeRule>(&[2]).is_err());
     }
 }

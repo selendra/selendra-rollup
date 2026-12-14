@@ -81,6 +81,9 @@ const fn gas(dimensions: [u64; GAS_DIMENSIONS]) -> GasUnit<GAS_DIMENSIONS> {
 /// others; their placeholders are priced like the nearest upstream cost:
 /// - accessory writes like a provable write (`write`, `write_per_byte`);
 /// - opening a scope like one storage access (one journal entry);
+/// - a per-block cache get like one storage access (`access`), and a put like an accessory
+///   write (`accessory_write`, `accessory_write_per_byte`: memory that outlives the
+///   transaction, not provable state);
 /// - encoding like decoding (`BORSH_PER_BYTE_READ`);
 /// - a public-key decode (a curve point decompression) at half a signature verification;
 /// - an event like an accessory write.
@@ -97,6 +100,11 @@ pub const SELENDRA_GAS_SCHEDULE: GasSchedule<GasUnit<GAS_DIMENSIONS>> = GasSched
         accessory_write: gas([1, 1]),
         accessory_write_per_byte: gas([1, 1]),
         scope_open: gas([1, 1]),
+        // Placeholders (Phase 12 recalibrates): `access`, `accessory_write` and
+        // `accessory_write_per_byte`.
+        cache_get: gas([1, 1]),
+        cache_put: gas([1, 1]),
+        cache_put_per_byte: gas([1, 1]),
     },
     encode_per_byte: gas([1, 1]),
     pubkey_decode: SchemeCosts::uniform(gas([50, 50])),
@@ -129,6 +137,9 @@ mod tests {
             state.accessory_write,
             state.accessory_write_per_byte,
             state.scope_open,
+            state.cache_get,
+            state.cache_put,
+            state.cache_put_per_byte,
             s.encode_per_byte,
             s.pubkey_decode.ed25519,
             s.pubkey_decode.secp256k1,

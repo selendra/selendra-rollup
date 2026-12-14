@@ -12,6 +12,12 @@
 //! transaction accessor gets gas-charging [`StateReader`]/[`StateWriter`] impls for the
 //! namespaces its rights grant.
 //!
+//! Two more pieces serve the EVM (Phase 7): the per-block cache ([`PerBlockCache`], values that
+//! are not state and live as long as the checkpoint, with charged puts: [`CacheSize`]), and the
+//! uncharged accessor ([`metered::UnchargedRef`]), User state access that charges no state gas
+//! for the one caller that another meter prices, behind a sealed marker that `make guest`
+//! allow-lists.
+//!
 //! The NOMT state trees: their root ([`StorageRoot`]), the canonical multi-proof
 //! ([`NomtProof`]), proof verification ([`verify_storage_proof`], [`verify_namespace`]) and the
 //! zk-guest storage ([`NomtVerifierStorage`]). All of it is in the guest build too. The native
@@ -58,6 +64,7 @@ pub mod containers;
 pub mod metered;
 pub mod namespaces;
 mod nomt;
+mod per_block;
 mod slot;
 mod storage;
 mod storage_root;
@@ -119,6 +126,7 @@ pub use self::nomt::{
     InvalidNomtProof, NomtProof, NomtVerifierStorage, key_path, leaf_value_bytes,
     namespace_needs_proof, verify_namespace, verify_storage_proof,
 };
+pub use per_block::{CacheSize, PerBlockCache};
 pub use slot::{Prefix, SlotKey, SlotKeyTooShort, SlotValue};
 pub use storage::{
     DefaultStorageSpec, MerkleProofSpec, NodeLeaf, NodeLeafAndMaybeValue, StateRoot, StateUpdate,

@@ -17,6 +17,8 @@ use crate::{
     VersionReader, Witness,
 };
 
+mod cache_and_uncharged;
+
 // -------------------------------------------------------------------------------------------
 // The meter and costs of these tests
 
@@ -73,6 +75,9 @@ const COSTS: StateAccessCosts<u64> = StateAccessCosts {
     accessory_write: 17,
     accessory_write_per_byte: 19,
     scope_open: 23,
+    cache_get: 29,
+    cache_put: 31,
+    cache_put_per_byte: 37,
 };
 
 type Tx<R = TxRights> = MeteredTx<TestStorage, Meter, R>;
@@ -400,6 +405,9 @@ fn gas_overflow_poisons_without_panicking() {
         // One term, no arithmetic: opening a scope cannot overflow, only be refused
         // (`open_scope_out_of_gas_poisons_and_opens_nothing`).
         scope_open: u64::MAX,
+        cache_get: u64::MAX,
+        cache_put: u64::MAX,
+        cache_put_per_byte: u64::MAX,
     };
     type Operation = fn(&mut Ref<'_>) -> Result<(), Error>;
     let operations: [Operation; 4] = [
@@ -539,7 +547,7 @@ fn value_too_large_poisons_before_charging() {
                     namespace,
                     key: key.clone()
                 },
-                len: MAX_STATE_VALUE_SIZE + 1
+                len: MAX_STATE_VALUE_SIZE as u64 + 1
             })
         );
         assert_eq!(tx.metered_view().meter().used, 0);

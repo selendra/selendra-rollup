@@ -2607,6 +2607,7 @@ dependencies = [
  "anyhow",
  "arbitrary",
  "borsh",
+ "postcard",
  "proptest",
  "schemars",
  "selendra-bank",

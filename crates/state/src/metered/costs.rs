@@ -14,6 +14,8 @@
 //! | `delete` (User/Kernel) | `set` with `len = 0` | |
 //! | Accessory `set`/`delete` | `accessory_write + accessory_write_per_byte·(key_len + len)` (`len = 0` for a delete) | |
 //! | open a nested scope (`open_scope`) | `scope_open`, before the scope is pushed | |
+//! | per-block cache get (`cache_get`) | `cache_get` | |
+//! | per-block cache put (`cache_put`, `size` = `CacheSize::cache_size`) | `cache_put + cache_put_per_byte·(key_len + size)` | |
 //!
 //! `key_len` is the whole [`SlotKey`](crate::SlotKey) (prefix included). Upstream charged the
 //! same terms one by one; charging them as one or two sums changes only the gas used by an
@@ -34,6 +36,13 @@ use std::fmt::Debug;
 /// far: a release-mode panic on a user-sized value would halt the chain. (Genesis writes are
 /// metered: `selendra-modules-api`'s `GenesisStateAccessor`.)
 pub const MAX_STATE_VALUE_SIZE: usize = 1 << 20;
+
+/// The longest per-block cache key, in bytes (`SlotKey::len`): 256. A longer key fails with
+/// `CacheKeyTooLong` (poisons the phase), checked first after the scope check in every metered
+/// and uncharged cache get and put, before any charge: `cache_get` is a flat charge (and free
+/// through the uncharged accessor) while a lookup compares key bytes, so the key is bounded.
+/// Changing it changes which transactions revert: a consensus change.
+pub const MAX_CACHE_KEY_LEN: usize = 256;
 
 /// The longest event key, in bytes of its UTF-8 encoding (`key.len()`): 256. Consensus-relevant,
 /// and the one limit both sides use:
@@ -114,6 +123,13 @@ pub struct StateAccessCosts<G> {
     pub accessory_write_per_byte: G,
     /// Fixed cost of opening a nested scope (upstream `to_revertable`: free).
     pub scope_open: G,
+    /// Cost of a per-block cache get (upstream `TempCache`: free).
+    pub cache_get: G,
+    /// Fixed cost of a per-block cache put (upstream: free).
+    pub cache_put: G,
+    /// Cost per byte of key and value (`CacheSize::cache_size`) of a per-block cache put
+    /// (upstream: free).
+    pub cache_put_per_byte: G,
 }
 
 /// `a + b + …`, or `None` on overflow.
@@ -180,6 +196,16 @@ impl<G: StateGas> StateAccessCosts<G> {
             Some(self.accessory_write),
             self.accessory_write_per_byte
                 .checked_scale(key_len.checked_add(len)?),
+        ])
+    }
+
+    /// A per-block cache put of a value of `size` bytes: `cache_put + cache_put_per_byte·(key_len
+    /// + size)`.
+    pub(crate) fn cache_put(&self, key_len: u32, size: u32) -> Option<G> {
+        sum([
+            Some(self.cache_put),
+            self.cache_put_per_byte
+                .checked_scale(key_len.checked_add(size)?),
         ])
     }
 }

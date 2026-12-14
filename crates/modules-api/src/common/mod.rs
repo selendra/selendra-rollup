@@ -16,7 +16,7 @@ mod sponsorship_id;
 mod token_id;
 
 use borsh::{BorshDeserialize, BorshSerialize};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::ConsensusType;
 
@@ -42,7 +42,8 @@ pub use token_id::TokenId;
 /// The kind of sequencer that published a blob.
 ///
 /// borsh: one tag byte, `0` = `Preferred`, `1` = `NonPreferred`. JSON: `"Preferred"` /
-/// `"NonPreferred"`.
+/// `"NonPreferred"`, as a string only (P7-18: serde's derived decoder also takes the map form
+/// `{"Preferred":null}`).
 #[derive(
     Debug,
     PartialEq,
@@ -53,7 +54,6 @@ pub use token_id::TokenId;
     BorshSerialize,
     BorshDeserialize,
     Serialize,
-    Deserialize,
     ConsensusType,
 )]
 #[cfg_attr(
@@ -67,9 +67,72 @@ pub enum SequencerType {
     NonPreferred,
 }
 
+/// JSON accepts only the variant name as a string, so each kind has one JSON encoding (serde's
+/// derived decoder also takes the map form `{"Preferred":null}`); binary formats keep serde's
+/// derived encoding (the variant index), which the derived `Serialize` writes. The same approach
+/// as [`OperatingMode`](crate::OperatingMode).
+impl<'de> Deserialize<'de> for SequencerType {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        enum Repr {
+            Preferred,
+            NonPreferred,
+        }
+
+        const VARIANTS: &[&str] = &["Preferred", "NonPreferred"];
+        if deserializer.is_human_readable() {
+            let name = <String as Deserialize>::deserialize(deserializer)?;
+            match name.as_str() {
+                "Preferred" => Ok(Self::Preferred),
+                "NonPreferred" => Ok(Self::NonPreferred),
+                other => Err(serde::de::Error::unknown_variant(other, VARIANTS)),
+            }
+        } else {
+            Ok(match Repr::deserialize(deserializer)? {
+                Repr::Preferred => Self::Preferred,
+                Repr::NonPreferred => Self::NonPreferred,
+            })
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// P7-18: JSON takes the variant name as a string only, not serde's map form; every name is
+    /// accepted, and a binary format still takes the variant index.
+    #[test]
+    fn sequencer_type_json_refuses_the_map_form() {
+        for (name, kind) in [
+            ("Preferred", SequencerType::Preferred),
+            ("NonPreferred", SequencerType::NonPreferred),
+        ] {
+            assert_eq!(
+                serde_json::from_str::<SequencerType>(&format!("\"{name}\"")).unwrap(),
+                kind
+            );
+            assert!(
+                serde_json::from_str::<SequencerType>(&format!("{{\"{name}\":null}}")).is_err()
+            );
+            assert!(
+                serde_json::from_str::<SequencerType>(&format!("{{\"{name}\":{{}}}}")).is_err()
+            );
+        }
+        for rejected in ["\"preferred\"", "\"Other\"", "0", "null", "[]"] {
+            assert!(serde_json::from_str::<SequencerType>(rejected).is_err());
+        }
+        // A binary format (not human readable) takes the variant index, as before.
+        assert_eq!(
+            postcard::from_bytes::<SequencerType>(&[0]).unwrap(),
+            SequencerType::Preferred
+        );
+        assert!(postcard::from_bytes::<SequencerType>(&[2]).is_err());
+        assert_eq!(
+            postcard::from_bytes::<SequencerType>(&[1]).unwrap(),
+            SequencerType::NonPreferred
+        );
+    }
 
     #[test]
     fn sequencer_type_tags_are_pinned() {
