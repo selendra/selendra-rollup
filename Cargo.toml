@@ -91,6 +91,10 @@ rockbound = { path = "crates/rockbound" }
 # No `std`: revm turns on `alloy-primitives/k256` (through `revm-context-interface` and
 # `alloy-eip7702`), and with `std` that turns on `k256` 0.13's `std` and so `rand_core/getrandom`,
 # which must not reach the zk guest (`make guest`).
+# The Ethereum block header (`Header`, its RLP and `hash_slow`): consensus-critical, exact pin. 2.1.1
+# is the newest that builds with rustc 1.93.0 (2.8 needs 1.94.1, plan D15). No default features: no
+# `std`, so no `getrandom` in the guest.
+alloy-consensus = { version = "=2.1.1", default-features = false }
 alloy-primitives = { version = "=1.7.3", default-features = false, features = ["tiny-keccak"] }
 anyhow = "1.0.95"
 arbitrary = { version = "1.3.2", features = ["derive"] }

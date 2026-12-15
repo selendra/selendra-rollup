@@ -58,3 +58,27 @@ impl EncodeLike<(&EthereumAddress, &Word), StorageKey> for BorshCodec {
         let _ = borsh::to_writer(writer, borrowed.1);
     }
 }
+
+/// `{address}/{slot}`: the address (`0x` and 40 hex digits, as `EthereumAddress` writes it) and
+/// the slot (`0x` and 64 lowercase digits). A state map's key is displayed and parsed like this
+/// (the REST API, Phase 13).
+impl std::fmt::Display for StorageKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.address, self.slot)
+    }
+}
+
+/// Parses what `Display` writes (the address in any form `EthereumAddress` accepts).
+impl std::str::FromStr for StorageKey {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let (address, slot) = s
+            .split_once('/')
+            .ok_or_else(|| anyhow::anyhow!("a storage key is `{{address}}/{{slot}}`"))?;
+        Ok(Self {
+            address: address.parse()?,
+            slot: slot.parse()?,
+        })
+    }
+}

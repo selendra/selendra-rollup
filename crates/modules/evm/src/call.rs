@@ -1,0 +1,257 @@
+//! [`CallMessage`]: the module's calls, and what they do.
+
+use borsh::{BorshDeserialize, BorshSerialize};
+use selendra_interface::common::{RollupHeight, SafeVec};
+use selendra_modules_api::{ChainInfo, ConsensusType, Context, EventEmitter, Spec, TxState};
+use selendra_primitives::EthereumAddress;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    CreationPolicy, Event, Evm, EvmError, EvmFork, MAX_CODE_SIZE_LIMIT, MIN_CODE_SIZE_LIMIT,
+    MIN_FORK_LEAD,
+};
+
+/// The most addresses one `UpdateCreators` call adds, and the most it removes.
+pub const MAX_CREATOR_UPDATES: usize = 32;
+
+/// The module's calls. Tags are explicit (pinned by a known-answer test): `2` `ScheduleFork`,
+/// `3` `CancelFork`, `4` `SetCreationPolicy`, `5` `UpdateCreators`, `6` `SetMaxCodeSize`, `7`
+/// `SetCoinbase`.
+///
+/// **Tags `0` and `1` are reserved** for Phase 7 S4's `Rlp` and `Execute` calls (not declared
+/// yet: a message with either tag does not decode). Every call here is the governance admin's
+/// only (`ensure_admin`, checked first), and every check comes before the first write.
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    BorshSerialize,
+    BorshDeserialize,
+    Serialize,
+    Deserialize,
+    schemars::JsonSchema,
+    ConsensusType,
+)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[schemars(rename = "EvmCallMessage")]
+#[borsh(use_discriminant = true)]
+#[repr(u8)]
+pub enum CallMessage {
+    /// Schedules `fork` at `activate_at`. The fork must be newer than the fork in effect now, and
+    /// the height at least [`MIN_FORK_LEAD`] blocks after the current one. Replaces the pending
+    /// fork, if any.
+    ScheduleFork {
+        /// The fork.
+        fork: EvmFork,
+        /// The first rollup height at which it is in effect.
+        activate_at: RollupHeight,
+    } = 2,
+    /// Cancels the pending fork. There must be one.
+    CancelFork = 3,
+    /// Sets who may deploy contracts, from the next block on (the EVM checks it when it runs a
+    /// creation). Switching to `Everyone` keeps the creators list (a map of unbounded size
+    /// cannot be cleared in O(1)): switching back to `Allowlist` reinstates its entries. The
+    /// policy is part of the block environment's snapshot, so a change made in block `h` first
+    /// applies in block `h + 1`.
+    SetCreationPolicy {
+        /// The policy.
+        policy: CreationPolicy,
+    } = 4,
+    /// Adds `add` to the creators list and removes `remove` from it (idempotent: adding a
+    /// creator already there, or removing one that is not, changes nothing). No address may be in
+    /// both lists. The list applies only under the `Allowlist` policy, and is kept under
+    /// `Everyone`. Unlike every other setting, a change applies **immediately**, to the
+    /// transactions after it in the same block (a map cannot be snapshotted in O(1)): the one
+    /// exception to the next-block rule.
+    UpdateCreators {
+        /// The addresses to add.
+        add: SafeVec<EthereumAddress, MAX_CREATOR_UPDATES>,
+        /// The addresses to remove.
+        remove: SafeVec<EthereumAddress, MAX_CREATOR_UPDATES>,
+    } = 5,
+    /// Sets the largest contract code deployed, in bytes, from the next block on. In
+    /// [`MIN_CODE_SIZE_LIMIT`]`..=`[`MAX_CODE_SIZE_LIMIT`].
+    SetMaxCodeSize {
+        /// The limit.
+        bytes: u32,
+    } = 6,
+    /// Sets the block's beneficiary (`COINBASE`) from the next block on. Value sent to a
+    /// beneficiary no one controls is stuck.
+    SetCoinbase {
+        /// The beneficiary.
+        coinbase: EthereumAddress,
+    } = 7,
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> arbitrary::Arbitrary<'a> for CallMessage {
+    fn arbitrary(u: &mut arbitrary::Unstructured<'a>) -> arbitrary::Result<Self> {
+        Ok(match u.int_in_range(2..=7)? {
+            2 => Self::ScheduleFork {
+                fork: u.arbitrary()?,
+                activate_at: RollupHeight::new(u.arbitrary()?),
+            },
+            3 => Self::CancelFork,
+            4 => Self::SetCreationPolicy {
+                policy: u.arbitrary()?,
+            },
+            5 => Self::UpdateCreators {
+                add: u.arbitrary()?,
+                remove: u.arbitrary()?,
+            },
+            6 => Self::SetMaxCodeSize {
+                bytes: u.arbitrary()?,
+            },
+            _ => Self::SetCoinbase {
+                coinbase: u.arbitrary()?,
+            },
+        })
+    }
+}
+
+impl<S: Spec, C: ChainInfo<S>> Evm<S, C> {
+    pub(crate) fn schedule_fork(
+        &mut self,
+        fork: EvmFork,
+        activate_at: RollupHeight,
+        context: &Context<S>,
+        state: &mut impl TxState<S>,
+    ) -> Result<(), EvmError> {
+        self.ensure_admin(context, state)?;
+        let height = state.rollup_height_to_access();
+        let mut forks = self.scheduled_forks(state)?;
+        let current = *forks.get_at(height);
+        if fork <= current {
+            return Err(EvmError::ForkNotNewer {
+                current,
+                requested: fork,
+            });
+        }
+        let replaced = forks
+            .schedule(fork, activate_at, height, MIN_FORK_LEAD)
+            .map_err(EvmError::Schedule)?;
+        self.forks.set(&forks, state).map_err(EvmError::state)?;
+        self.emit_event(
+            state,
+            Event::ForkScheduled {
+                fork,
+                activate_at,
+                replaced,
+            },
+        )
+        .map_err(EvmError::state)
+    }
+
+    pub(crate) fn cancel_fork(
+        &mut self,
+        context: &Context<S>,
+        state: &mut impl TxState<S>,
+    ) -> Result<(), EvmError> {
+        self.ensure_admin(context, state)?;
+        let height = state.rollup_height_to_access();
+        let mut forks = self.scheduled_forks(state)?;
+        let cancelled = forks.cancel(height).ok_or(EvmError::NoPendingFork)?;
+        self.forks.set(&forks, state).map_err(EvmError::state)?;
+        self.emit_event(
+            state,
+            Event::ForkCancelled {
+                fork: cancelled.value,
+                activate_at: cancelled.at,
+            },
+        )
+        .map_err(EvmError::state)
+    }
+
+    pub(crate) fn set_creation_policy(
+        &mut self,
+        policy: CreationPolicy,
+        context: &Context<S>,
+        state: &mut impl TxState<S>,
+    ) -> Result<(), EvmError> {
+        self.ensure_admin(context, state)?;
+        let mut config = self.read_config(state)?;
+        config.creation_policy = policy;
+        self.config.set(&config, state).map_err(EvmError::state)?;
+        self.emit_event(state, Event::CreationPolicySet { policy })
+            .map_err(EvmError::state)
+    }
+
+    pub(crate) fn update_creators(
+        &mut self,
+        add: SafeVec<EthereumAddress, MAX_CREATOR_UPDATES>,
+        remove: SafeVec<EthereumAddress, MAX_CREATOR_UPDATES>,
+        context: &Context<S>,
+        state: &mut impl TxState<S>,
+    ) -> Result<(), EvmError> {
+        self.ensure_admin(context, state)?;
+        // At most 32 × 32 comparisons: no gas beyond the state accesses.
+        if let Some(address) = add.iter().find(|address| remove.contains(address)) {
+            return Err(EvmError::CreatorInBothLists { address: *address });
+        }
+        for address in add.iter() {
+            self.creators
+                .set(address, &(), state)
+                .map_err(EvmError::state)?;
+        }
+        for address in remove.iter() {
+            self.creators
+                .delete(address, state)
+                .map_err(EvmError::state)?;
+        }
+        self.emit_event(
+            state,
+            Event::CreatorsUpdated {
+                added: add,
+                removed: remove,
+            },
+        )
+        .map_err(EvmError::state)
+    }
+
+    pub(crate) fn set_max_code_size(
+        &mut self,
+        bytes: u32,
+        context: &Context<S>,
+        state: &mut impl TxState<S>,
+    ) -> Result<(), EvmError> {
+        self.ensure_admin(context, state)?;
+        if !(MIN_CODE_SIZE_LIMIT..=MAX_CODE_SIZE_LIMIT).contains(&bytes) {
+            return Err(EvmError::MaxCodeSizeOutOfRange {
+                bytes,
+                min: MIN_CODE_SIZE_LIMIT,
+                max: MAX_CODE_SIZE_LIMIT,
+            });
+        }
+        let mut config = self.read_config(state)?;
+        config.max_code_size = bytes;
+        self.config.set(&config, state).map_err(EvmError::state)?;
+        self.emit_event(state, Event::MaxCodeSizeSet { bytes })
+            .map_err(EvmError::state)
+    }
+
+    pub(crate) fn set_coinbase(
+        &mut self,
+        coinbase: EthereumAddress,
+        context: &Context<S>,
+        state: &mut impl TxState<S>,
+    ) -> Result<(), EvmError> {
+        self.ensure_admin(context, state)?;
+        let mut config = self.read_config(state)?;
+        config.coinbase = coinbase;
+        self.config.set(&config, state).map_err(EvmError::state)?;
+        self.emit_event(state, Event::CoinbaseSet { coinbase })
+            .map_err(EvmError::state)
+    }
+
+    fn ensure_admin(
+        &self,
+        context: &Context<S>,
+        state: &mut impl TxState<S>,
+    ) -> Result<(), EvmError> {
+        self.governance
+            .ensure_admin(context.sender(), state)
+            .map(|_| ())
+            .map_err(EvmError::from_governance)
+    }
+}

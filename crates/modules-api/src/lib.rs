@@ -33,6 +33,7 @@
 //! - [`common`]: token amounts ([`Amount`]), 32-byte ids shown as bech32m ([`hash32_id!`],
 //!   [`ModuleId`], [`TokenId`]), module errors ([`ModuleError`], [`ErrorDetail`]) and the cryptography
 //!   bounds of the module system ([`PublicKeyExt`], [`SignatureExt`]);
+//! - [`ChainInfo`]: the block's base fee and time, which chain-state provides and the EVM reads;
 //! - [`runtime`] ([`OperatingMode`]);
 //! - [`transaction`]: a transaction's details ([`TxDetails`], [`AuthenticatedTransactionData`],
 //!   [`PriorityFeeBips`]), native transactions (single-key or multisig, ed25519 or secp256k1:
@@ -73,6 +74,7 @@ extern crate self as selendra_modules_api;
 
 pub mod authenticator;
 pub mod capabilities;
+mod chain_info;
 pub mod common;
 mod consensus_types;
 mod dependencies;
@@ -98,6 +100,7 @@ selendra_interface::__if_native! {
     );
 }
 
+pub use chain_info::ChainInfo;
 #[cfg(feature = "native")]
 pub use common::PrivateKeyExt;
 pub use common::{

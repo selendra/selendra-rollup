@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 # `B256` and `U256`, and `keccak256` (the SP1-patched `tiny-keccak` backend).
+# The Ethereum block header (`Header`, its RLP and hash).
+alloy-consensus = { workspace = true }
 alloy-primitives = { workspace = true }
 anyhow = { workspace = true }
 arbitrary = { workspace = true, optional = true }
@@ -16,7 +18,11 @@ borsh = { workspace = true }
 # `SpecId` and `Bytecode`; no default features, see the workspace entry.
 revm = { workspace = true }
 schemars = { workspace = true }
-# `hex_string_serde` and `SafeVec`.
+# The block gas limit comes from the fee parameters (Phase 7, D1-B).
+selendra-fee-params = { workspace = true }
+# The configuration calls are the admin's (`ensure_admin`); `Scheduled` and `Activation`.
+selendra-governance = { workspace = true }
+# `hex_string_serde`, `HexString`, `SafeVec`, `RollupHeight`.
 selendra-interface = { workspace = true }
 selendra-modules-api = { workspace = true }
 # `EthereumAddress`, the contract's address in a storage key.
@@ -30,6 +36,8 @@ thiserror = { workspace = true }
 # run in the guest configuration (`make guest`).
 [dev-dependencies]
 selendra-evm = { path = ".", features = ["test-utils"] }
+# The test runtime's bank.
+selendra-bank = { workspace = true }
 proptest = { workspace = true }
 # The types' JSON.
 serde_json = { workspace = true }
@@ -38,15 +46,25 @@ test-strategy = { workspace = true }
 [features]
 default = []
 # Node-only code (never in the zk guest); it also keeps emitted events.
-native = ["selendra-modules-api/native"]
+native = [
+    "selendra-modules-api/native",
+    "selendra-governance/native",
+    "selendra-fee-params/native",
+]
 # `arbitrary::Arbitrary` for this crate's types (the round-trip tests).
 arbitrary = [
     "dep:arbitrary",
     "selendra-modules-api/arbitrary",
     "selendra-interface/arbitrary",
+    "selendra-governance/arbitrary",
+    "selendra-fee-params/arbitrary",
 ]
 # Test support (test runtimes, helpers). Never in a node or guest build.
-test-utils = ["selendra-modules-api/test-utils"]
+test-utils = [
+    "selendra-modules-api/test-utils",
+    "selendra-governance/test-utils",
+    "selendra-fee-params/test-utils",
+]
 
 [lints]
 workspace = true

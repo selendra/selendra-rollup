@@ -20,6 +20,8 @@ selendra-modules-api = { path = "../crates/modules-api", features = ["test-utils
 # The modules of the `phase6_runtime_call` test runtime (Parts A and B).
 selendra-accounts = { path = "../crates/modules/accounts" }
 selendra-bank = { path = "../crates/modules/bank" }
+# The EVM's stored and signed types (`evm_types`).
+selendra-evm = { path = "../crates/modules/evm" }
 selendra-fee-params = { path = "../crates/modules/fee-params" }
 selendra-fee-sponsor = { path = "../crates/modules/fee-sponsor" }
 selendra-fee-tokens = { path = "../crates/modules/fee-tokens" }
@@ -52,6 +54,13 @@ bench = false
 [[bin]]
 name = "authenticator"
 path = "fuzz_targets/authenticator.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "evm_types"
+path = "fuzz_targets/evm_types.rs"
 test = false
 doc = false
 bench = false

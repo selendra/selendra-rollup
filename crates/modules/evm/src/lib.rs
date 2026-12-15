@@ -1,18 +1,49 @@
-//! Selendra's EVM module (revm; discriminant 15, reserved in `docs/serialization.md`).
+//! Selendra's EVM module (revm; discriminant 15, `evm`).
 //!
-//! Phase 7 step S1 holds the **base types** only, with their canonical encodings, so the steps
-//! that store EVM state can use them: a 256-bit [`Word`], a keccak-256 [`EvmHash`], the
-//! [`StorageKey`] of a contract's storage slot, deployed [`Code`] and the [`EvmFork`]s Selendra
-//! can schedule. The module itself (`Module`, `ModuleInfo`, state items and calls) comes in
-//! Phase 7 S3; the log, receipt, header, block environment and account record types are defined
-//! by the steps that store them, from these types.
+//! Phase 7 step S3 is the module's **skeleton**: its provable state, a validated genesis with
+//! predeployed contracts, the governance admin's configuration calls, and block hooks that keep
+//! an Ethereum-shaped header chain, the 256-block hash window and the block environment.
+//! Nothing executes yet: S4 adds the `Rlp` and `Execute` calls (tags `0` and `1`, reserved
+//! here), the revm database and receipts.
 //!
-//! The crate also pins that revm builds and runs in every configuration Selendra checks (native,
-//! the zk guest configuration `--no-default-features`, and 32-bit): `tests/revm_smoke.rs` runs
-//! a contract and every precompile of the Prague fork. revm is built without default features,
-//! so there are no C backends and no `std`: native nodes and the guest run the same code.
+//! - **State** (all User state, all provable; ids are explicit and never reused): the chain ID
+//!   (`0`), the fork schedule (`1`, a [`Scheduled`] fork), the configuration ([`EvmConfig`], `2`),
+//!   the creators list (`3`), the contracts' accounts (`4`, [`EvmAccount`]), storage (`5`) and
+//!   code (`6`, keyed by its keccak-256 hash), the last 256 block hashes (`7`), the head
+//!   [`EvmHeader`] (`8`) and the block environment ([`EvmBlockEnv`], `9`). Externally owned
+//!   accounts have no record (their nonce is the uniqueness module's, D4) and no balance is
+//!   stored (the bank's, D5).
+//! - **Genesis** ([`EvmGenesisConfig`]): validated whole before the first write (upstream wrote
+//!   the admin first, U17), the code hash computed from the code (U18), forks a [`Scheduled`]
+//!   value (U19), the creators a map and a policy (U20). It reads Kernel state (the chain info's
+//!   time and base fee, the fee parameters' gas limit) for block 0's header.
+//! - **Calls** ([`CallMessage`]): the governance admin's only (`governance.ensure_admin`, D9):
+//!   scheduling and cancelling a fork, the creation policy, the creators list, the code size
+//!   limit and the coinbase. Each validates before it writes; changes apply from the next block,
+//!   except the creators list, which is live: `UpdateCreators` applies immediately (a map cannot
+//!   be snapshotted in O(1)), the one exception.
+//! - **Hooks**: the begin hook seals the parent's header (state root, hash, the 256-block
+//!   window) and writes the block's environment; the end hook writes the head header. See
+//!   [`hooks`] for the fallbacks: corrupt state stops the EVM, never the chain.
+//! - **[`ChainInfo`]** (D2): the module is generic over where the block's base fee and time come
+//!   from (`Evm<S, C>`): chain-state in Phase 8, `test_utils::TestChainInfo` until then.
 //!
-//! Encodings are in `docs/serialization.md`, "EVM types (Phase 7)".
+//! # The networks
+//! The chain ID is 1961 on every network, devnets included: the user accepts the replay overlap
+//! with the old Selendra mainnet (Phase 7 plan, §8). It is still a genesis value, not a
+//! constant. The devnet's creation policy is `everyone`; the testnet's is `allowlist` until
+//! Phase 12 measures proving cost per EVM gas.
+//!
+//! # Base types and revm
+//! The base types ([`Word`], [`EvmHash`], [`StorageKey`], [`Code`], [`EvmFork`]) come from step
+//! S1. The crate also pins that revm builds and runs in every configuration Selendra checks
+//! (native, the zk guest configuration `--no-default-features`, and 32-bit):
+//! `tests/revm_smoke.rs` runs a contract and every precompile of the Prague fork. revm is built
+//! without default features, so there are no C backends and no `std`: native nodes and the guest
+//! run the same code.
+//!
+//! Encodings are in `docs/serialization.md`, "EVM types (Phase 7)" and "EVM module (Phase 7
+//! S3)".
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -21,6 +52,309 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
+mod call;
+mod error;
+mod event;
+mod genesis;
+pub mod hooks;
+#[cfg(feature = "test-utils")]
+pub mod test_utils;
+#[cfg(test)]
+mod tests;
 mod types;
 
-pub use types::{Code, CodeError, EvmFork, EvmHash, MAX_CODE_BYTES, StorageKey, Word};
+pub use call::{CallMessage, MAX_CREATOR_UPDATES};
+pub use error::EvmError;
+pub use event::Event;
+pub use genesis::{
+    EvmGenesisConfig, GenesisAccount, GenesisStorage, MAX_CHAIN_ID, MAX_GENESIS_ACCOUNTS,
+    MAX_GENESIS_CREATORS, MAX_GENESIS_STORAGE_SLOTS,
+};
+pub use hooks::{EVM_GAS_RATIO, evm_base_fee, evm_gas_limit};
+use selendra_fee_params::FeeParamsModule;
+use selendra_governance::{Activation, Governance, Scheduled};
+use selendra_interface::common::RollupHeight;
+use selendra_interface::da::DaSpec;
+use selendra_modules_api::{
+    ChainInfo, Context, GenesisState, Module, ModuleId, ModuleInfo, Spec, TxState,
+};
+use selendra_primitives::EthereumAddress;
+use selendra_state::{StateMap, StateReader, StateValue, User};
+pub use types::{
+    Code, CodeError, CreationPolicy, EMPTY_REQUESTS_HASH, EMPTY_TRIE_ROOT, EvmAccount, EvmBlockEnv,
+    EvmConfig, EvmFork, EvmHash, EvmHeader, KECCAK_EMPTY, LOGS_BLOOM_BYTES, MAX_CODE_BYTES,
+    StorageKey, Word,
+};
+
+/// How many blocks ahead of the current one a fork must be scheduled: about an hour at one
+/// second a block (like the operating mode's switch, D3). Time to cancel a mistaken schedule.
+pub const MIN_FORK_LEAD: u64 = 3600;
+
+/// The smallest code size limit: EIP-170's 24,576 bytes.
+pub const MIN_CODE_SIZE_LIMIT: u32 = 24_576;
+
+/// The largest code size limit: 131,072 bytes, [`MAX_CODE_BYTES`] (the cap of the stored
+/// [`Code`], plan D12). The init code limit is twice the limit in force (EIP-3860).
+pub const MAX_CODE_SIZE_LIMIT: u32 = 131_072;
+
+// The two constants and `Code`'s cap say the same thing.
+const _: () = assert!(MAX_CODE_SIZE_LIMIT as usize == MAX_CODE_BYTES);
+
+/// How many block hashes are kept: `BLOCKHASH` reaches the 256 blocks before the current one.
+pub const BLOCK_HASH_WINDOW: u64 = 256;
+
+/// The EVM module: the chain ID, the fork schedule, the configuration and creators, the
+/// contracts' accounts, storage and code, the block hashes, the head header and the block
+/// environment. `C` is where the block's base fee and time come from ([`ChainInfo`]).
+#[derive(Clone, ModuleInfo)]
+#[module_info(discriminant = 15, name = "evm")]
+pub struct Evm<S: Spec, C: ChainInfo<S>> {
+    #[id]
+    id: ModuleId,
+    /// The configuration calls are the admin's (`ensure_admin`).
+    #[module]
+    governance: Governance<S>,
+    /// The block gas limit (Phase 7, D1-B).
+    #[module]
+    fee_params: FeeParamsModule<S>,
+    /// The block's base fee and time (D2).
+    #[module]
+    chain_info: C,
+    /// The chain ID: genesis sets it, nothing changes it (D14).
+    #[state(item = 0)]
+    chain_id: StateValue<u64>,
+    /// The fork schedule: the fork in effect and at most one pending.
+    #[state(item = 1)]
+    forks: StateValue<Scheduled<EvmFork>>,
+    /// The settings the begin-block hook copies into the block environment.
+    #[state(item = 2)]
+    config: StateValue<EvmConfig>,
+    /// The addresses allowed to deploy contracts under the `Allowlist` policy.
+    #[state(item = 3)]
+    creators: StateMap<EthereumAddress, ()>,
+    /// The contracts' nonces and code hashes.
+    #[state(item = 4)]
+    accounts: StateMap<EthereumAddress, EvmAccount>,
+    /// The contracts' storage; no zero values are stored.
+    #[state(item = 5)]
+    storage: StateMap<StorageKey, Word>,
+    /// Contract code, by the keccak-256 hash of the code.
+    #[state(item = 6)]
+    code: StateMap<EvmHash, Code>,
+    /// The hashes of the last 256 sealed blocks, by block number.
+    #[state(item = 7)]
+    block_hashes: StateMap<u64, EvmHash>,
+    /// The last block's header.
+    #[state(item = 8)]
+    head: StateValue<EvmHeader>,
+    /// The environment the current block executes against.
+    #[state(item = 9)]
+    block_env: StateValue<EvmBlockEnv>,
+}
+
+impl<S: Spec, C: ChainInfo<S>> Module for Evm<S, C> {
+    type Config = EvmGenesisConfig;
+    type CallMessage = CallMessage;
+    type Event = Event;
+    type Error = EvmError;
+
+    fn genesis(
+        &mut self,
+        _genesis_rollup_header: &<S::Da as DaSpec>::BlockHeader,
+        config: &EvmGenesisConfig,
+        state: &mut impl GenesisState<S>,
+    ) -> anyhow::Result<()> {
+        self.init_module(config, state)
+    }
+
+    fn call(
+        &mut self,
+        message: CallMessage,
+        context: &Context<S>,
+        state: &mut impl TxState<S>,
+    ) -> Result<(), EvmError> {
+        match message {
+            CallMessage::ScheduleFork { fork, activate_at } => {
+                self.schedule_fork(fork, activate_at, context, state)
+            }
+            CallMessage::CancelFork => self.cancel_fork(context, state),
+            CallMessage::SetCreationPolicy { policy } => {
+                self.set_creation_policy(policy, context, state)
+            }
+            CallMessage::UpdateCreators { add, remove } => {
+                self.update_creators(add, remove, context, state)
+            }
+            CallMessage::SetMaxCodeSize { bytes } => self.set_max_code_size(bytes, context, state),
+            CallMessage::SetCoinbase { coinbase } => self.set_coinbase(coinbase, context, state),
+        }
+    }
+
+    fn begin_rollup_block_hook(
+        &mut self,
+        visible_hash: &<<S as Spec>::Storage as selendra_state::Storage>::Root,
+        state: &mut selendra_modules_api::BlockState<'_, S>,
+    ) {
+        self.begin_block(visible_hash, state);
+    }
+
+    fn end_rollup_block_hook(&mut self, state: &mut selendra_modules_api::BlockState<'_, S>) {
+        self.end_block(state);
+    }
+}
+
+/// The reads. They fail only on a failed state access, or a value genesis sets missing (corrupt
+/// state); none panics. S4, S9 and the tests use them.
+impl<S: Spec, C: ChainInfo<S>> Evm<S, C> {
+    /// The chain ID.
+    ///
+    /// # Errors
+    /// It is not set ([`EvmError::ChainIdUnset`]), or the read failed.
+    pub fn chain_id<A: StateReader<User>>(&self, state: &mut A) -> Result<u64, EvmError> {
+        self.chain_id
+            .get(state)
+            .map_err(EvmError::state)?
+            .ok_or(EvmError::ChainIdUnset)
+    }
+
+    /// The fork in effect at `height`.
+    ///
+    /// # Errors
+    /// The schedule is not set ([`EvmError::ForksUnset`]), or the read failed.
+    pub fn fork_at<A: StateReader<User>>(
+        &self,
+        height: RollupHeight,
+        state: &mut A,
+    ) -> Result<EvmFork, EvmError> {
+        Ok(*self.scheduled_forks(state)?.get_at(height))
+    }
+
+    /// The fork scheduled after `height` (not yet in effect at `height`), if any.
+    ///
+    /// # Errors
+    /// As [`fork_at`](Self::fork_at).
+    pub fn pending_fork<A: StateReader<User>>(
+        &self,
+        height: RollupHeight,
+        state: &mut A,
+    ) -> Result<Option<Activation<EvmFork>>, EvmError> {
+        Ok(self.scheduled_forks(state)?.pending_at(height).cloned())
+    }
+
+    /// The configuration in force for the next block.
+    ///
+    /// # Errors
+    /// It is not set ([`EvmError::ConfigUnset`]), or the read failed.
+    pub fn config<A: StateReader<User>>(&self, state: &mut A) -> Result<EvmConfig, EvmError> {
+        self.read_config(state)
+    }
+
+    /// Whether `address` is on the creators list.
+    ///
+    /// # Errors
+    /// The read failed.
+    pub fn is_creator<A: StateReader<User>>(
+        &self,
+        address: &EthereumAddress,
+        state: &mut A,
+    ) -> Result<bool, EvmError> {
+        Ok(self
+            .creators
+            .get(address, state)
+            .map_err(EvmError::state)?
+            .is_some())
+    }
+
+    /// The record of the contract at `address`, if there is one.
+    ///
+    /// # Errors
+    /// The read failed.
+    pub fn account<A: StateReader<User>>(
+        &self,
+        address: &EthereumAddress,
+        state: &mut A,
+    ) -> Result<Option<EvmAccount>, EvmError> {
+        self.accounts.get(address, state).map_err(EvmError::state)
+    }
+
+    /// The value of a storage slot: [`Word::ZERO`] if none is stored.
+    ///
+    /// # Errors
+    /// The read failed.
+    pub fn storage_at<A: StateReader<User>>(
+        &self,
+        address: &EthereumAddress,
+        slot: &Word,
+        state: &mut A,
+    ) -> Result<Word, EvmError> {
+        Ok(self
+            .storage
+            .get(&StorageKey::new(*address, *slot), state)
+            .map_err(EvmError::state)?
+            .unwrap_or(Word::ZERO))
+    }
+
+    /// The code with this hash, if stored.
+    ///
+    /// # Errors
+    /// The read failed.
+    pub fn code<A: StateReader<User>>(
+        &self,
+        hash: &EvmHash,
+        state: &mut A,
+    ) -> Result<Option<Code>, EvmError> {
+        self.code.get(hash, state).map_err(EvmError::state)
+    }
+
+    /// The hash of block `number`, if it is one of the last 256 sealed.
+    ///
+    /// # Errors
+    /// The read failed.
+    pub fn block_hash<A: StateReader<User>>(
+        &self,
+        number: u64,
+        state: &mut A,
+    ) -> Result<Option<EvmHash>, EvmError> {
+        self.block_hashes
+            .get(&number, state)
+            .map_err(EvmError::state)
+    }
+
+    /// The last block's header.
+    ///
+    /// # Errors
+    /// It is not set ([`EvmError::HeadUnset`]), or the read failed.
+    pub fn head<A: StateReader<User>>(&self, state: &mut A) -> Result<EvmHeader, EvmError> {
+        self.head
+            .get(state)
+            .map_err(EvmError::state)?
+            .ok_or(EvmError::HeadUnset)
+    }
+
+    /// The environment of the current block.
+    ///
+    /// # Errors
+    /// It is not set ([`EvmError::BlockEnvUnset`]), or the read failed.
+    pub fn block_env<A: StateReader<User>>(&self, state: &mut A) -> Result<EvmBlockEnv, EvmError> {
+        self.block_env
+            .get(state)
+            .map_err(EvmError::state)?
+            .ok_or(EvmError::BlockEnvUnset)
+    }
+
+    fn scheduled_forks<A: StateReader<User>>(
+        &self,
+        state: &mut A,
+    ) -> Result<Scheduled<EvmFork>, EvmError> {
+        self.forks
+            .get(state)
+            .map_err(EvmError::state)?
+            .ok_or(EvmError::ForksUnset)
+    }
+
+    fn read_config<A: StateReader<User>>(&self, state: &mut A) -> Result<EvmConfig, EvmError> {
+        self.config
+            .get(state)
+            .map_err(EvmError::state)?
+            .ok_or(EvmError::ConfigUnset)
+    }
+}

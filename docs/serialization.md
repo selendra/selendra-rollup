@@ -801,7 +801,7 @@ module crate pins its row (`test_utils::assert_module_layout`).
 | 12 | `fee_sponsor` | `selendra-fee-sponsor` | 6 |
 | 13 | `chain_state` | reserved | 8 |
 | 14 | `blob_storage` | reserved | 8 |
-| 15 | `evm` | reserved | 7 |
+| 15 | `evm` | `selendra-evm` | 7 |
 | 16 | `sequencing_params` | reserved | 11 |
 | 17 | `timelock` | reserved | later |
 | 18–127 | | free | |
@@ -812,7 +812,9 @@ module crate pins its row (`test_utils::assert_module_layout`).
 name, each exactly once) and one attribute per field: `#[id]` (exactly one field: the
 `ModuleId`, `ModuleId::from_name(NAME)`), `#[state(item = N)]` (optionally
 `codec = path`: the codec is `path()` instead of `Default::default()`), `#[module]` (a
-dependency, with the same spec) or `#[phantom]`. The first generic parameter is the spec.
+dependency, with the same spec) or `#[phantom]`. The first generic parameter is the spec; others
+are allowed (the EVM is `Evm<S, C: ChainInfo<S>>`, and its `#[module]` field of type `C` is a
+dependency like any other: the derive needed no change).
 Anything else (a missing or repeated attribute or key, an unknown key, discriminant 0, an
 invalid name, an item id outside 0..=255 or used twice, an enum or tuple struct) is a compile
 error spanned at the input. A hand-written `ModuleInfo` gets none of these per-module checks:
@@ -1143,8 +1145,8 @@ signs native transactions and gives the account the authenticator assigns them.
 
 `selendra-evm` (S1). The EVM's base types, newtypes with their own encodings (nothing of revm's
 or alloy's is serialized). Each is a consensus type with a borsh round-trip proptest; the
-log, receipt, header, block environment and account record types are defined by the steps that
-store them (S3, S4, S9), from these. JSON hex is `0x` and lowercase digits, exactly 64 for a
+log and receipt types are defined by the steps that store them (S4, S9), from these; the account,
+configuration, block environment and header records are in "EVM module (Phase 7 S3)" below. JSON hex is `0x` and lowercase digits, exactly 64 for a
 fixed 32-byte type, and the decoders reject anything else (no prefix, uppercase, odd or wrong
 length).
 
@@ -1935,6 +1937,156 @@ with the same manager twice fails `duplicate_manager`.
   "budget_exhausted" | "budget_overflow" | "budget_missing" | "index_overflow" | "id_taken" |
   "bank" | "fee_tokens" | "state", …}`.
 
+### EVM module (Phase 7 S3)
+
+`selendra-evm`, discriminant 15, name `evm`. `Evm<S, C: ChainInfo<S>>` holds `governance` (1),
+`fee_params` (5) and the chain info `C` (in tests `TestChainInfo`, 230), in that order. S3 is the
+skeleton: state, genesis, the admin's calls and the block hooks. Execution comes in S4, which adds
+the calls with tags `0` (`Rlp`) and `1` (`Execute`): they are reserved, and no message with
+either tag decodes now. All state is User state and provable; there is no Accessory item yet.
+
+| Item | Name | Key → value |
+|---|---|---|
+| 0 | `chain_id` | `u64`: genesis sets it, never changes (D14) |
+| 1 | `forks` | `Scheduled<EvmFork>`: the fork in effect, and at most one pending |
+| 2 | `config` | `EvmConfig` |
+| 3 | `creators` | `EthereumAddress` → `()` (an empty value; present means listed) |
+| 4 | `accounts` | `EthereumAddress` → `EvmAccount` (contracts only; D4) |
+| 5 | `storage` | `StorageKey` → `Word` (no zero value is stored) |
+| 6 | `code` | `EvmHash` (the keccak-256 of the code) → `Code` |
+| 7 | `block_hashes` | `u64` block number → `EvmHash`: the last 256 sealed blocks |
+| 8 | `head` | `EvmHeader`: the last block's header |
+| 9 | `block_env` | `EvmBlockEnv`: what the current block executes against |
+
+State keys display and parse as `{address}/{slot}` for a `StorageKey` (`0x` and 40 hex digits, `/`,
+`0x` and 64 lowercase digits).
+
+**Types** (all consensus types with a borsh round-trip proptest; JSON rejects unknown fields,
+hashes and words are `0x` and lowercase hex, addresses are written in EIP-55 and read in EIP-55
+or all lowercase):
+
+| Type | borsh | JSON |
+|---|---|---|
+| `EvmAccount` | `nonce` `u64` LE, `code_hash` 32 bytes | `{"nonce", "code_hash"}`. No balance (the bank's, D5). `code_hash` is `KECCAK_EMPTY` (`0xc5d246…a470`) for a contract with no code; then there is no `code` entry |
+| `EvmConfig` | `coinbase` 20 bytes, `max_code_size` `u32` LE, `creation_policy` 1 byte | `{"coinbase", "max_code_size", "creation_policy"}` |
+| `CreationPolicy` | one byte: `0` `Everyone`, `1` `Allowlist` | `"everyone"`, `"allowlist"`; the map form `{"everyone":null}` is refused |
+| `EvmBlockEnv` | `number` `u64`, `timestamp` `u64`, `coinbase` 20 bytes, `base_fee` `u64`, `gas_limit` `u64`, `prevrandao` 32 bytes, `fork` 1 byte, `max_code_size` `u32`, `creation_policy` 1 byte, `parent_hash` 32 bytes (all integers LE) | the fields by name (`creation_policy` as `"everyone"` or `"allowlist"`) |
+| `EvmHeader` | `parent_hash` 32, `coinbase` 20, `state_root` 32, `transactions_root` 32, `receipts_root` 32, `logs_bloom` 256, then `number`, `gas_limit`, `gas_used`, `timestamp` `u64` LE, `prevrandao` 32, `base_fee` `u64` LE | the fields by name; `logs_bloom` is `0x` and 512 lowercase digits |
+
+`EvmHeader::hash` is the keccak-256 of the Ethereum RLP of the full Prague header, built with
+`alloy_consensus::Header`; the fixed fields are not stored: ommers hash = the hash of the empty
+list, difficulty 0, extra data empty, nonce 0, withdrawals root = the empty trie root
+(`0x56e81f…b421`), blob gas used 0, excess blob gas 0, parent beacon block root zero, requests
+hash = `sha256("")` (`0xe3b0c4…b855`). Osaka adds no header field. A known-answer test assembles
+the RLP by hand and checks the hash. `EvmBlockEnv` is a snapshot the begin hook takes, so a block
+never sees two values of anything: admin changes apply from the next block, including the creation
+policy (`creation_policy`; S4's deploy check reads it from the environment). The one exception is
+the creators list: a map cannot be snapshotted in O(1), so `UpdateCreators` applies immediately,
+to the transactions after it in the same block. A header's `state_root` is zero until sealed: a
+zero root means "not sealed yet" (a real user root is a hash, never zero).
+
+**Calls** (`CallMessage`, JSON externally tagged by the variant's `snake_case` name). Every call is
+the governance admin's only (`ensure_admin`, checked first), and every check comes before the
+first write. Changes apply from the next block, except `UpdateCreators`, which applies immediately.
+
+| Tag | Variant | Checks | Effect |
+|---|---|---|---|
+| 0, 1 | (reserved for S4's `Rlp` and `Execute`) | | |
+| 2 | `ScheduleFork { fork, activate_at }` | `fork` newer than the fork in effect now (`fork_not_newer`); `activate_at` at least `MIN_FORK_LEAD` = 3,600 heights ahead (`too_early`) | replaces the pending fork |
+| 3 | `CancelFork` | a fork is pending (`no_pending_fork`) | removes it |
+| 4 | `SetCreationPolicy { policy }` | | from the next block (snapshotted in `block_env`); `Everyone` keeps the `creators` entries (a map cannot be cleared in O(1)); `Allowlist` reinstates them |
+| 5 | `UpdateCreators { add, remove }`, each at most 32 addresses | no address in both lists (`creator_in_both_lists`) | idempotent set and delete; applies immediately (the one exception to the next-block rule) |
+| 6 | `SetMaxCodeSize { bytes }` | in 24,576..=131,072 (`max_code_size_out_of_range`) | |
+| 7 | `SetCoinbase { coinbase }` | | |
+
+**Events**: `ForkScheduled { fork, activate_at, replaced }` (`replaced`: the `Activation` of the
+pending fork it replaced, or `null`), `ForkCancelled { fork, activate_at }`,
+`CreationPolicySet { policy }`, `CreatorsUpdated { added, removed }` (the call's lists),
+`MaxCodeSizeSet { bytes }`, `CoinbaseSet { coinbase }`. Hooks emit none.
+
+**Errors**: `{"error_code": "not_admin" | "governance" | "fork_not_newer" | "no_pending_fork" |
+"max_code_size_out_of_range" | "creator_in_both_lists" | "chain_id_unset" | "forks_unset" |
+"config_unset" | "head_unset" | "block_env_unset" | "state" | "too_early" | "no_height_left", …}`.
+A value genesis sets that is missing is a typed `…_unset` error from the reads, never a panic.
+
+**Genesis** (`EvmGenesisConfig`, strict JSON, not a consensus type: genesis writes what it
+describes). Everything is validated in memory before the first write (upstream wrote the admin
+first, U17); then the values block 0's header needs are read (an unavailable one is a genesis
+error); then the writes, in a fixed order: `chain_id`, `forks`, `config`, `creators` (address
+order), the accounts in address order (`accounts`, `code` once per distinct hash, `storage` in
+slot order), `head`. Rules (each error names the rule and the entry):
+
+- `chain_id` in `1..=4,503,599,627,370,476` (`MAX_CHAIN_ID`, MetaMask's largest chain ID; the
+  value is inferred, not cited). The networks use 1961, devnets included (plan §8: the replay
+  overlap with the old Selendra mainnet is accepted); it is still a genesis value.
+- `fork`: any supported fork (the networks use `prague`).
+- `coinbase`: the network's choice; value sent to the zero address is stuck (D13).
+- `max_code_size` in `24,576..=131,072` (EIP-170 up to `Code`'s cap); the init code limit is twice
+  it (EIP-3860), derived.
+- `creation_policy` and `creators` (at most 1,024, no duplicates, allowed with either policy).
+  Devnets use `everyone`; the testnet starts with `allowlist` until Phase 12.
+- `accounts`, the predeployed contracts, at most 1,024, with at most 65,536 storage slots in all.
+  Each `{address, nonce, code, storage}`: the code hash is computed (upstream took it from the
+  config, U18); `code` is required (not empty, no `0xEF` prefix, at most `max_code_size`);
+  `nonce` below `u64::MAX` (EIP-2681); `storage` is a JSON object slot → value (both `Word`),
+  refused with a duplicate key (the decoder checks it; serde's maps keep the last silently) or a
+  zero value (zero means absent); no duplicate address; no address whose first 18 bytes are zero
+  (`0x…0000`–`0x…ffff`: precompiles, present and future, and S8's Selendra precompile). No balance
+  field: SEL comes from the bank's genesis.
+- Genesis runs after its dependencies', and reads Kernel state through the genesis accessor
+  (`GenesisState` reads and writes Kernel state): the chain info's time and base fee and the fee
+  parameters' block gas limit at height 0.
+
+Block 0's header: number 0, parent hash zero, state root zero (the begin hook of block 1 fills
+it), empty-trie roots, zero bloom, gas used 0, timestamp and base fee from the chain info, gas
+limit from `fee_params`, the coinbase of the config, `prevrandao` zero.
+
+**Hooks** (unmetered, O(1), none panics). `EVM_GAS_RATIO = [1, 1]` (a placeholder until Phase 12;
+at least one entry must be non-zero, checked at compile time), `evm_base_fee(price, ratio)` =
+`Σ price[d] × ratio[d]` in checked `u128` arithmetic, returning `Option<u64>` (`None` above
+`u64::MAX`; `u64::MAX` itself is `Some`; genesis refuses a `None`), and
+`evm_gas_limit(limit, ratio)` = `min ⌊limit[d] / ratio[d]⌋` over the dimensions with a non-zero
+ratio (`0` if none).
+
+- *Begin hook* at height `h` (the EVM block number is the rollup height). 1. **Seal the
+  parent**: if `head` exists, `head.number + 1 == h` and its `state_root` is zero (not sealed yet), set its `state_root` to the user root of
+  the visible root, write `head`, write `block_hashes[head.number] = head.hash()`, and delete
+  `block_hashes[head.number − 256]` when `head.number ≥ 256` (so exactly the entries
+  `h−256 … h−1` exist); otherwise (corrupt state, or a repeated begin at the same height) seal nothing, so a sealed
+  header's hash never changes (the environment's `parent_hash` is still `head`'s hash when
+  `head.number + 1 == h`). The runner passes the root after the previous block, so header
+  `h−1`'s state root is the state after block `h−1`; if Phase 8 delays the visible root
+  (`STATE_ROOT_DELAY_BLOCKS`), the root lags by that delay. 2. **Block environment**, written
+  every block: `number = h`; `parent_hash` the hash just written (zero if nothing was sealed);
+  `timestamp = max(chain info time, head.timestamp)` (never backwards; unavailable: the head's);
+  `base_fee` from the chain info through the ratio (unavailable: the head's); `gas_limit` from
+  `fee_params` at `h` through the ratio (unavailable: **0**, so no EVM transaction fits: a corrupt
+  input stops the EVM, not the chain); `gas_limit` is also **0** when the chain info's base fee
+  or time, `config` or `forks` is unavailable, or the EVM base fee does not fit a `u64` (the other
+  fields keep their fallbacks, so a zero gas limit marks a fallback environment; S6 must validate
+  and charge against the native per-dimension price, D1-B, not only `block_env.base_fee`);
+  `coinbase`, `max_code_size`, `creation_policy` from `config` and `fork` from
+  `forks` at `h` (either missing: the genesis defaults zero, 24,576, `Everyone` and Prague); `prevrandao` the visible user root (the sequencer can predict it: not random, D13). A
+  missing `head` makes the parent values 0.
+- *End hook* at `h`: reads `block_env`; if it is missing or not block `h`'s, writes nothing;
+  otherwise writes `head` as block `h`'s header (state root zero until the next begin hook; empty
+  roots, zero bloom, gas used 0: S4 replaces these from the pending set in the per-block cache).
+
+**`ChainInfo<S>`** (`selendra-modules-api`): `base_fee_per_gas<A: StateReader<Kernel>>(&self, state:
+&mut A) -> Option<Price>` and `block_timestamp<A: StateReader<Kernel>>(&self, state: &mut A) ->
+Option<u64>`, with supertraits
+`ModuleInfo<Spec = S> + Clone + Default`. Phase 8's chain-state implements it, with a
+non-decreasing block time in seconds that stays within a bounded drift of real time (the EVM never
+lets `TIMESTAMP` go backwards, so one far-future value pins it until real time catches up); the
+implementer's begin hook runs before the EVM's (the runtime derive runs hooks in field order and
+nothing checks it). The reads run from unmetered hooks: each is O(1) and must not panic. Kernel
+state only, so it works from hooks and transactions; if chain-state needs User state, Phase 8
+widens the bound. `selendra_evm::test_utils::TestChainInfo` (feature `test-utils`, discriminant
+230, name `test_chain_info`) implements it over two Kernel items (`0` `base_fee`, `1`
+`timestamp`), with genesis `{base_fee, timestamp}` and the test-only calls `0` `Set { base_fee:
+Option, timestamp: Option }` (each `null` leaves the value) and `1` `Clear` (deletes both: the
+reads return `None`).
+
 ## Checking
 
 - `make test` (`cargo test --workspace --all-features`) — unit tests, including known-answer
@@ -1952,5 +2104,5 @@ with the same manager twice fails `duplicate_manager`.
   dependencies, event names, consensus types, runtime call and event encodings, dispatch,
   genesis, hooks), in the guest configuration too; the layout check by unit tests on
   `check_layout` and `compile_fail,E0080` doctests (`DispatchCall`'s derive).
-- `cd fuzz && cargo +nightly fuzz run <target>` — targets `addresses`, `authenticator`, `keys`, `mock_adapters`, `modules_api_types`, `phase6_runtime_call`, `runtime_codec`, `safe_types`, `state_keys`, `state_witness`, `transactions`, `tx_decoding`
+- `cd fuzz && cargo +nightly fuzz run <target>` — targets `addresses`, `authenticator`, `evm_types`, `keys`, `mock_adapters`, `modules_api_types`, `phase6_runtime_call`, `runtime_codec`, `safe_types`, `state_keys`, `state_witness`, `transactions`, `tx_decoding`
   (no panics + canonical round-trip). Add a target for every new decoder.

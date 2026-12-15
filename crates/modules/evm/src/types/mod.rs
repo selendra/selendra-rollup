@@ -1,15 +1,25 @@
-//! The EVM's base types: [`Word`], [`EvmHash`], [`StorageKey`], [`Code`] and [`EvmFork`], each
-//! with a canonical borsh and JSON encoding (`docs/serialization.md`, "EVM types (Phase 7)").
+//! The EVM's types: the base types [`Word`], [`EvmHash`], [`StorageKey`], [`Code`] and
+//! [`EvmFork`], and the stored records [`EvmAccount`], [`EvmConfig`], [`EvmBlockEnv`] and
+//! [`EvmHeader`], each with a canonical borsh and JSON encoding (`docs/serialization.md`, "EVM
+//! types (Phase 7)" and "EVM module (Phase 7 S3)").
 
+mod account;
+mod block_env;
 mod code;
+mod config;
 mod fork;
 mod hash;
+mod header;
 mod storage_key;
 mod word;
 
+pub use account::{EvmAccount, KECCAK_EMPTY};
+pub use block_env::EvmBlockEnv;
 pub use code::{Code, CodeError, MAX_CODE_BYTES};
+pub use config::{CreationPolicy, EvmConfig};
 pub use fork::EvmFork;
 pub use hash::EvmHash;
+pub use header::{EMPTY_REQUESTS_HASH, EMPTY_TRIE_ROOT, EvmHeader, LOGS_BLOOM_BYTES};
 pub use storage_key::StorageKey;
 pub use word::Word;
 
