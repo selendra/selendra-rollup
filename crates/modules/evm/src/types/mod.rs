@@ -4,6 +4,7 @@
 //! types (Phase 7)" and "EVM module (Phase 7 S3)").
 
 mod account;
+mod block;
 mod block_env;
 mod code;
 mod config;
@@ -15,6 +16,8 @@ mod storage_key;
 mod word;
 
 pub use account::{EvmAccount, KECCAK_EMPTY};
+pub(crate) use block::receipt_leaf;
+pub use block::{SELENDRA_TX_TYPE, SelendraTransaction};
 pub use block_env::EvmBlockEnv;
 pub use code::{Code, CodeError, MAX_CODE_BYTES};
 pub use config::{CreationPolicy, EvmConfig};

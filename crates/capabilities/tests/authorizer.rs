@@ -238,6 +238,24 @@ fn contexts_carry_the_uniqueness_data() {
     );
 }
 
+/// Both resolve functions put the authorization data's transaction hash (not the non-malleable
+/// one) into the context (the EVM block carries it, Phase 7 S4b).
+#[test]
+fn contexts_carry_the_transaction_hash() {
+    let user = User::ed25519();
+    let mut runner = runner();
+    let data = auth(&user.credential, UniquenessData::Nonce(1), 11, 22, None);
+    let registered = resolve(&mut runner, &data).unwrap();
+    assert_eq!(registered.tx_hash(), Some(hash(11)));
+    let unregistered = resolve_unregistered(&mut runner, &data).unwrap();
+    assert_eq!(unregistered.tx_hash(), Some(hash(11)));
+    // A context built by hand has none.
+    assert_eq!(
+        context_with::<S>(addr(1), user.credential, addr(1)).tx_hash(),
+        None
+    );
+}
+
 /// With no address override, the sender is the credential's default address (an ed25519 key's
 /// `Standard` account, a secp256k1 key's `Vm` account), and the context carries the given
 /// sequencer, execution context and type, and the credential that signed. `sequencing_data` changes

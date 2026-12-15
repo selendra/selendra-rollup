@@ -3,8 +3,8 @@
 //! Phase 7 step S3 is the module's **skeleton**: its provable state, a validated genesis with
 //! predeployed contracts, the governance admin's configuration calls, and block hooks that keep
 //! an Ethereum-shaped header chain, the 256-block hash window and the block environment. Step
-//! S4a adds the `Execute` call (tag `1`): a transaction running on revm. The `Rlp` call (tag
-//! `0`, reserved), receipts and logs come in S4b and S5.
+//! S4a adds the `Execute` call (tag `1`): a transaction running on revm. S4b adds the EVM block's
+//! transactions, receipts and logs. The `Rlp` call (tag `0`, reserved) comes in S5.
 //!
 //! # Execution (S4a)
 //! - **Gas** (D1-B): revm counts Ethereum gas; the call charges `gas_used × EVM_GAS_RATIO[d]`
@@ -29,7 +29,6 @@
 //! - **Limits**: call data at most [`MAX_CALL_DATA_BYTES`], an access list at most 256
 //!   addresses of 256 keys, gas at most [`MAX_EVM_TX_GAS`].
 //! - **Determinism** (D13): every revm map is sorted before it is iterated.
-//!
 //! - **State** (all User state, all provable; ids are explicit and never reused): the chain ID
 //!   (`0`), the fork schedule (`1`, a [`Scheduled`] fork), the configuration ([`EvmConfig`], `2`),
 //!   the creators list (`3`), the contracts' accounts (`4`, [`EvmAccount`]), storage (`5`) and
@@ -52,6 +51,27 @@
 //! - **[`ChainInfo`]** (D2): the module is generic over where the block's base fee and time come
 //!   from (`Evm<S, C>`): chain-state in Phase 8, `test_utils::TestChainInfo` until then.
 //!
+//! # The EVM block (S4b)
+//! Every `Execute` that runs (a success, a revert or a halt) is one transaction of the EVM block:
+//! an unsigned EIP-2718 transaction of the Selendra-only type [`SELENDRA_TX_TYPE`] (`0x53`; see
+//! [`SelendraTransaction`]) carrying the sender, the uniqueness, `to`, value, input, gas limit,
+//! access list and the rollup transaction hash, with a normal typed receipt and its logs
+//! (execution order, a reverted frame's logs dropped). The end hook fills the header's
+//! transactions root, receipts root, logs bloom and `gas_used` from the block's pending set, which
+//! lives in the per-block cache (not in state): each transaction puts its two encoded leaves, in
+//! chunks of at most [`CHUNK_BYTES`], and pays the cache's own charge for them when it runs
+//! ([`pending_cost`]), reserved before the run ([`max_leaves_len`]), so the unmetered end hook only
+//! does prepaid work bounded by the block's gas limit. A validation failure is not in the block.
+//! The block's gas limit is enforced per block: a transaction whose gas limit exceeds the block's
+//! remaining gas is refused ([`EvmError::BlockGasExceeded`]), not capped, and charged nothing.
+//! The effective gas limit is the largest one that fits the meter with its own reserve (a
+//! binary search, [`largest_fitting`]).
+//!
+//! Not in the EVM block yet: the `Rlp` call (S5), accessory blocks, receipts and indexes (S9) and
+//! fees and tips (S6). **Note for S5/S6:** the native overhead (the pending entries and the
+//! `Executed` event) is outside EVM gas, so D1's "a 21,000-gas transfer succeeds" for RLP
+//! transactions needs S5/S6 to fit it into the intrinsic gas or the reservation.
+//!
 //! # The networks
 //! The chain ID is 1961 on every network, devnets included: the user accepts the replay overlap
 //! with the old Selendra mainnet (Phase 7 plan, §8). It is still a genesis value, not a
@@ -67,7 +87,7 @@
 //! run the same code.
 //!
 //! Encodings are in `docs/serialization.md`, "EVM types (Phase 7)" and "EVM module (Phase 7
-//! S3)" and "`Execute` (Phase 7 S4a)".
+//! S3)", "`Execute` (Phase 7 S4a)" and "EVM block: transactions and receipts (Phase 7 S4b)".
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -87,6 +107,7 @@ mod gas;
 mod genesis;
 mod handler;
 pub mod hooks;
+mod pending;
 #[cfg(feature = "test-utils")]
 pub mod test_utils;
 #[cfg(test)]
@@ -97,12 +118,16 @@ pub use call::{CallMessage, MAX_CREATOR_UPDATES};
 pub use error::EvmError;
 pub use event::Event;
 pub use execute::{EXECUTED_EVENT_UNITS, VALIDATION_FAILURE_GAS, executed_event_reserve};
-pub use gas::{affordable_evm_gas, evm_gas_charge};
+pub use gas::{
+    RECEIPT_BASE_BYTES, affordable_evm_gas, evm_gas_charge, largest_fitting, max_leaves_len,
+    pending_cost,
+};
 pub use genesis::{
     EvmGenesisConfig, GenesisAccount, GenesisStorage, MAX_CHAIN_ID, MAX_GENESIS_ACCOUNTS,
     MAX_GENESIS_CREATORS, MAX_GENESIS_STORAGE_SLOTS,
 };
 pub use hooks::{EVM_GAS_RATIO, evm_base_fee, evm_gas_limit};
+pub use pending::{CHUNK_BYTES, PENDING_CACHE_ITEM};
 use selendra_bank::Bank;
 use selendra_fee_params::FeeParamsModule;
 use selendra_governance::{Activation, Governance, Scheduled};
@@ -117,7 +142,8 @@ pub use types::{
     AccessListItem, CallData, CallDataTooLong, Code, CodeError, CreationPolicy,
     EMPTY_REQUESTS_HASH, EMPTY_TRIE_ROOT, EvmAccount, EvmBlockEnv, EvmConfig, EvmFork, EvmHash,
     EvmHeader, ExecutionStatus, KECCAK_EMPTY, LOGS_BLOOM_BYTES, MAX_ACCESS_LIST_ADDRESSES,
-    MAX_ACCESS_LIST_KEYS, MAX_CALL_DATA_BYTES, MAX_CODE_BYTES, MAX_EVM_TX_GAS, StorageKey, Word,
+    MAX_ACCESS_LIST_KEYS, MAX_CALL_DATA_BYTES, MAX_CODE_BYTES, MAX_EVM_TX_GAS, SELENDRA_TX_TYPE,
+    SelendraTransaction, StorageKey, Word,
 };
 
 /// How many blocks ahead of the current one a fork must be scheduled: about an hour at one

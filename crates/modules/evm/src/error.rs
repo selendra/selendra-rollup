@@ -80,6 +80,11 @@ pub enum EvmError {
         /// The sender.
         sender: String,
     },
+    /// The context carries no transaction hash: the authorizer always sets it, so only a context
+    /// built by hand lacks it. The EVM block's transaction carries the hash (Phase 7 S4b, M6).
+    /// Nothing is charged.
+    #[error("the context has no transaction hash: the EVM block's transaction carries it")]
+    MissingTxHash,
     /// The block environment is not this block's: the begin-block hook did not run for this
     /// height (corrupt state). Nothing is charged.
     #[error("the block environment is block {number}'s, not block {height}'s")]
@@ -109,6 +114,19 @@ pub enum EvmError {
     /// `u64` gas price. The validation-failure gas is charged.
     #[error("the gas price does not fit an EVM gas price")]
     GasPriceTooHigh,
+    /// The transaction's effective gas limit exceeds what is left of the block's EVM gas (the
+    /// block's gas limit less what the block's transactions used), as Ethereum refuses a
+    /// transaction whose gas limit exceeds the block's remaining gas (M3). It is not capped: a
+    /// capped transaction could run out of gas because the block was full. Nothing is charged
+    /// (earlier transactions filled the block, not the sender: P7-41), and the transaction is
+    /// not in the EVM block; the next block accepts it.
+    #[error("the gas limit {gas_limit} exceeds the {remaining} gas left in the block")]
+    BlockGasExceeded {
+        /// The transaction's effective gas limit.
+        gas_limit: u64,
+        /// The EVM gas left in the block.
+        remaining: u64,
+    },
     /// Under the `Allowlist` creation policy the sender may not create contracts (the transaction,
     /// or a contract it called, creates one). Before execution nothing but the validation-failure
     /// gas is charged; after it, the transaction's gas is charged and nothing is committed.

@@ -571,6 +571,17 @@ fn context_uniqueness() {
     assert_ne!(with, context);
 }
 
+/// A context built by hand has no transaction hash until it is given one.
+#[test]
+fn context_tx_hash() {
+    let context = context::<S>(sender());
+    assert_eq!(context.tx_hash(), None);
+    let hash = selendra_interface::TxHash::new([7; 32]);
+    let with = context.clone().with_tx_hash(hash);
+    assert_eq!(with.tx_hash(), Some(hash));
+    assert_ne!(with, context);
+}
+
 /// The placeholder context: the sender also includes the call.
 #[test]
 fn placeholder_context() {

@@ -514,7 +514,8 @@ fn call_execute(
         )),
         sender,
     )
-    .with_uniqueness(UniquenessData::Nonce(nonce));
+    .with_uniqueness(UniquenessData::Nonce(nonce))
+    .with_tx_hash(selendra_interface::TxHash::new([0x77; 32]));
     runner.call_module::<Evm<S, TestChainInfo<S>>>(
         CallMessage::Execute {
             to: Some(to),
@@ -656,4 +657,414 @@ fn equal_code_created_twice_in_one_transaction_is_planned_once() {
             .collect::<Vec<_>>()
     });
     assert_eq!(planned, [true, false]);
+}
+
+// -------------------------------------------------------------------------------------------
+// The EVM block (Phase 7 S4b)
+
+mod block {
+    use alloy_consensus::proofs::ordered_trie_root_encoded;
+    use alloy_consensus::{Receipt, ReceiptWithBloom};
+    use alloy_primitives::{Address, B256, Bytes, Log, LogData, hex};
+    use alloy_rlp::{Decodable, Header};
+    use proptest::prelude::*;
+    use selendra_interface::TxHash;
+    use selendra_modules_api::Amount;
+    use selendra_modules_api::transaction::UniquenessData;
+    use selendra_state::{CacheSize, SlotKey};
+
+    use super::*;
+    use crate::pending::{
+        BLOCK_KEY_BYTES, CHUNK_BYTES, CHUNK_KEY_BYTES, ENTRY_KEY_BYTES, PENDING_BLOCK_SIZE,
+        PENDING_ENTRY_SIZE, PendingBlock, PendingTxEntry, block_key, chunk_key, chunks, entry_key,
+    };
+    use crate::types::receipt_leaf;
+    use crate::{AccessListItem, SELENDRA_TX_TYPE, SelendraTransaction, Word};
+
+    /// The cache keys: prefix `[15, 255]`, a tag and big-endian numbers, and the lengths the gas
+    /// formulas use.
+    #[test]
+    fn the_cache_keys_are_pinned() {
+        assert_eq!(block_key().as_ref(), [15, 255, 0]);
+        assert_eq!(
+            entry_key(0x0102).as_ref(),
+            [15, 255, 1, 0, 0, 0, 0, 0, 0, 1, 2]
+        );
+        assert_eq!(
+            chunk_key(0x0102, 0x0304).as_ref(),
+            [15, 255, 2, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 3, 4]
+        );
+        assert_eq!(block_key().len() as u64, BLOCK_KEY_BYTES);
+        assert_eq!(entry_key(1).len() as u64, ENTRY_KEY_BYTES);
+        assert_eq!(chunk_key(1, 1).len() as u64, CHUNK_KEY_BYTES);
+        assert_eq!(CHUNK_BYTES, 1 << 19);
+        // The sizes the puts are charged for.
+        assert_eq!(PendingBlock::empty(1).cache_size(), PENDING_BLOCK_SIZE);
+        assert_eq!(PENDING_BLOCK_SIZE, 288);
+        assert_eq!(
+            PendingTxEntry {
+                tx_len: 1,
+                receipt_len: 2
+            }
+            .cache_size(),
+            PENDING_ENTRY_SIZE
+        );
+        assert_eq!(PENDING_ENTRY_SIZE, 16);
+        assert_eq!(vec![0u8; 10].cache_size(), 18);
+        let _: SlotKey = block_key();
+    }
+
+    /// The chunks of `tx ++ receipt`: all of `CHUNK_BYTES` but the last, joining back.
+    #[test]
+    fn chunks_cut_in_order_and_rejoin() {
+        let size = CHUNK_BYTES as usize;
+        for (tx, receipt) in [
+            (1, 1),
+            (size - 1, 1),
+            (size, 1),
+            (size, size),
+            (3, 2 * size),
+        ] {
+            let tx_leaf: Vec<u8> = (0..tx).map(|n| (n % 251) as u8).collect();
+            let receipt_leaf: Vec<u8> = (0..receipt).map(|n| (n % 13) as u8).collect();
+            let pieces = chunks(&tx_leaf, &receipt_leaf);
+            assert_eq!(pieces.len(), (tx + receipt).div_ceil(size));
+            assert!(pieces[..pieces.len() - 1].iter().all(|p| p.len() == size));
+            assert!(pieces.iter().all(|piece| piece.capacity() == piece.len()));
+            let joined: Vec<u8> = pieces.concat();
+            assert_eq!(joined, [tx_leaf, receipt_leaf].concat());
+        }
+    }
+
+    fn log(topics: usize, data: usize) -> Log {
+        Log {
+            address: Address::from([0x42; 20]),
+            data: LogData::new(
+                (0..topics).map(|n| B256::from([n as u8 + 1; 32])).collect(),
+                Bytes::from(vec![0xee; data]),
+            )
+            .unwrap(),
+        }
+    }
+
+    /// The receipt leaf is `0x53` and alloy's `ReceiptWithBloom` RLP, with two logs.
+    #[test]
+    fn the_receipt_leaf_is_alloys_with_the_type_byte() {
+        let logs = vec![log(2, 3), log(0, 0)];
+        let (leaf, bloom) = receipt_leaf(true, 21_000, &logs);
+        let receipt = Receipt {
+            status: true.into(),
+            cumulative_gas_used: 21_000,
+            logs: logs.clone(),
+        }
+        .with_bloom();
+        assert_eq!(bloom, receipt.logs_bloom);
+        let mut expected = vec![SELENDRA_TX_TYPE];
+        expected.extend(alloy_rlp::encode(&receipt));
+        assert_eq!(leaf, expected);
+        // The status of a revert or halt is 0 (`0x80`), a success 1 (`0x01`).
+        let (failed, _) = receipt_leaf(false, 5, &[]);
+        let (ok, _) = receipt_leaf(true, 5, &[]);
+        assert_eq!(failed[0], 0x53);
+        // 0x53, the list header (long form: the bloom is 259 bytes), then the status.
+        assert_eq!(failed[1..4], hex!("f9 0106"));
+        assert_eq!(failed[4], 0x80);
+        assert_eq!(ok[4], 0x01);
+        // The empty receipt, field by field: the cumulative gas 5, the zero bloom, no logs.
+        let mut by_hand = hex!("53 f9 0106 01 05 b9 0100").to_vec();
+        by_hand.extend([0u8; 256]);
+        by_hand.push(0xc0);
+        assert_eq!(ok, by_hand);
+    }
+
+    /// What a decoder reads of a transaction leaf.
+    #[derive(Debug, PartialEq, Eq)]
+    struct Decoded {
+        chain_id: u64,
+        hash: [u8; 32],
+        from: [u8; 20],
+        kind: u64,
+        value: u64,
+        gas_price: u128,
+        gas_limit: u64,
+        to: Vec<u8>,
+        wei: u128,
+        input: Vec<u8>,
+        access_list: Vec<(Vec<u8>, Vec<Vec<u8>>)>,
+    }
+
+    fn decode(leaf: &[u8]) -> Decoded {
+        assert_eq!(leaf[0], SELENDRA_TX_TYPE);
+        let mut buf = &leaf[1..];
+        let list = Header::decode(&mut buf).unwrap();
+        assert!(list.list);
+        assert_eq!(list.payload_length, buf.len(), "the list is the whole leaf");
+        let bytes = |buf: &mut &[u8]| Bytes::decode(buf).unwrap().to_vec();
+        let decoded = Decoded {
+            chain_id: u64::decode(&mut buf).unwrap(),
+            hash: bytes(&mut buf).try_into().unwrap(),
+            from: bytes(&mut buf).try_into().unwrap(),
+            kind: u64::decode(&mut buf).unwrap(),
+            value: u64::decode(&mut buf).unwrap(),
+            gas_price: u128::decode(&mut buf).unwrap(),
+            gas_limit: u64::decode(&mut buf).unwrap(),
+            to: bytes(&mut buf),
+            wei: u128::decode(&mut buf).unwrap(),
+            input: bytes(&mut buf),
+            access_list: {
+                let list = Header::decode(&mut buf).unwrap();
+                assert!(list.list);
+                let (mut items, rest) = buf.split_at(list.payload_length);
+                buf = rest;
+                let mut out = Vec::new();
+                while !items.is_empty() {
+                    let item = Header::decode(&mut items).unwrap();
+                    let (mut entry, rest) = items.split_at(item.payload_length);
+                    items = rest;
+                    let address = bytes(&mut entry);
+                    let keys = Header::decode(&mut entry).unwrap();
+                    let (mut keys_buf, rest) = entry.split_at(keys.payload_length);
+                    assert!(rest.is_empty());
+                    let mut keys = Vec::new();
+                    while !keys_buf.is_empty() {
+                        keys.push(bytes(&mut keys_buf));
+                    }
+                    out.push((address, keys));
+                }
+                out
+            },
+        };
+        assert!(buf.is_empty());
+        decoded
+    }
+
+    fn uniqueness() -> impl Strategy<Value = UniquenessData> {
+        prop_oneof![
+            any::<u64>().prop_map(UniquenessData::Nonce),
+            any::<u64>().prop_map(UniquenessData::Generation),
+            any::<u64>().prop_map(UniquenessData::Window),
+        ]
+    }
+
+    proptest! {
+        /// The transaction leaf decodes to the eleven fields it was built from, and
+        /// `encoded_len` is the length of the encoding; the hash is keccak-256 of the leaf.
+        #[test]
+        fn the_transaction_leaf_round_trips(
+            chain_id in any::<u64>(),
+            hash in any::<[u8; 32]>(),
+            from in any::<[u8; 20]>(),
+            uniqueness in uniqueness(),
+            gas_price in any::<u128>(),
+            gas_limit in any::<u64>(),
+            to in proptest::option::of(any::<[u8; 20]>()),
+            value in any::<u128>(),
+            input in proptest::collection::vec(any::<u8>(), 0..300),
+            access in proptest::collection::vec(
+                (any::<[u8; 20]>(), proptest::collection::vec(any::<[u8; 32]>(), 0..4)),
+                0..4,
+            ),
+        ) {
+            let access_list: Vec<AccessListItem> = access
+                .iter()
+                .map(|(address, keys)| AccessListItem {
+                    address: EthereumAddress::new(*address),
+                    storage_keys: keys
+                        .iter()
+                        .map(|key| Word::from_be_bytes(*key))
+                        .collect::<Vec<_>>()
+                        .try_into()
+                        .unwrap(),
+                })
+                .collect();
+            let transaction = SelendraTransaction {
+                chain_id,
+                rollup_tx_hash: TxHash::new(hash),
+                from: EthereumAddress::new(from),
+                uniqueness,
+                gas_price,
+                gas_limit,
+                to: to.map(EthereumAddress::new),
+                value: Amount::new(value),
+                input: &input,
+                access_list: &access_list,
+            };
+            let mut leaf = Vec::new();
+            transaction.encode_2718(&mut leaf);
+            prop_assert_eq!(leaf.len(), transaction.encoded_len());
+            prop_assert_eq!(transaction.hash().to_bytes(), alloy_primitives::keccak256(&leaf).0);
+            let (kind, number) = match uniqueness {
+                UniquenessData::Nonce(n) => (0, n),
+                UniquenessData::Generation(n) => (1, n),
+                UniquenessData::Window(n) => (2, n),
+            };
+            prop_assert_eq!(
+                decode(&leaf),
+                Decoded {
+                    chain_id,
+                    hash,
+                    from,
+                    kind,
+                    value: number,
+                    gas_price,
+                    gas_limit,
+                    to: to.map(|to| to.to_vec()).unwrap_or_default(),
+                    wei: value,
+                    input,
+                    access_list: access
+                        .into_iter()
+                        .map(|(a, keys)| (a.to_vec(), keys.into_iter().map(|k| k.to_vec()).collect()))
+                        .collect(),
+                }
+            );
+        }
+
+        /// The receipt leaf minus its type byte decodes with alloy's receipt decoder to the
+        /// status, cumulative gas, bloom and logs it was built from.
+        #[test]
+        fn the_receipt_leaf_round_trips(
+            success in any::<bool>(),
+            cumulative in any::<u64>(),
+            shapes in proptest::collection::vec((0usize..=4, 0usize..100), 0..5),
+        ) {
+            let logs: Vec<Log> = shapes.iter().map(|(t, d)| log(*t, *d)).collect();
+            let (leaf, bloom) = receipt_leaf(success, cumulative, &logs);
+            let mut buf = &leaf[1..];
+            let decoded = <ReceiptWithBloom<Receipt<Log>> as Decodable>::decode(&mut buf).unwrap();
+            prop_assert!(buf.is_empty());
+            prop_assert_eq!(decoded.receipt.status.coerce_status(), success);
+            prop_assert_eq!(decoded.receipt.cumulative_gas_used, cumulative);
+            prop_assert_eq!(decoded.logs_bloom, bloom);
+            prop_assert_eq!(decoded.receipt.logs, logs);
+        }
+    }
+
+    /// A stale `PendingBlock` (another block's) is an empty block for this height: the header
+    /// has the empty roots and the next `Execute` is transaction 0.
+    #[test]
+    fn a_stale_pending_block_is_empty() {
+        // The block as it is with no stale entry.
+        let mut clean = runner();
+        let result = call_execute(&mut clean, eth(0x11), 0, eth(0x99));
+        assert!(result.is_committed(), "{:?}", result.outcome);
+        clean.next_block();
+        let clean_head = head(&mut clean);
+        assert_ne!(clean_head.transactions_root, EMPTY_TRIE_ROOT);
+
+        let mut runner = runner();
+        let height = env(&mut runner).number;
+        let stale = PendingBlock {
+            number: height - 1,
+            count: 5,
+            gas_used: 12_345,
+            logs: 9,
+            bloom: [0xff; 256],
+        };
+        runner.with_block_state(|_, block| block.cache_put(&block_key(), stale.clone()));
+        let result = call_execute(&mut runner, eth(0x11), 0, eth(0x99));
+        assert!(result.is_committed(), "{:?}", result.outcome);
+        // The transaction took index 0 of an empty block: the header is the clean one.
+        runner.next_block();
+        let after = head(&mut runner);
+        assert_eq!(after.transactions_root, clean_head.transactions_root);
+        assert_eq!(after.receipts_root, clean_head.receipts_root);
+        assert_eq!(after.gas_used, clean_head.gas_used);
+        assert_eq!(after.logs_bloom, clean_head.logs_bloom);
+    }
+
+    /// A stale `PendingBlock` and no transaction: the empty header.
+    #[test]
+    fn a_stale_pending_block_alone_gives_empty_roots() {
+        let mut runner = runner();
+        let height = env(&mut runner).number;
+        runner.with_block_state(|_, block| {
+            block.cache_put(
+                &block_key(),
+                PendingBlock {
+                    number: height - 1,
+                    count: 3,
+                    gas_used: 7,
+                    logs: 1,
+                    bloom: [0xff; 256],
+                },
+            );
+        });
+        runner.next_block();
+        let header = head(&mut runner);
+        assert_eq!(header.transactions_root, EMPTY_TRIE_ROOT);
+        assert_eq!(header.receipts_root, EMPTY_TRIE_ROOT);
+        assert_eq!(header.gas_used, 0);
+        assert_eq!(header.logs_bloom, [0; 256]);
+    }
+
+    /// A `PendingBlock` that counts 2 transactions when only entry 0 is there: the roots are over
+    /// the one leaf, and nothing panics.
+    #[test]
+    fn a_missing_entry_is_left_out_of_the_roots() {
+        let mut runner = runner();
+        let result = call_execute(&mut runner, eth(0x11), 0, eth(0x99));
+        assert!(result.is_committed(), "{:?}", result.outcome);
+        let (tx_leaf, receipt) = runner.with_block_state(|_, block| {
+            let entry = *block.cache_get::<PendingTxEntry>(&entry_key(0)).unwrap();
+            let bytes = block
+                .cache_get::<Vec<u8>>(&chunk_key(0, 0))
+                .unwrap()
+                .clone();
+            let (tx, receipt) = bytes.split_at(entry.tx_len as usize);
+            let mut pending = block
+                .cache_get::<PendingBlock>(&block_key())
+                .unwrap()
+                .clone();
+            assert_eq!(pending.count, 1);
+            pending.count = 2;
+            block.cache_put(&block_key(), pending);
+            (tx.to_vec(), receipt.to_vec())
+        });
+        runner.next_block();
+        let header = head(&mut runner);
+        assert_eq!(
+            header.transactions_root.to_bytes(),
+            ordered_trie_root_encoded(&[tx_leaf]).0
+        );
+        assert_eq!(
+            header.receipts_root.to_bytes(),
+            ordered_trie_root_encoded(&[receipt]).0
+        );
+        assert_eq!(header.gas_used, 21_000);
+    }
+
+    /// A chunk missing, or chunks that do not add up to the entry's lengths, leave the
+    /// transaction out.
+    #[test]
+    fn a_missing_chunk_or_wrong_lengths_leave_the_transaction_out() {
+        for damage in 0..2 {
+            let mut runner = runner();
+            let result = call_execute(&mut runner, eth(0x11), 0, eth(0x99));
+            assert!(result.is_committed(), "{:?}", result.outcome);
+            runner.with_block_state(|_, block| {
+                let entry = *block.cache_get::<PendingTxEntry>(&entry_key(0)).unwrap();
+                if damage == 0 {
+                    // The entry asks for a second chunk that is not there.
+                    block.cache_put(
+                        &entry_key(0),
+                        PendingTxEntry {
+                            tx_len: entry.tx_len,
+                            receipt_len: entry.receipt_len + CHUNK_BYTES,
+                        },
+                    );
+                } else {
+                    // The chunk is shorter than the entry says.
+                    block.cache_put(&chunk_key(0, 0), vec![1u8, 2, 3]);
+                }
+            });
+            runner.next_block();
+            let header = head(&mut runner);
+            assert_eq!(header.transactions_root, EMPTY_TRIE_ROOT);
+            assert_eq!(header.receipts_root, EMPTY_TRIE_ROOT);
+        }
+    }
+
+    fn head(runner: &mut TestRunner<S, Rt<S>>) -> EvmHeader {
+        runner.query(|rt, state| rt.evm.head(state)).unwrap()
+    }
 }

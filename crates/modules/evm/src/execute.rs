@@ -6,6 +6,7 @@
 
 use revm::context::result::ExecutionResult;
 use revm::primitives::{Address, Bytes, U256};
+use selendra_interface::TxHash;
 use selendra_interface::common::SafeVec;
 use selendra_modules_api::transaction::UniquenessData;
 use selendra_modules_api::{
@@ -17,10 +18,14 @@ use selendra_state::metered::PricedByEvmGas;
 
 use crate::db::{EvmDb, EvmDbError};
 use crate::executor::{self, RunError, Tx};
-use crate::gas::{affordable_evm_gas, evm_gas_charge};
+use crate::gas::{
+    affordable_evm_gas, evm_gas_charge, largest_fitting, max_leaves_len, pending_cost,
+};
+use crate::pending::{self, PendingBlock, PendingTxEntry};
+use crate::types::receipt_leaf;
 use crate::{
     AccessListItem, CallData, CreationPolicy, EVM_GAS_RATIO, Event, Evm, EvmError, ExecutionStatus,
-    MAX_ACCESS_LIST_ADDRESSES, evm_base_fee,
+    MAX_ACCESS_LIST_ADDRESSES, SelendraTransaction, evm_base_fee,
 };
 
 /// The EVM gas a validation failure is charged: the intrinsic gas of a plain transfer. It pays
@@ -77,11 +82,20 @@ impl<S: Spec, C: ChainInfo<S>> Evm<S, C> {
                 sender: context.sender().to_string(),
             })?;
 
-        // 2. The environment (uncharged reads: priced by EVM gas, D1-B).
+        // The rollup transaction hash, which makes the EVM transaction's hash unique.
+        let rollup_tx_hash: TxHash = context.tx_hash().ok_or(EvmError::MissingTxHash)?;
+
+        // 2. The environment (uncharged reads: priced by EVM gas, D1-B), and the pending block
+        // (the transactions of the EVM block so far, in the per-block cache).
         let height = state.rollup_height_to_access().get();
-        let (env, chain_id) = {
+        let (env, chain_id, pending) = {
             let mut free = state.metered().uncharged::<PricedByEvmGas>();
-            (self.block_env(&mut free)?, self.chain_id(&mut free)?)
+            let env = self.block_env(&mut free)?;
+            let chain_id = self.chain_id(&mut free)?;
+            let cached = free
+                .cache_get::<PendingBlock>(&pending::block_key())
+                .map_err(EvmError::state)?;
+            (env, chain_id, PendingBlock::at_height(cached, height))
         };
         if env.number != height {
             return Err(EvmError::BlockEnvStale {
@@ -112,30 +126,74 @@ impl<S: Spec, C: ChainInfo<S>> Evm<S, C> {
         }
 
         // 4. The effective gas limit: what was asked, the block and transaction limits, and what
-        // the meter can pay for (P5-46), less what the event will cost (the meter must be able
-        // to pay for it after the EVM's gas).
-        let reserve = executed_event_reserve::<S>();
+        // the meter can pay for (P5-46), less the reserve for what the transaction will cost
+        // besides its EVM gas: the pending entries (a function of the gas limit: the logs the
+        // receipt holds are bounded by it) and the event. The reserve grows with the gas limit,
+        // so the limit is the largest `g` with `g <= affordable(reserve(g))`, found by binary
+        // search below the limit that ignores the growth (`first`, an upper bound): the meter
+        // can then pay `gas_used × ratio + pending_cost(L) + event` after the run (P7-36: a
+        // second pass at `reserve(first)` could leave nothing when the reserve is dear).
         let gas_price = state.gas_price();
-        let remaining: [u64; GAS_DIMENSIONS] = state
-            .remaining_gas()
-            .checked_sub(reserve)
-            .unwrap_or(S::Gas::ZEROED)
-            .into();
-        let funds = state.remaining_funds().map(|funds| {
-            reserve
-                .checked_value(gas_price)
-                .and_then(|reserved| funds.checked_sub(reserved))
-                .unwrap_or(Amount::ZERO)
-        });
         let price: [Amount; GAS_DIMENSIONS] = gas_price.into();
-        let affordable = affordable_evm_gas(remaining, funds, price, EVM_GAS_RATIO);
-        let effective = gas_limit
+        let evm_price = evm_base_fee(price, EVM_GAS_RATIO);
+        // A context built by hand may have no uniqueness data: the run's nonce is `0` then.
+        let uniqueness = context.uniqueness().unwrap_or(UniquenessData::Nonce(0));
+        let mut leaf = SelendraTransaction {
+            chain_id,
+            rollup_tx_hash,
+            from: sender,
+            uniqueness,
+            gas_price: u128::from(evm_price.unwrap_or(u64::MAX)),
+            gas_limit: u64::MAX,
+            to,
+            value,
+            input: data.as_bytes(),
+            access_list: &access_list,
+        };
+        let transaction_leaf_bound = u64::try_from(leaf.encoded_len()).unwrap_or(u64::MAX);
+        let reserve_for = |gas_limit: u64| -> S::Gas {
+            executed_event_reserve::<S>()
+                .checked_combine(pending_cost::<S>(max_leaves_len(
+                    transaction_leaf_bound,
+                    gas_limit,
+                )))
+                .unwrap_or(S::Gas::MAX)
+        };
+        let (meter_gas, meter_funds) = (state.remaining_gas(), state.remaining_funds());
+        let affordable_after = |reserve: S::Gas| -> u64 {
+            let remaining: [u64; GAS_DIMENSIONS] = meter_gas
+                .checked_sub(reserve)
+                .unwrap_or(S::Gas::ZEROED)
+                .into();
+            let funds = meter_funds.map(|funds| {
+                reserve
+                    .checked_value(gas_price)
+                    .and_then(|reserved| funds.checked_sub(reserved))
+                    .unwrap_or(Amount::ZERO)
+            });
+            affordable_evm_gas(remaining, funds, price, EVM_GAS_RATIO)
+        };
+        let first = gas_limit
             .min(env.gas_limit)
             .min(env.tx_gas_cap)
-            .min(affordable);
+            .min(affordable_after(reserve_for(0)));
+        let effective = largest_fitting(first, |g| g <= affordable_after(reserve_for(g)));
+
+        // The block's gas limit is enforced per block (M3): a transaction whose gas limit
+        // exceeds what is left of the block's is refused, not capped. It charges nothing
+        // (P7-41): earlier transactions filled the block, so the refusal is not the sender's
+        // doing, and the work before it is a few uncharged reads and a length over input the
+        // transaction already paid to decode.
+        let remaining_block = env.gas_limit.saturating_sub(pending.gas_used);
+        if effective > remaining_block {
+            return Err(EvmError::BlockGasExceeded {
+                gas_limit: effective,
+                remaining: remaining_block,
+            });
+        }
 
         // 5. The EVM gas price (`GASPRICE`).
-        let Some(evm_price) = evm_base_fee(price, EVM_GAS_RATIO) else {
+        let Some(evm_price) = evm_price else {
             return Err(self.validation_failure(effective, EvmError::GasPriceTooHigh, state));
         };
 
@@ -164,7 +222,7 @@ impl<S: Spec, C: ChainInfo<S>> Evm<S, C> {
             gas_limit: effective,
             gas_price: u128::from(evm_price),
             chain_id,
-            access_list: access_list.into_iter().collect(),
+            access_list: access_list.iter().cloned().collect(),
         };
         let run = {
             let mut free = state.metered().uncharged::<PricedByEvmGas>();
@@ -228,7 +286,51 @@ impl<S: Spec, C: ChainInfo<S>> Evm<S, C> {
             self.commit_effects(Address::from(sender), &run.state, &run.loaded, &mut free)?;
         }
 
-        // 11. The event.
+        // 11. The EVM block's entry for this transaction: its leaves, in the per-block cache,
+        // charged by the cache's own puts (the reserve covers them: section 4 of the brief).
+        {
+            leaf.gas_limit = effective;
+            leaf.gas_price = u128::from(evm_price);
+            let mut tx_leaf = Vec::new();
+            leaf.encode_2718(&mut tx_leaf);
+            let cumulative =
+                pending
+                    .gas_used
+                    .checked_add(gas_used)
+                    .ok_or_else(|| EvmError::Inconsistent {
+                        reason: "the block's cumulative gas overflows".to_string(),
+                    })?;
+            let logs = run.result.logs();
+            let (receipt, bloom) =
+                receipt_leaf(status == ExecutionStatus::Success, cumulative, logs);
+            let mut totals = pending.clone();
+            totals.count = pending.count.checked_add(1).ok_or_else(overflow)?;
+            totals.gas_used = cumulative;
+            totals.logs = u64::try_from(logs.len())
+                .ok()
+                .and_then(|len| pending.logs.checked_add(len))
+                .ok_or_else(overflow)?;
+            for (byte, add) in totals.bloom.iter_mut().zip(bloom.0.iter()) {
+                *byte |= add;
+            }
+            let entry = PendingTxEntry {
+                tx_len: u64::try_from(tx_leaf.len()).map_err(|_| overflow())?,
+                receipt_len: u64::try_from(receipt.len()).map_err(|_| overflow())?,
+            };
+            let index = pending.count;
+            let mut free = state.metered().uncharged::<PricedByEvmGas>();
+            for (number, chunk) in pending::chunks(&tx_leaf, &receipt).into_iter().enumerate() {
+                let number = u32::try_from(number).map_err(|_| overflow())?;
+                free.cache_put(&pending::chunk_key(index, number), chunk)
+                    .map_err(EvmError::state)?;
+            }
+            free.cache_put(&pending::entry_key(index), entry)
+                .map_err(EvmError::state)?;
+            free.cache_put(&pending::block_key(), totals)
+                .map_err(EvmError::state)?;
+        }
+
+        // 12. The event.
         let created = match (&run.result, to) {
             (ExecutionResult::Success { .. }, None) => {
                 run.result.created_address().map(EthereumAddress::from)
@@ -266,6 +368,13 @@ impl<S: Spec, C: ChainInfo<S>> Evm<S, C> {
             Ok(()) => error,
             Err(charge_error) => charge_error,
         }
+    }
+}
+
+/// A count that cannot overflow in a block bounded by its gas limit.
+fn overflow() -> EvmError {
+    EvmError::Inconsistent {
+        reason: "a count of the EVM block overflows".to_string(),
     }
 }
 

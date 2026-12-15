@@ -6,6 +6,7 @@
 //! creators, no predeployed contract. The block height is 1.
 #![allow(dead_code)]
 
+pub mod block;
 pub mod bytecode;
 
 use selendra_bank::{Bank, BankConfig, GAS_TOKEN_ID, TokenHolder};
@@ -17,6 +18,7 @@ use selendra_evm::{
 };
 use selendra_fee_params::{FeeParams, FeeParamsConfig, FeeParamsModule};
 use selendra_governance::{Activation, Governance, GovernanceConfig};
+use selendra_interface::TxHash;
 use selendra_interface::common::{RollupHeight, SafeVec};
 use selendra_modules_api::Credential;
 use selendra_modules_api::test_utils::{
@@ -267,6 +269,29 @@ pub fn key_address(n: usize) -> EthereumAddress {
     key(n).ethereum_address()
 }
 
+thread_local! {
+    static TX_HASHES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// A rollup transaction hash distinct from every one this test thread made before (a counter in
+/// the last eight bytes). Each test runs on its own thread, so a test's hashes are the same on
+/// every run; [`reset_tx_hashes`] restarts the counter (the replay-parity test).
+pub fn next_tx_hash() -> TxHash {
+    let n = TX_HASHES.with(|counter| {
+        let n = counter.get();
+        counter.set(n + 1);
+        n
+    });
+    let mut bytes = [0xab; 32];
+    bytes[24..].copy_from_slice(&n.to_be_bytes());
+    TxHash::new(bytes)
+}
+
+/// Restarts the transaction hash counter of this thread.
+pub fn reset_tx_hashes() {
+    TX_HASHES.with(|counter| counter.set(0));
+}
+
 /// The context of a transaction from the EVM account `sender` with uniqueness `uniqueness`. If
 /// `sender` is the address of [`key`] 1 or 2 the credential is that key (it may create
 /// contracts); otherwise it is a multisig credential acting as `sender` (it may only call).
@@ -280,7 +305,9 @@ pub fn exec_context(
         .map(|n| Credential::Secp256k1(key(n)));
     match credential {
         Some(credential) => exec_context_with(sender, credential, uniqueness),
-        None => context(vm(sender)).with_uniqueness(uniqueness),
+        None => context(vm(sender))
+            .with_uniqueness(uniqueness)
+            .with_tx_hash(next_tx_hash()),
     }
 }
 
@@ -291,7 +318,9 @@ pub fn exec_context_with(
     credential: Credential,
     uniqueness: UniquenessData,
 ) -> selendra_modules_api::Context<S> {
-    context_with(vm(sender), credential, vm(sender)).with_uniqueness(uniqueness)
+    context_with(vm(sender), credential, vm(sender))
+        .with_uniqueness(uniqueness)
+        .with_tx_hash(next_tx_hash())
 }
 
 /// An `Execute` call with no access list.
@@ -310,6 +339,57 @@ pub fn execute_message(
     }
 }
 
+thread_local! {
+    static LAST_EXEC: std::cell::RefCell<Option<(EthereumAddress, u64, CallMessage)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// What the pending entries of the last [`exec`] charged, if it ran as the first transaction of
+/// its block with its own gas limit as the effective one (capped by the transaction cap) and no
+/// logs: the cumulative gas is `evm_gas`.
+pub fn last_exec_pending(evm_gas: u64) -> GasUnit<2> {
+    let (sender, nonce, message) = LAST_EXEC
+        .with(|last| last.borrow().clone())
+        .expect("no exec");
+    let CallMessage::Execute { gas_limit, .. } = &message else {
+        panic!("not an Execute")
+    };
+    exec_pending_charge(
+        sender,
+        nonce,
+        &message,
+        (*gas_limit).min(selendra_evm::MAX_EVM_TX_GAS),
+        evm_gas,
+        &[],
+    )
+}
+
+/// The EVM gas of the last [`exec`] that charged `total` (the meter's gas less the event's):
+/// `g` with `charged(g) + last_exec_pending(g) == total`. The pending charge depends on `g` only
+/// through its RLP width, so one candidate per width is tried.
+#[track_caller]
+pub fn evm_gas_in(total: GasUnit<2>) -> u64 {
+    for width in 0..4u32 {
+        let probe = if width == 0 {
+            0
+        } else {
+            1u64 << (8 * (width - 1))
+        };
+        let Some(rest) = total.checked_sub(last_exec_pending(probe)) else {
+            continue;
+        };
+        let rest: [u64; 2] = rest.into();
+        let gas = rest[0] / EVM_GAS_RATIO[0];
+        if charged(gas)
+            .checked_combine(last_exec_pending(gas))
+            .is_some_and(|sum| sum == total)
+        {
+            return gas;
+        }
+    }
+    panic!("no EVM gas explains the charge {total:?}")
+}
+
 /// Runs an `Execute` call from `sender` with the transaction nonce `nonce`.
 pub fn exec(
     runner: &mut Runner,
@@ -317,6 +397,7 @@ pub fn exec(
     nonce: u64,
     message: CallMessage,
 ) -> CallResult<S> {
+    LAST_EXEC.with(|last| *last.borrow_mut() = Some((sender, nonce, message.clone())));
     runner.call_module::<EvmModule>(message, &exec_context(sender, UniquenessData::Nonce(nonce)))
 }
 
@@ -397,14 +478,16 @@ pub fn event_cost(event: &Event) -> GasUnit<2> {
         .unwrap()
 }
 
-/// Asserts that `result` was committed, that it charged exactly `evm_gas` EVM gas and the
-/// `expected` event, and (with the `native` feature) that it emitted exactly `expected`.
+/// Asserts that `result` was committed, that it charged exactly `evm_gas` EVM gas, the pending
+/// entries of the last [`exec`] ([`last_exec_pending`]) and the `expected` event, and (with the `native` feature) that it emitted exactly `expected`.
 #[track_caller]
 pub fn assert_executed(result: &CallResult<S>, expected: Event, evm_gas: u64) {
     assert!(result.is_committed(), "{:?}", result.outcome);
     assert_eq!(
         result.gas_used,
         charged(evm_gas)
+            .checked_combine(last_exec_pending(evm_gas))
+            .unwrap()
             .checked_combine(event_cost(&expected))
             .unwrap()
     );
@@ -435,4 +518,29 @@ pub fn access_item(address: EthereumAddress, keys: u8) -> AccessListItem {
         address,
         storage_keys: SafeVec::try_from((0..keys).map(word).collect::<Vec<_>>()).unwrap(),
     }
+}
+
+/// What the cache puts of the `Execute` that the last [`exec`] (or [`exec_context`]) ran charge:
+/// the leaves of `message` from `sender` with nonce `nonce`, that ran with the effective gas
+/// limit `effective`, used `gas_used` (the block's cumulative gas being `cumulative`) and logged
+/// `logs`. The EVM price is 8 (the runner's gas price `[3, 5]`).
+pub fn exec_pending_charge(
+    sender: EthereumAddress,
+    nonce: u64,
+    message: &CallMessage,
+    effective: u64,
+    cumulative: u64,
+    logs: &[alloy_primitives::Log],
+) -> GasUnit<2> {
+    let tx = block::fields_of(
+        sender,
+        UniquenessData::Nonce(nonce),
+        message,
+        effective,
+        block::last_tx_hash(),
+    );
+    block::pending_charge(
+        tx.leaf().len(),
+        block::receipt_leaf(true, cumulative, logs).len(),
+    )
 }

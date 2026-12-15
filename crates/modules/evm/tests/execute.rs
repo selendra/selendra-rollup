@@ -13,8 +13,8 @@ use common::*;
 use selendra_bank::{BalanceKey, GAS_TOKEN_ID, TokenHolder};
 use selendra_evm::test_utils::TestChainInfoCall;
 use selendra_evm::{
-    CallMessage, Code, CreationPolicy, EVM_GAS_RATIO, EvmError, EvmHash, ExecutionStatus,
-    KECCAK_EMPTY, MAX_EVM_TX_GAS, VALIDATION_FAILURE_GAS, executed_event_reserve,
+    CallMessage, Code, CreationPolicy, EvmError, EvmHash, ExecutionStatus, KECCAK_EMPTY,
+    MAX_EVM_TX_GAS, VALIDATION_FAILURE_GAS, executed_event_reserve,
 };
 use selendra_modules_api::test_utils::{CallResult, context};
 use selendra_modules_api::transaction::UniquenessData;
@@ -108,14 +108,7 @@ fn raw_storage(
 #[track_caller]
 fn evm_gas_of(result: &CallResult<S>, event: &selendra_evm::Event) -> u64 {
     assert!(result.is_committed(), "{:?}", result.outcome);
-    let evm: [u64; 2] = result
-        .gas_used
-        .checked_sub(event_cost(event))
-        .unwrap()
-        .into();
-    let gas = evm[0] / EVM_GAS_RATIO[0];
-    assert_eq!(charged(gas), GasUnit::from(evm));
-    gas
+    evm_gas_in(result.gas_used.checked_sub(event_cost(event)).unwrap())
 }
 
 // -------------------------------------------------------------------------------------------
@@ -137,10 +130,13 @@ fn a_transfer_between_eoas_moves_sel_and_charges_the_intrinsic_gas() {
         executed(alice, Some(bob), None, ExecutionStatus::Success, 21_000),
         21_000,
     );
-    // The meter was charged 21,000 × ratio in each dimension, plus the event.
+    // The meter was charged 21,000 × ratio in each dimension, plus the pending entries and the
+    // event.
     assert_eq!(
         result.gas_used,
         charged(21_000)
+            .checked_combine(last_exec_pending(21_000))
+            .unwrap()
             .checked_combine(event_cost(&executed(
                 alice,
                 Some(bob),
@@ -187,21 +183,55 @@ fn a_value_above_the_balance_is_a_validation_failure() {
 #[test]
 fn a_validation_failure_never_charges_more_than_the_effective_limit() {
     let (alice, bob) = (key_address(1), eth(BOB));
-    let reserve: [u64; 2] = executed_event_reserve::<S>().into();
     let mut runner = runner();
-    // 10,000 EVM gas can be paid for (the event's reserve is left).
-    runner.set_gas(
-        GasUnit::from([reserve[0] + 10_000, reserve[1] + 10_000]),
-        price(3, 5),
-    );
+    // About 10,000 EVM gas can be paid for (the reserve of the event and of the pending entries
+    // is left, and it grows with the gas limit).
+    let fields = block::TxFields {
+        chain_id: 1961,
+        tx_hash: block::next_tx_hash_preview(),
+        from: alice,
+        uniqueness: UniquenessData::Nonce(0),
+        gas_price: 8,
+        gas_limit: 0,
+        to: Some(bob),
+        value: RICH + 1,
+        input: vec![],
+        access_list: vec![],
+    };
+    let bound = block::TxFields {
+        gas_limit: u64::MAX,
+        ..fields.clone()
+    };
+    let t = bound.leaf().len() as u64;
+    let reserve_at = |g: u64| {
+        executed_event_reserve::<S>()
+            .checked_combine(selendra_evm::pending_cost::<S>(
+                selendra_evm::max_leaves_len(t, g),
+            ))
+            .unwrap()
+    };
+    let gas: [u64; 2] = reserve_at(10_000)
+        .checked_combine(charged(10_000))
+        .unwrap()
+        .into();
+    runner.set_gas(GasUnit::from(gas), price(3, 5));
     let result = exec(
         &mut runner,
         alice,
         0,
         execute_message(Some(bob), RICH + 1, vec![], 100_000),
     );
+    let effective = block::effective_limit::<S>(
+        &fields,
+        100_000,
+        MAX_EVM_TX_GAS,
+        GasUnit::from(gas),
+        None,
+        price(3, 5),
+    );
+    assert!(effective > 5_000 && effective <= 10_000, "{effective}");
     assert_eq!(rejected(&result)["error_code"], "invalid_transaction");
-    assert_eq!(result.gas_used, charged(10_000));
+    assert_eq!(result.gas_used, charged(effective));
     // Nothing affordable: the gas limit is zero, and so is the charge.
     runner.set_gas(GasUnit::from([0, 0]), price(3, 5));
     let result = exec(
@@ -283,7 +313,8 @@ fn a_creation_needs_a_nonce() {
         assert_eq!(result.gas_used, GasUnit::from([0, 0]));
     }
     // No uniqueness data at all (a context built by hand).
-    let result = runner.call_module::<EvmModule>(message, &context(vm(alice)));
+    let result =
+        runner.call_module::<EvmModule>(message, &context(vm(alice)).with_tx_hash(next_tx_hash()));
     assert_rejected(&result, EvmError::CreateNeedsNonce);
     assert_eq!(result.gas_used, GasUnit::from([0, 0]));
     // A call does not need one: the caller's nonce is 0.
@@ -417,7 +448,9 @@ fn a_native_account_cannot_execute() {
     let sender = addr(U);
     let result = runner.call_module::<EvmModule>(
         execute_message(Some(eth(BOB)), 0, vec![], 100_000),
-        &context(sender).with_uniqueness(UniquenessData::Nonce(0)),
+        &context(sender)
+            .with_uniqueness(UniquenessData::Nonce(0))
+            .with_tx_hash(next_tx_hash()),
     );
     assert_rejected(
         &result,
@@ -613,26 +646,74 @@ fn a_constructor_that_self_destructs_to_another_account_pays_it() {
 // 10. The gas limit
 
 /// P5-46: a meter with funds runs the transaction with what the funds can pay for, however much
-/// gas the call asks for (upstream returned `u64::MAX`).
+/// gas the call asks for (upstream returned `u64::MAX`). The reserve of the pending entries is
+/// part of what the funds must pay (S4b): a meter that holds exactly the EVM gas, the event's
+/// reserve and the pending entries' reserve runs the whole of the gas asked.
 #[test]
 fn the_gas_limit_is_bounded_by_the_funds() {
     let (alice, looping) = (key_address(1), eth(LOOP_AT));
+    let fields = block::TxFields {
+        chain_id: 1961,
+        tx_hash: block::next_tx_hash_preview(),
+        from: alice,
+        uniqueness: UniquenessData::Nonce(0),
+        gas_price: 8,
+        gas_limit: 0,
+        to: Some(looping),
+        value: 0,
+        input: vec![],
+        access_list: vec![],
+    };
+    // Funds for 50,000 EVM gas at 8 a gas, plus the reserve for that gas limit.
+    let exact = 8 * 50_000
+        + block::reserve::<S>(&fields, 50_000)
+            .checked_value(price(3, 5))
+            .unwrap()
+            .get();
     let mut runner = runner();
-    // Funds for 50,000 EVM gas at 8 a gas, plus the event's reserve.
-    let reserve = executed_event_reserve::<S>();
-    let reserved_value = reserve.checked_value(price(3, 5)).unwrap().get();
-    runner.set_funds(Some(Amount::new(8 * 50_000 + reserved_value)));
-    let result = exec(
-        &mut runner,
-        alice,
-        0,
-        execute_message(Some(looping), 0, vec![], 10_000_000),
-    );
+    runner.set_funds(Some(Amount::new(exact)));
+    let message = execute_message(Some(looping), 0, vec![], 50_000);
+    let result = exec(&mut runner, alice, 0, message.clone());
     assert_executed(
         &result,
         executed(alice, Some(looping), None, ExecutionStatus::Halt, 50_000),
         50_000,
     );
+
+    // Asking for far more than the funds can pay for: the gas limit is what the funds pay for
+    // (the largest limit that fits with its reserve: a little below 50,000, as the reserve grows with it), never the
+    // 10,000,000 asked.
+    let mut runner = funded(config());
+    runner.set_funds(Some(Amount::new(exact)));
+    let message = execute_message(Some(looping), 0, vec![], 10_000_000);
+    let result = exec(&mut runner, alice, 0, message.clone());
+    let effective = block::effective_limit::<S>(
+        &fields,
+        10_000_000,
+        MAX_EVM_TX_GAS,
+        GasUnit::from([Runner::DEFAULT_GAS_LIMIT; 2]),
+        Some(exact),
+        price(3, 5),
+    );
+    assert!(effective > 40_000 && effective <= 50_000, "{effective}");
+    let event = executed(alice, Some(looping), None, ExecutionStatus::Halt, effective);
+    assert_eq!(
+        result.gas_used,
+        charged(effective)
+            .checked_combine(exec_pending_charge(
+                alice,
+                0,
+                &message,
+                effective,
+                effective,
+                &[]
+            ))
+            .unwrap()
+            .checked_combine(event_cost(&event))
+            .unwrap()
+    );
+    #[cfg(feature = "native")]
+    assert_eq!(result.events_of::<selendra_evm::Event>(), [&event]);
 }
 
 /// Upstream returned `u64::MAX` for a meter with no gas left but some funds.
@@ -909,6 +990,8 @@ fn the_access_list_is_charged_per_address_and_key() {
             executed(alice, Some(bob), None, ExecutionStatus::Success, gas),
             gas,
         );
+        // One transaction a block: the pending entries' charge assumes the first of its block.
+        runner.next_block();
     }
 }
 
@@ -920,6 +1003,8 @@ fn the_access_list_is_charged_per_address_and_key() {
 fn the_same_transactions_give_the_same_roots_and_gas() {
     let (alice, bob, store) = (key_address(1), eth(BOB), eth(STORAGE_AT));
     let run = || {
+        // The rollup transaction hashes are in the block: the same on both runs.
+        reset_tx_hashes();
         let mut runner = runner();
         let mut gas = Vec::new();
         let mut roots = Vec::new();

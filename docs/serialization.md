@@ -2013,7 +2013,8 @@ pending fork it replaced, or `null`), `ForkCancelled { fork, activate_at }`,
 A value genesis sets that is missing is a typed `…_unset` error from the reads, never a panic.
 S4a adds `sender_not_evm`, `block_env_stale`, `create_needs_nonce`, `create_needs_own_key`, `gas_price_too_high`,
 `creator_not_allowed`, `invalid_transaction`, `inconsistent`, `balance_too_large`, `invalid_code`,
-`bank` and `gas_overflow`.
+`bank` and `gas_overflow`. S4b adds `missing_tx_hash` and `block_gas_exceeded` (`gas_limit`,
+`remaining`).
 
 **`Execute` (Phase 7 S4a)**. `to` is an `Option<EthereumAddress>` (`null` creates a contract; the
 field is required in JSON), `value` a `u128` amount, `data` a `CallData`, `gas_limit` a `u64`
@@ -2028,13 +2029,15 @@ and `access_list` a `SafeVec<AccessListItem, 256>`.
 Gas: revm counts Ethereum gas and the call charges `gas_used × EVM_GAS_RATIO[d]` in every
 dimension (checked `u64`), before any state write. The gas limit is the least of the call's,
 the block's (`gas_limit` of `block_env`), `tx_gas_cap` (at most 2^24, EIP-7825, and what the
-transaction gas limit allows) and what the meter can pay for, less what the `Executed` event
-costs. A revert or a halt is `Ok` with the status in the event. What a failure charges (EVM
+transaction gas limit allows) and what the meter can pay for, less what the `Executed` event and
+the transaction's pending entries cost (S4b: see "EVM block"), and the block's remaining gas. A revert or a halt is `Ok` with the status in the event. What a failure charges (EVM
 gas, times the ratio per dimension):
 
-- nothing: `sender_not_evm`, `block_env_stale`, `create_needs_nonce`, `create_needs_own_key`
-  (all before the effective limit is known), and a failed state access (out of gas, corrupt
-  bytes: the phase is poisoned, nothing is left to charge to);
+- nothing: `sender_not_evm`, `missing_tx_hash`, `block_env_stale`, `create_needs_nonce`,
+  `create_needs_own_key` (all before the effective limit is known), `block_gas_exceeded`
+  (S4b, P7-41: earlier transactions filled the block, so the sender does not pay; the work
+  before it is a few uncharged reads and a length over input already paid for), and a failed
+  state access (out of gas, corrupt bytes: the phase is poisoned, nothing is left to charge to);
 - `min(21,000, effective limit)`, the validation failures: `gas_price_too_high`,
   `creator_not_allowed` found before running (the sender is not a creator), and
   `invalid_transaction` from revm's validation (`Transaction` or `Header` errors);
@@ -2118,8 +2121,10 @@ ratio (`0` if none).
   `forks` at `h` (either missing: the genesis defaults zero, 24,576, `Everyone` and Prague); `prevrandao` the visible user root (the sequencer can predict it: not random, D13). A
   missing `head` makes the parent values 0.
 - *End hook* at `h`: reads `block_env`; if it is missing or not block `h`'s, writes nothing;
-  otherwise writes `head` as block `h`'s header (state root zero until the next begin hook; empty
-  roots, zero bloom, gas used 0: S4 replaces these from the pending set in the per-block cache).
+  otherwise writes `head` as block `h`'s header (state root zero until the next begin hook; the
+  transactions and receipts roots, bloom and gas used come from the block's pending set in the
+  per-block cache, S4b: see "EVM block"; an empty block has the empty trie root twice, a zero
+  bloom and gas used 0).
 
 **`ChainInfo<S>`** (`selendra-modules-api`): `base_fee_per_gas<A: StateReader<Kernel>>(&self, state:
 &mut A) -> Option<Price>` and `block_timestamp<A: StateReader<Kernel>>(&self, state: &mut A) ->
@@ -2135,6 +2140,99 @@ widens the bound. `selendra_evm::test_utils::TestChainInfo` (feature `test-utils
 `timestamp`), with genesis `{base_fee, timestamp}` and the test-only calls `0` `Set { base_fee:
 Option, timestamp: Option }` (each `null` leaves the value) and `1` `Clear` (deletes both: the
 reads return `None`).
+
+### EVM block: transactions and receipts (Phase 7 S4b)
+
+Every `Execute` that runs (status success, revert or halt) is one transaction of the EVM block,
+with a receipt and its logs. The header's `transactions_root`, `receipts_root`, `logs_bloom` and
+`gas_used` are filled by the end hook. A validation failure (any `Err` of the call) is not in the
+block. Not in S4b: the `Rlp` call (S5), accessory blocks, receipts and indexes (S9), fees (S6).
+
+**The type byte** `SELENDRA_TX_TYPE = 0x53` (ASCII `S`). EIP-2718 types are `0x00..=0x7f`;
+Ethereum uses `0x00` to `0x04` and grows upward, the known L2 types are `0x64`–`0x6a`
+(Arbitrum), `0x71` (zkSync) and `0x7b`–`0x7e` (Celo, OP, Scroll deposits). `0x53` is fixed by the
+first public network.
+
+**The transaction leaf** (an unsigned EIP-2718 transaction):
+
+`0x53 || rlp([chain_id, rollup_tx_hash, from, uniqueness_kind, uniqueness_value, gas_price,
+gas_limit, to, value, input, access_list])`
+
+- Integers are canonical RLP (big-endian, no leading zeros, zero is `0x80`): `chain_id`,
+  `uniqueness_kind` (`0` nonce, `1` generation, `2` window: a generation-based `Execute` never
+  looks like a nonce to Ethereum tooling), `uniqueness_value`, `gas_price` (`GASPRICE`),
+  `gas_limit` (the **effective** limit revm ran with) and `value` (wei = the SEL amount, D5). A
+  context with no uniqueness data (built by hand) is kind `0`, value `0`.
+- `rollup_tx_hash` is a 32-byte string: `AuthorizationData::tx_hash()`, the hash of the envelope as
+  received, carried by `Context::tx_hash`. It makes every Ethereum hash unique. `from` is a
+  20-byte string. `to` is a 20-byte string, or the empty string `0x80` for a creation. `input`
+  is a byte string. `access_list` is EIP-2930's `[[address, [key, …]], …]` with 32-byte keys.
+- `SelendraTransaction::encode_2718`, `encoded_len` and `hash` (keccak-256 of the leaf: the
+  Ethereum transaction hash). There is no decoder yet (S9).
+
+**The receipt leaf**: `0x53 || rlp([status, cumulative_gas_used, logs_bloom, logs])`, exactly
+alloy's `ReceiptWithBloom<Receipt<Log>>` RLP behind the type byte. `status` is `1` for a success
+and `0` for a revert or a halt. `cumulative_gas_used` is the block's running total of Ethereum gas
+(`tx_gas_used()`, D1-B) including this transaction. `logs_bloom` is this receipt's own bloom.
+`logs` are `[address, [topics], data]` in execution order; a reverted frame's logs are dropped, a
+reverted or halted transaction has none.
+
+**The header**: `transactions_root` and `receipts_root` are `ordered_trie_root_encoded` over the
+leaves in order (the empty trie root if none), `logs_bloom` is the OR of the receipts' blooms and
+`gas_used` the last cumulative gas, so `gas_used ≤ gas_limit`. They are in the header hash, so in
+`BLOCKHASH`.
+
+**Block gas (M3)**: a transaction whose effective gas limit exceeds the block's remaining EVM gas
+(`gas_limit − cumulative`) is refused with `block_gas_exceeded {gas_limit, remaining}`, a
+refusal that charges nothing (P7-41: it is not the sender's doing; the transaction is not in the
+block, and the next block accepts it). The sequencer should leave such a transaction out (Phase
+11). It is not capped: a capped transaction could run out of gas because the block
+was full.
+
+**The pending set** is in the per-block cache, never in state (not hashed, not proven, not in
+the witness). Keys are `[15, 255]` (the module's id and item `255`, which no state item uses)
+and:
+
+| Key bytes after the prefix | Value | `CacheSize` |
+|---|---|---|
+| `[0]` | `PendingBlock { number: u64, count: u64, gas_used: u64, logs: u64, bloom: [u8; 256] }` | 288 |
+| `[1] ++ index (u64 BE)` | `PendingTxEntry { tx_len: u64, receipt_len: u64 }` | 16 |
+| `[2] ++ index (u64 BE) ++ chunk (u32 BE)` | `Vec<u8>` | `8 + len` |
+
+A transaction's two leaves are stored as `tx_leaf ++ receipt_leaf`, cut in order into
+`⌈L / CHUNK_BYTES⌉` chunks of `CHUNK_BYTES = 2^19` bytes but the last (one receipt can hold more
+than 1 MiB of log data, above the size one cache put accepts). A `PendingBlock` whose `number` is
+not the current height is empty. A transaction's puts are journaled with it, so a failed call or a
+dropped transaction leaves no entry. The end hook reads them (`count` of them), joins the chunks,
+splits at `tx_len`, and leaves out a transaction whose entry or chunk is missing or whose lengths
+do not add up (unreachable). It writes nothing to the cache. Its work is bounded by the gas the
+transactions paid: `count ≤ gas_limit / 21,000` (each transaction used at least 21,000 gas and the
+cumulative is capped), and every byte it reads was put by a charged put (U7).
+
+**The pending charge** is the cache's own: `put(k, s) = cache_put + cache_put_per_byte × (k + s)`
+for a key of `k` bytes and a value of `s`. For leaves of total length `L` and `n = ⌈L /
+CHUNK_BYTES⌉`: `pending_cost(L) = put(3, 288) + put(11, 16) + Σ chunks put(15, 8 + len) = (2 +
+n)·cache_put + cache_put_per_byte·(318 + 23·n + L)` (checked; an overflow is the most gas;
+`318 = 3 + 288 + 11 + 16`). The end hook's own work (about three copies and one keccak per leaf
+byte) is prepaid only by `cache_put_per_byte`, which the real schedule sets at `[1, 1]` against
+`hash_per_byte` `[10, 10]` (recorded for the Phase 12 calibration: P7-42).
+
+**The reserve.** Before the run, with `g` the effective gas limit: `L_max(g) = T + 280 +
+⌊g / 8⌋`, where `T` is the transaction leaf's length with `gas_limit = u64::MAX` and `280` is
+`RECEIPT_BASE_BYTES` (type 1, list header ≤ 5, status 1, cumulative ≤ 9, bloom 259, logs list
+header ≤ 5). *Lemma:* a log's RLP is at most `41 + 33·topics + data` bytes (list header ≤ 9,
+address 21, topics header ≤ 2, data header ≤ 9) and `LOG` costs `375 + 375·topics + 8·data`;
+`41 ≤ 375/8` and `33 ≤ 375/8`, so the logs' RLP is at most the gas spent on `LOG`s over 8, at
+most `g / 8` (spent gas ≤ the gas limit; refunds make the gas used smaller, so the limit is
+used). The reserve is `R(g) = executed_event_reserve + pending_cost(L_max(g))`. The effective gas
+limit is the largest `g` in `[0, first]` with `g ≤ affordable(R(g))`, where `first =
+min(gas_limit, block, tx cap, affordable(R(0)))` (a binary search of at most 64 steps,
+`largest_fitting`: `R` grows with `g`, so the predicate is monotone and `g = 0` always fits; a
+single second pass at `R(first)` could collapse to 0 when the reserve is dear: P7-36), so the
+meter can pay `gas_used × ratio + pending_cost(L) +
+event` after the run. This overhead is outside EVM gas: S5/S6 must fit it into the intrinsic gas
+or the reservation for D1's "a 21,000-gas transfer succeeds" to hold for RLP transactions. S8: a
+precompile that emits logs must keep the lemma.
 
 ## Checking
 

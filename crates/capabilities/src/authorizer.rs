@@ -15,7 +15,8 @@ use selendra_uniqueness::Uniqueness;
 /// - **Who runs.** The sender is [`Accounts::resolve_sender`]: the credential's default address,
 ///   or the address override when an explicit entry allows it.
 /// - **Context.** The context carries the transaction's uniqueness data
-///   ([`Context::uniqueness`]): the EVM reads a nonce from it (Phase 7, D4).
+///   ([`Context::uniqueness`]): the EVM reads a nonce from it (Phase 7, D4); and the hash of the
+///   transaction as received ([`Context::tx_hash`]): the EVM block carries it (Phase 7, S4b).
 /// - **Once.** Uniqueness is keyed by the credential id (`auth_data.credential_id()`), for every
 ///   address the credential acts as, and by the non-malleable hash for the generation mode.
 ///
@@ -61,7 +62,8 @@ impl<S: Spec> TransactionAuthorizer<S> for AccountsAuthorizer<'_, S> {
             execution_context,
             sequencer_type,
         )
-        .with_uniqueness(auth_data.uniqueness()))
+        .with_uniqueness(auth_data.uniqueness())
+        .with_tx_hash(*auth_data.tx_hash()))
     }
 
     /// An unregistered sequencer's transaction pays for its own sequencing (upstream): the
@@ -83,7 +85,8 @@ impl<S: Spec> TransactionAuthorizer<S> for AccountsAuthorizer<'_, S> {
             execution_context,
             SequencerType::NonPreferred,
         )
-        .with_uniqueness(auth_data.uniqueness()))
+        .with_uniqueness(auth_data.uniqueness())
+        .with_tx_hash(*auth_data.tx_hash()))
     }
 
     /// `context` is unused (upstream): uniqueness depends on the credential, not the sender.

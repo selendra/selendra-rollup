@@ -2,9 +2,12 @@
 //! obligation that the gas it returns can be charged to a meter.
 
 use proptest::prelude::*;
-use selendra_evm::{affordable_evm_gas, evm_gas_charge};
+use selendra_evm::{
+    CHUNK_BYTES, RECEIPT_BASE_BYTES, affordable_evm_gas, evm_gas_charge, largest_fitting,
+    max_leaves_len, pending_cost,
+};
 use selendra_modules_api::test_utils::TestSpec;
-use selendra_modules_api::{Amount, BasicGasMeter, GasPrice, GasUnit};
+use selendra_modules_api::{Amount, BasicGasMeter, GasPrice, GasUnit, Spec};
 
 fn amounts(a: u128, b: u128) -> [Amount; 2] {
     [Amount::new(a), Amount::new(b)]
@@ -134,5 +137,136 @@ proptest! {
     ) {
         let g = affordable_evm_gas(remaining, Some(Amount::new(funds)), price.map(Amount::new), [1, 1]);
         prop_assert_eq!(g, 0);
+    }
+}
+
+// -------------------------------------------------------------------------------------------
+// The pending entries' charge and the bound on the leaves (Phase 7 S4b)
+
+/// The schedule of the test spec: the cache's put costs one gas unit in each dimension, and so
+/// does each byte, so the answers can be written out. `put(k, s) = 1 + (k + s)`.
+#[test]
+fn pending_cost_known_answers() {
+    let costs = &<TestSpec as Spec>::GAS_SCHEDULE.state;
+    assert_eq!(costs.cache_put, GasUnit::from([1, 1]));
+    assert_eq!(costs.cache_put_per_byte, GasUnit::from([1, 1]));
+    let cost = |len| pending_cost::<TestSpec>(len);
+    // The block entry (3-byte key, 288): 292. The transaction entry (11, 16): 28. Then one chunk
+    // (15 + 8 + len) per `CHUNK_BYTES`: 1 + 23 + len.
+    assert_eq!(cost(1_000), GasUnit::from([292 + 28 + 24 + 1_000; 2]));
+    assert_eq!(
+        cost(CHUNK_BYTES),
+        GasUnit::from([292 + 28 + 24 + CHUNK_BYTES; 2])
+    );
+    // One byte more is a second chunk.
+    assert_eq!(
+        cost(CHUNK_BYTES + 1),
+        GasUnit::from([292 + 28 + 2 * 24 + CHUNK_BYTES + 1; 2])
+    );
+    assert_eq!(
+        cost(3 * CHUNK_BYTES),
+        GasUnit::from([292 + 28 + 3 * 24 + 3 * CHUNK_BYTES; 2])
+    );
+    // No leaves: the two fixed entries.
+    assert_eq!(cost(0), GasUnit::from([320; 2]));
+    // An overflow is the most gas.
+    assert_eq!(cost(u64::MAX), GasUnit::from([u64::MAX; 2]));
+}
+
+proptest! {
+    /// The closed form is the sum of the puts it stands for: `put(3, 288) + put(11, 16)` and
+    /// `put(15, 8 + len)` for each chunk (the last one shorter).
+    #[test]
+    fn pending_cost_is_the_sum_of_its_puts(len in 1u64..(10 * CHUNK_BYTES)) {
+        let put = |key: u64, size: u64| 1 + key + size;
+        let mut total = put(3, 288) + put(11, 16);
+        let mut left = len;
+        while left > 0 {
+            let chunk = left.min(CHUNK_BYTES);
+            total += put(15, 8 + chunk);
+            left -= chunk;
+        }
+        prop_assert_eq!(pending_cost::<TestSpec>(len), GasUnit::from([total; 2]));
+    }
+}
+
+#[test]
+fn max_leaves_len_known_answers() {
+    assert_eq!(RECEIPT_BASE_BYTES, 280);
+    assert_eq!(max_leaves_len(100, 80), 100 + 280 + 10);
+    assert_eq!(max_leaves_len(100, 7), 100 + 280);
+    assert_eq!(max_leaves_len(0, 1 << 24), 280 + (1 << 21));
+    // Saturating.
+    assert_eq!(max_leaves_len(u64::MAX, u64::MAX), u64::MAX);
+}
+
+/// The lemma behind the bound: a log's RLP is at most `41 + 33·topics + data` bytes, `LOG` costs
+/// `375 + 375·topics + 8·data` gas, and the RLP is at most the gas over 8.
+#[test]
+fn a_log_rlp_is_at_most_its_gas_over_eight() {
+    use alloy_primitives::{Address, B256, Bytes, Log, LogData};
+    for topics in 0..=4usize {
+        for data in [0usize, 1, 55, 56, 1 << 16, 1 << 24] {
+            let log = Log {
+                address: Address::from([7; 20]),
+                data: LogData::new(
+                    vec![B256::from([9; 32]); topics],
+                    Bytes::from(vec![5u8; data]),
+                )
+                .unwrap(),
+            };
+            let rlp = alloy_rlp::encode(&log).len();
+            let gas = 375 + 375 * topics + 8 * data;
+            assert!(
+                rlp <= 41 + 33 * topics + data,
+                "{topics} topics, {data} bytes: {rlp}"
+            );
+            assert!(
+                rlp <= gas / 8,
+                "{topics} topics, {data} bytes: {rlp} > {}",
+                gas / 8
+            );
+        }
+    }
+}
+
+/// P7-36: `largest_fitting` finds the largest `g` in `[0, upper]` that fits: the edges.
+#[test]
+fn largest_fitting_known_answers() {
+    // An upper bound of 0 is 0, and the predicate is not needed.
+    assert_eq!(largest_fitting(0, |_| false), 0);
+    assert_eq!(largest_fitting(0, |_| true), 0);
+    // Everything fits: the upper bound, `u64::MAX` included (no overflow).
+    assert_eq!(largest_fitting(1, |_| true), 1);
+    assert_eq!(largest_fitting(1_000, |_| true), 1_000);
+    assert_eq!(largest_fitting(u64::MAX, |_| true), u64::MAX);
+    // Nothing above 0 fits.
+    assert_eq!(largest_fitting(1, |g| g == 0), 0);
+    assert_eq!(largest_fitting(1_000, |g| g == 0), 0);
+    assert_eq!(largest_fitting(u64::MAX, |g| g == 0), 0);
+    // A threshold.
+    assert_eq!(largest_fitting(100, |g| g <= 37), 37);
+    assert_eq!(largest_fitting(100, |g| g <= 99), 99);
+    assert_eq!(largest_fitting(u64::MAX, |g| g < u64::MAX), u64::MAX - 1);
+}
+
+/// P7-36: at most 64 evaluations of the predicate, and the result is the threshold.
+#[test]
+fn largest_fitting_is_logarithmic() {
+    use std::cell::Cell;
+    let calls = Cell::new(0u32);
+    let result = largest_fitting(u64::MAX, |g| {
+        calls.set(calls.get() + 1);
+        g <= 123_456_789
+    });
+    assert_eq!(result, 123_456_789);
+    assert!(calls.get() <= 64, "{} calls", calls.get());
+}
+
+proptest! {
+    /// P7-36: for a monotone predicate (a threshold), the result is `min(threshold, upper)`.
+    #[test]
+    fn largest_fitting_finds_the_threshold(upper in any::<u64>(), threshold in any::<u64>()) {
+        prop_assert_eq!(largest_fitting(upper, |g| g <= threshold), upper.min(threshold));
     }
 }

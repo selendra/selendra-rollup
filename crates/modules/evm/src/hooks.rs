@@ -8,9 +8,10 @@ use selendra_modules_api::{Amount, BlockState, ChainInfo, GAS_DIMENSIONS, Spec};
 use selendra_primitives::EthereumAddress;
 use selendra_state::{ProvableNamespace, StateRoot, VersionReader};
 
+use crate::pending::{self, CHUNK_BYTES, PendingBlock, PendingTxEntry};
 use crate::{
-    CreationPolicy, EMPTY_TRIE_ROOT, Evm, EvmBlockEnv, EvmFork, EvmHash, EvmHeader,
-    LOGS_BLOOM_BYTES, MAX_EVM_TX_GAS, MIN_CODE_SIZE_LIMIT,
+    CreationPolicy, EMPTY_TRIE_ROOT, Evm, EvmBlockEnv, EvmFork, EvmHash, EvmHeader, MAX_EVM_TX_GAS,
+    MIN_CODE_SIZE_LIMIT,
 };
 
 /// How many EVM gas one unit of each of Selendra's gas dimensions is worth (Phase 7, D1-B): a
@@ -180,11 +181,27 @@ impl<S: Spec, C: ChainInfo<S>> Evm<S, C> {
         let _ = self.block_env.set(&env, state);
     }
 
-    /// The end-block hook: writes `head` as block `h`'s header, from the block environment. If
-    /// the environment is missing or is not block `h`'s, it writes nothing.
+    /// The end-block hook: writes `head` as block `h`'s header, from the block environment and
+    /// the block's pending transactions. If the environment is missing or is not block `h`'s, it
+    /// writes nothing.
     ///
-    /// The state root stays zero (the next begin hook seals it). The transactions and receipts
-    /// roots are the empty trie's, the bloom is zero and the gas used is `0`.
+    /// The state root stays zero (the next begin hook seals it). The transactions root is the
+    /// ordered trie root of the transactions' leaves (the Selendra transactions of the
+    /// `Execute` calls that ran), the receipts root that of the receipts' leaves, the bloom is
+    /// the OR of the receipts' blooms and the gas used is the last cumulative gas (all from the
+    /// per-block cache's [`PendingBlock`](crate::pending), which counts only for this height:
+    /// another number reads as an empty block). An empty block has the empty trie root twice, a
+    /// zero bloom and no gas used.
+    ///
+    /// **Bounds (U7).** The hook is unmetered, so every step is bounded by work the block's
+    /// transactions paid for. The count is at most `env.gas_limit / 21_000`: every transaction
+    /// in the block used at least 21,000 gas and the cumulative is capped by the block's gas
+    /// limit (M3). Every byte read was put by a charged cache put, whose price covers the hook's
+    /// work on it (the reserve of each `Execute`). The hook writes nothing to the cache.
+    ///
+    /// A transaction whose entry or a chunk is missing, or whose chunks do not add up to its
+    /// entry's lengths, is left out of the roots. That is unreachable: one transaction's puts
+    /// commit or revert together, and nothing else writes these keys. It never panics.
     pub(crate) fn end_block(&mut self, state: &mut BlockState<'_, S>) {
         let height = state.rollup_height_to_access().get();
         let Some(env) = self
@@ -196,22 +213,68 @@ impl<S: Spec, C: ChainInfo<S>> Evm<S, C> {
         else {
             return;
         };
-        // Phase 7 S4: replace these roots, the bloom and the gas used with the ones computed
-        // from the block's pending transactions and receipts (the per-block cache).
+        let pending = PendingBlock::at_height(state.cache_get(&pending::block_key()), height);
+        let (tx_leaves, receipt_leaves) = pending_leaves(&pending, state);
         let header = EvmHeader {
             parent_hash: env.parent_hash,
             coinbase: env.coinbase,
             state_root: EvmHash::default(),
-            transactions_root: EMPTY_TRIE_ROOT,
-            receipts_root: EMPTY_TRIE_ROOT,
-            logs_bloom: [0; LOGS_BLOOM_BYTES],
+            transactions_root: ordered_root(&tx_leaves),
+            receipts_root: ordered_root(&receipt_leaves),
+            logs_bloom: pending.bloom,
             number: env.number,
             gas_limit: env.gas_limit,
-            gas_used: 0,
+            gas_used: pending.gas_used,
             timestamp: env.timestamp,
             prevrandao: env.prevrandao,
             base_fee: env.base_fee,
         };
         let _ = self.head.set(&header, state);
     }
+}
+
+/// The ordered trie root of `leaves`: the empty trie's root if there are none.
+fn ordered_root(leaves: &[Vec<u8>]) -> EvmHash {
+    if leaves.is_empty() {
+        return EMPTY_TRIE_ROOT;
+    }
+    alloy_consensus::proofs::ordered_trie_root_encoded(leaves).into()
+}
+
+/// The leaves of the block's pending transactions and receipts, in order. A transaction whose
+/// pieces are missing or inconsistent is left out (unreachable).
+fn pending_leaves<S: Spec>(
+    pending: &PendingBlock,
+    state: &BlockState<'_, S>,
+) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+    let mut tx_leaves = Vec::new();
+    let mut receipt_leaves = Vec::new();
+    for index in 0..pending.count {
+        if let Some((tx_leaf, receipt_leaf)) = pending_transaction(index, state) {
+            tx_leaves.push(tx_leaf);
+            receipt_leaves.push(receipt_leaf);
+        }
+    }
+    (tx_leaves, receipt_leaves)
+}
+
+/// The two leaves of transaction `index`: its chunks joined, then split at the transaction's
+/// length. `None` if an entry or a chunk is missing or the lengths do not add up.
+fn pending_transaction<S: Spec>(
+    index: u64,
+    state: &BlockState<'_, S>,
+) -> Option<(Vec<u8>, Vec<u8>)> {
+    let entry = *state.cache_get::<PendingTxEntry>(&pending::entry_key(index))?;
+    let total = entry.tx_len.checked_add(entry.receipt_len)?;
+    let mut bytes = Vec::new();
+    for chunk in 0..total.div_ceil(CHUNK_BYTES) {
+        let chunk =
+            state.cache_get::<Vec<u8>>(&pending::chunk_key(index, u32::try_from(chunk).ok()?))?;
+        bytes.extend_from_slice(chunk);
+    }
+    if u64::try_from(bytes.len()).ok()? != total {
+        return None;
+    }
+    let receipt_leaf = bytes.split_off(usize::try_from(entry.tx_len).ok()?);
+    Some((bytes, receipt_leaf))
 }

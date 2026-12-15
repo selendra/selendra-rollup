@@ -12,6 +12,8 @@ publish.workspace = true
 # The Ethereum block header (`Header`, its RLP and hash).
 alloy-consensus = { workspace = true }
 alloy-primitives = { workspace = true }
+# RLP of the Selendra transaction and of the logs (Phase 7 S4b).
+alloy-rlp = { workspace = true }
 anyhow = { workspace = true }
 arbitrary = { workspace = true, optional = true }
 borsh = { workspace = true }

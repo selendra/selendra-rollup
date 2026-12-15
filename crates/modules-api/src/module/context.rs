@@ -1,5 +1,6 @@
 //! [`Context`]: who sent a transaction and who included it.
 
+use selendra_interface::TxHash;
 use selendra_interface::da::DaSpec;
 use selendra_interface::stf::ExecutionContext;
 
@@ -19,7 +20,8 @@ use crate::transaction::UniquenessData;
 /// It carries no sequencing data (upstream's `SequencingContext`, the preferred sequencer's
 /// timestamps and payloads): that is the sequencer's, Phase 11. It does carry the transaction's
 /// [`UniquenessData`] (not sequencing data: it is what makes the transaction unique), which the
-/// EVM reads as the caller's nonce (Phase 7, D4).
+/// EVM reads as the caller's nonce (Phase 7, D4), and its [`TxHash`], which the EVM block carries
+/// so that every Ethereum transaction hash is unique (Phase 7, S4b).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Context<S: Spec> {
     sender: S::Address,
@@ -29,6 +31,7 @@ pub struct Context<S: Spec> {
     execution_context: ExecutionContext,
     sequencer_type: SequencerType,
     uniqueness: Option<UniquenessData>,
+    tx_hash: Option<TxHash>,
 }
 
 impl<S: Spec> Context<S> {
@@ -52,6 +55,7 @@ impl<S: Spec> Context<S> {
             execution_context,
             sequencer_type,
             uniqueness: None,
+            tx_hash: None,
         }
     }
 
@@ -68,6 +72,21 @@ impl<S: Spec> Context<S> {
     /// [`new`](Self::new).
     pub fn uniqueness(&self) -> Option<UniquenessData> {
         self.uniqueness
+    }
+
+    /// This context with the hash of the transaction as received. The transaction authorizer
+    /// always sets it; a context built by hand (tests) may leave it unset.
+    #[must_use]
+    pub fn with_tx_hash(mut self, tx_hash: TxHash) -> Self {
+        self.tx_hash = Some(tx_hash);
+        self
+    }
+
+    /// The hash of the transaction as received (its envelope's bytes, what the sequencer and the
+    /// ledger report), if the context was given it: always, when the authorizer built the
+    /// context; `None` only for a context built by hand with [`new`](Self::new).
+    pub fn tx_hash(&self) -> Option<TxHash> {
+        self.tx_hash
     }
 
     /// The account that sent the transaction.

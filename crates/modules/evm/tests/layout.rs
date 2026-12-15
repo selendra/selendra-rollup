@@ -12,8 +12,8 @@ use selendra_evm::{
 };
 use selendra_governance::Activation;
 use selendra_interface::common::SafeVec;
-use selendra_modules_api::StateItem;
 use selendra_modules_api::test_utils::{assert_call_tags, assert_module_layout};
+use selendra_modules_api::{ModuleInfo, StateItem};
 
 /// Discriminant 15, name `evm`, ten state items, holding governance (1), fee_params (5), the
 /// chain info (230) and the bank (2).
@@ -41,6 +41,26 @@ fn module_layout_known_answer() {
             (2, "bank"),
         ],
     );
+}
+
+/// The per-block cache's entries of the EVM block are under item 255 of the module's prefix: no
+/// state item uses it (the module's are `0..=9`), and the item is not one of the layout above.
+#[test]
+fn the_pending_cache_item_is_no_state_item() {
+    assert_eq!(selendra_evm::PENDING_CACHE_ITEM, 255);
+    assert_eq!(selendra_evm::CHUNK_BYTES, 1 << 19);
+    assert_eq!(selendra_evm::SELENDRA_TX_TYPE, 0x53);
+    assert_eq!(selendra_evm::RECEIPT_BASE_BYTES, 280);
+    // P7-39: the module's real state items (its `ModuleInfo` layout): none uses item 255.
+    let layout = <EvmModule as ModuleInfo>::STATE_LAYOUT;
+    assert_eq!(layout.len(), 10);
+    for item in layout {
+        assert_ne!(
+            item.item(),
+            selendra_evm::PENDING_CACHE_ITEM,
+            "state item {item:?}"
+        );
+    }
 }
 
 /// The test chain info: discriminant 230, two Kernel state items, no dependencies.
