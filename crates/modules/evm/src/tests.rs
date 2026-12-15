@@ -454,3 +454,206 @@ fn a_second_begin_at_the_same_height_does_not_reseal_the_parent() {
     // The environment still names the sealed parent, and the root it saw is the new one.
     assert_eq!(env(&mut runner).parent_hash, hash);
 }
+
+// -------------------------------------------------------------------------------------------
+// `Execute` against state the calls cannot reach
+
+use std::collections::BTreeSet;
+
+use revm::primitives::Address as RevmAddress;
+use revm::state::{Account, AccountInfo, Bytecode};
+use selendra_modules_api::Credential;
+use selendra_modules_api::test_utils::{context_with, evm_address};
+use selendra_modules_api::transaction::UniquenessData;
+use selendra_state::StateMap;
+use selendra_state::metered::{PhaseOutcome, RevertReason};
+
+use crate::{
+    Code, EVM_GAS_RATIO, EvmAccount, GenesisAccount, GenesisStorage, KECCAK_EMPTY, evm_gas_charge,
+};
+
+fn accounts_item() -> StateMap<EthereumAddress, EvmAccount> {
+    StateMap::with_codec(Prefix::new(15, 4), BorshCodec)
+}
+
+fn code_item() -> StateMap<EvmHash, Code> {
+    StateMap::with_codec(Prefix::new(15, 6), BorshCodec)
+}
+
+/// Code that returns nothing: `PUSH1 0 PUSH1 0 RETURN`.
+fn returning_code() -> Code {
+    Code::new(vec![0x60, 0x00, 0x60, 0x00, 0xf3]).unwrap()
+}
+
+fn runner_with_contract(address: EthereumAddress) -> TestRunner<S, Rt<S>> {
+    let mut config = evm_genesis();
+    config.accounts = vec![GenesisAccount {
+        address,
+        nonce: 1,
+        code: returning_code(),
+        storage: GenesisStorage::default(),
+    }];
+    TestRunner::new(Rt::default(), &rt_config(config)).unwrap()
+}
+
+/// A call of `Execute` to `to` with 100,000 gas, from the EVM account `sender` (a multisig
+/// credential acting as it), with the transaction nonce `nonce`.
+fn call_execute(
+    runner: &mut TestRunner<S, Rt<S>>,
+    sender: EthereumAddress,
+    nonce: u64,
+    to: EthereumAddress,
+) -> selendra_modules_api::test_utils::CallResult<S> {
+    // The chain info's base fee is `[3, 5]`: a gas price of 8.
+    runner.set_gas(GasUnit::from([1_000_000_000; 2]), price(3, 5));
+    let sender = evm_address::<S>(sender.as_bytes()[0]);
+    let context = context_with::<S>(
+        sender,
+        Credential::Multisig(selendra_interface::crypto::CredentialId::from_bytes(
+            [0; 32],
+        )),
+        sender,
+    )
+    .with_uniqueness(UniquenessData::Nonce(nonce));
+    runner.call_module::<Evm<S, TestChainInfo<S>>>(
+        CallMessage::Execute {
+            to: Some(to),
+            value: Amount::new(0),
+            data: Default::default(),
+            gas_limit: 100_000,
+            access_list: Default::default(),
+        },
+        &context,
+    )
+}
+
+fn error_code(result: &selendra_modules_api::test_utils::CallResult<S>) -> (String, String) {
+    let PhaseOutcome::Reverted(RevertReason::Module(error)) = &result.outcome else {
+        panic!("not reverted by the module: {:?}", result.outcome)
+    };
+    let detail = error.error_detail().unwrap();
+    (
+        detail["error_code"].as_str().unwrap().to_string(),
+        detail
+            .get("message")
+            .and_then(|message| message.as_str())
+            .unwrap_or_default()
+            .to_string(),
+    )
+}
+
+/// Regression (P7-29): code missing for a stored hash is found after the EVM started, so the
+/// transaction is charged its whole effective gas limit (100,000 here), not the validation
+/// failure's 21,000 or nothing. It is a `state` error (corrupt state).
+#[test]
+fn missing_code_is_charged_the_whole_effective_gas_limit() {
+    let target = eth(0xa1);
+    let mut runner = runner_with_contract(target);
+    // Baseline: with its code the contract runs (and costs 21,000 + a little).
+    let baseline = call_execute(&mut runner, eth(0x11), 0, target);
+    assert!(baseline.is_committed(), "{:?}", baseline.outcome);
+    // Delete the code entry.
+    let hash = returning_code().code_hash();
+    runner
+        .transact(|_, state| -> Result<(), ()> { code_item().delete(&hash, state).map_err(|_| ()) })
+        .unwrap();
+    let result = call_execute(&mut runner, eth(0x11), 0, target);
+    let (code, message) = error_code(&result);
+    assert_eq!(code, "state");
+    assert!(message.contains("no code stored"), "{message}");
+    assert_eq!(
+        result.gas_used,
+        GasUnit::from(evm_gas_charge(100_000, EVM_GAS_RATIO).unwrap())
+    );
+}
+
+/// Regression (P7-33): a caller that has an `accounts` record (a contract reached through an
+/// address override) runs with the transaction's nonce, and its record keeps its stored nonce
+/// (revm's bump of the caller's nonce is not written).
+#[test]
+fn a_caller_with_a_record_keeps_its_stored_nonce() {
+    let (caller, target) = (eth(0x11), eth(0x99));
+    let mut runner = runner();
+    runner
+        .transact(|_, state| -> Result<(), ()> {
+            accounts_item()
+                .set(
+                    &caller,
+                    &EvmAccount {
+                        nonce: 7,
+                        code_hash: KECCAK_EMPTY,
+                    },
+                    state,
+                )
+                .map_err(|_| ())
+        })
+        .unwrap();
+    let result = call_execute(&mut runner, caller, 3, target);
+    assert!(result.is_committed(), "{:?}", result.outcome);
+    let record = runner
+        .query(|rt, state| rt.evm.account(&caller, state))
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.nonce, 7);
+    assert_eq!(record.code_hash, KECCAK_EMPTY);
+}
+
+/// Regression (P7-32h): a block environment that is not this block's (the begin hook did not run
+/// for this height) is `block_env_stale`, and nothing is charged.
+#[test]
+fn a_stale_block_environment_is_refused_and_charges_nothing() {
+    let mut runner = runner();
+    runner
+        .transact(|_, state| -> Result<(), ()> {
+            let mut stale = env_item().get(state).map_err(|_| ())?.ok_or(())?;
+            stale.number = 0;
+            env_item().set(&stale, state).map_err(|_| ())
+        })
+        .unwrap();
+    let result = call_execute(&mut runner, eth(0x11), 0, eth(0x99));
+    let (code, _) = error_code(&result);
+    assert_eq!(code, "block_env_stale");
+    assert_eq!(result.gas_used, GasUnit::from([0, 0]));
+}
+
+/// Regression (P7-34): two contracts created in one transaction with the same code queue one
+/// `code.set`, not two (the first is not stored yet when the second is planned).
+#[test]
+fn equal_code_created_twice_in_one_transaction_is_planned_once() {
+    let mut runner = runner();
+    let created = |address: RevmAddress| {
+        let info = AccountInfo::default()
+            .with_nonce(1)
+            .with_code(Bytecode::new_raw(
+                returning_code().as_bytes().to_vec().into(),
+            ));
+        let mut account = Account::from(info);
+        account.mark_created();
+        account.mark_touch();
+        (address, account)
+    };
+    let accounts = [
+        created(RevmAddress::from([1; 20])),
+        created(RevmAddress::from([2; 20])),
+    ];
+    let planned = runner.query(|rt, state| {
+        let mut set = BTreeSet::new();
+        accounts
+            .iter()
+            .map(|(address, account)| {
+                rt.evm
+                    .plan_account(
+                        EthereumAddress::from(*address),
+                        account,
+                        false,
+                        &mut set,
+                        state,
+                    )
+                    .unwrap()
+                    .code
+                    .is_some()
+            })
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(planned, [true, false]);
+}

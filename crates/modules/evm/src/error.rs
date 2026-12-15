@@ -73,6 +73,88 @@ pub enum EvmError {
     /// (or no block has begun).
     #[error("the block environment is not set (the begin-block hook sets it)")]
     BlockEnvUnset,
+    /// The sender of an `Execute` call is not an EVM account (`0x…`): a native `sel1…` account has
+    /// no Ethereum address (D10). Nothing is charged.
+    #[error("`{sender}` is not an EVM account: only `0x…` accounts can run EVM transactions")]
+    SenderNotEvm {
+        /// The sender.
+        sender: String,
+    },
+    /// The block environment is not this block's: the begin-block hook did not run for this
+    /// height (corrupt state). Nothing is charged.
+    #[error("the block environment is block {number}'s, not block {height}'s")]
+    BlockEnvStale {
+        /// The block the environment is for.
+        number: u64,
+        /// The current rollup height.
+        height: u64,
+    },
+    /// A contract creation needs the transaction's uniqueness data to be a nonce: the new
+    /// address is `keccak(rlp(sender, nonce))`, and without consecutive nonces two creations
+    /// would collide (D4). Nothing is charged.
+    #[error(
+        "a contract creation needs a transaction nonce (consecutive nonces make creation addresses unique)"
+    )]
+    CreateNeedsNonce,
+    /// A contract creation must be signed by the sender's own Ethereum key: the context's
+    /// credential must be the secp256k1 key whose address is the sender. Several credentials can
+    /// act as one `Vm(a)` account (through the accounts module), but the transaction nonce that
+    /// makes the new address follows the credential, so two credentials of one account would
+    /// each have their own sequence of creation nonces and could collide. Checked right after
+    /// [`CreateNeedsNonce`](Self::CreateNeedsNonce), before the gas limit is known: nothing is
+    /// charged. A call (`to` set) is not subject to it.
+    #[error("a contract creation must be signed by the sender's own Ethereum key")]
+    CreateNeedsOwnKey,
+    /// The gas price (the native per-dimension price through the ratio) does not fit the EVM's
+    /// `u64` gas price. The validation-failure gas is charged.
+    #[error("the gas price does not fit an EVM gas price")]
+    GasPriceTooHigh,
+    /// Under the `Allowlist` creation policy the sender may not create contracts (the transaction,
+    /// or a contract it called, creates one). Before execution nothing but the validation-failure
+    /// gas is charged; after it, the transaction's gas is charged and nothing is committed.
+    #[error("{address} may not create contracts: it is not on the creators list")]
+    CreatorNotAllowed {
+        /// The sender.
+        address: EthereumAddress,
+    },
+    /// revm refused the transaction (`reason` is revm's message): the balance, the gas limit, the
+    /// code size and so on (not the nonce: that check is off, uniqueness did it). The
+    /// validation-failure gas is charged. Also a failure revm raised while running (a
+    /// precompile's `Fatal` error: none of revm's precompiles returns one), which charges the
+    /// whole effective gas limit.
+    #[error("invalid EVM transaction: {reason}")]
+    InvalidTransaction {
+        /// revm's description.
+        reason: String,
+    },
+    /// The EVM's result contradicts the state it ran on (a changed account whose balance was
+    /// never read): unreachable (the database records every balance it returns), kept so that a
+    /// bug is an error and not a panic. Gas is charged, nothing is committed.
+    #[error("inconsistent EVM result: {reason}")]
+    Inconsistent {
+        /// What did not add up.
+        reason: String,
+    },
+    /// An account's balance after the transaction does not fit a `u128` (the bank's amounts):
+    /// unreachable (the supply fits a `u128`), kept so that an overflow is an error and not a
+    /// panic. Gas is charged, nothing is committed.
+    #[error("a balance after the transaction does not fit 128 bits")]
+    BalanceTooLarge,
+    /// Code the EVM created is not storable (empty, or starting with `0xEF`): unreachable with
+    /// the code size limits and EIP-3541, kept so that a violation is an error and not a panic.
+    #[error("the EVM created code that cannot be stored")]
+    InvalidCode,
+    /// The bank refused the transaction's balance changes (`message` is its error). Gas is
+    /// charged, nothing is committed.
+    #[error("bank: {message}")]
+    Bank {
+        /// The bank's error.
+        message: String,
+    },
+    /// The gas to charge overflows `u64`: unreachable (the gas cap keeps `gas × ratio` in range),
+    /// kept so that an overflow is an error and not a panic.
+    #[error("the gas to charge overflows")]
+    GasOverflow,
     /// A state access failed (e.g. out of gas). The call is reverted whatever it returns.
     #[error("state access failed: {message}")]
     State {

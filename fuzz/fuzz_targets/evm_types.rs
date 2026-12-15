@@ -6,8 +6,8 @@
 
 use libfuzzer_sys::fuzz_target;
 use selendra_evm::{
-    CallMessage, Code, CreationPolicy, EvmAccount, EvmBlockEnv, EvmConfig, EvmFork, EvmHash,
-    EvmHeader, Event, StorageKey, Word,
+    AccessListItem, CallData, CallMessage, Code, CreationPolicy, EvmAccount, EvmBlockEnv,
+    EvmConfig, EvmFork, EvmHash, EvmHeader, Event, ExecutionStatus, StorageKey, Word,
 };
 use selendra_governance::Scheduled;
 
@@ -57,6 +57,9 @@ fuzz_target!(|data: &[u8]| {
     borsh_canonical::<Scheduled<EvmFork>>(data);
     borsh_canonical::<CallMessage>(data);
     borsh_canonical::<Event>(data);
+    borsh_canonical::<CallData>(data);
+    borsh_canonical::<AccessListItem>(data);
+    borsh_canonical::<ExecutionStatus>(data);
 
     if let Ok(text) = std::str::from_utf8(data) {
         json_round_trips::<Word>(text);
@@ -72,5 +75,8 @@ fuzz_target!(|data: &[u8]| {
         json_round_trips::<Scheduled<EvmFork>>(text);
         json_round_trips::<CallMessage>(text);
         json_round_trips::<Event>(text);
+        json_round_trips::<CallData>(text);
+        json_round_trips::<AccessListItem>(text);
+        json_round_trips::<ExecutionStatus>(text);
     }
 });

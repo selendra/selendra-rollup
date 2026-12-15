@@ -214,6 +214,30 @@ fn assert_context(context: &Context<S>, sender: Address, user: &User, sequencer:
     assert_eq!(*context.sequencer_da_address(), da());
 }
 
+/// Both resolve functions put the authorization data's uniqueness data into the context (the
+/// EVM reads its nonce from it, Phase 7, D4), whatever its kind.
+#[test]
+fn contexts_carry_the_uniqueness_data() {
+    let user = User::ed25519();
+    for uniqueness in [
+        UniquenessData::Nonce(7),
+        UniquenessData::Generation(10),
+        UniquenessData::Window(3),
+    ] {
+        let mut runner = runner();
+        let data = auth(&user.credential, uniqueness, 1, 2, None);
+        let registered = resolve(&mut runner, &data).unwrap();
+        assert_eq!(registered.uniqueness(), Some(uniqueness));
+        let unregistered = resolve_unregistered(&mut runner, &data).unwrap();
+        assert_eq!(unregistered.uniqueness(), Some(uniqueness));
+    }
+    // A context built by hand has none.
+    assert_eq!(
+        context_with::<S>(addr(1), user.credential, addr(1)).uniqueness(),
+        None
+    );
+}
+
 /// With no address override, the sender is the credential's default address (an ed25519 key's
 /// `Standard` account, a secp256k1 key's `Vm` account), and the context carries the given
 /// sequencer, execution context and type, and the credential that signed. `sequencing_data` changes

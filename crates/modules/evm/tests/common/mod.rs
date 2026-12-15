@@ -6,23 +6,29 @@
 //! creators, no predeployed contract. The block height is 1.
 #![allow(dead_code)]
 
-use selendra_bank::{Bank, BankConfig};
+pub mod bytecode;
+
+use selendra_bank::{Bank, BankConfig, GAS_TOKEN_ID, TokenHolder};
 use selendra_evm::test_utils::{TestChainInfo, TestChainInfoCall, TestChainInfoConfig};
 use selendra_evm::{
-    CallMessage, Code, CreationPolicy, Evm, EvmBlockEnv, EvmError, EvmFork, EvmGenesisConfig,
-    EvmHash, EvmHeader, GenesisAccount, GenesisStorage, Word,
+    AccessListItem, CallData, CallMessage, Code, CreationPolicy, EVM_GAS_RATIO, Event, Evm,
+    EvmAccount, EvmBlockEnv, EvmError, EvmFork, EvmGenesisConfig, EvmHash, EvmHeader,
+    GenesisAccount, GenesisStorage, Word, evm_gas_charge,
 };
 use selendra_fee_params::{FeeParams, FeeParamsConfig, FeeParamsModule};
 use selendra_governance::{Activation, Governance, GovernanceConfig};
-use selendra_interface::common::RollupHeight;
+use selendra_interface::common::{RollupHeight, SafeVec};
+use selendra_modules_api::Credential;
 use selendra_modules_api::test_utils::{
-    CallResult, TestRunner, TestSpec, context, standard_address,
+    CallResult, TestRunner, TestSpec, context, context_with, standard_address,
 };
+use selendra_modules_api::transaction::UniquenessData;
 use selendra_modules_api::{
-    Amount, DispatchCall, ErrorDetail, GasPrice, GasUnit, Genesis, Hooks, MessageCodec, Percent,
-    Spec,
+    AccountAddress, Amount, DispatchCall, ErrorDetail, GasArray, GasPrice, GasUnit, Genesis, Hooks,
+    MessageCodec, Percent, Spec,
 };
 use selendra_primitives::EthereumAddress;
+use selendra_primitives::crypto::EthereumPublicKey;
 use selendra_state::metered::{PhaseOutcome, RevertReason};
 
 pub type S = TestSpec;
@@ -117,10 +123,21 @@ pub fn evm_config() -> EvmGenesisConfig {
 }
 
 pub fn config_with(evm: EvmGenesisConfig) -> RtGenesisConfig<S> {
+    config_funded(evm, &[])
+}
+
+/// The genesis with SEL balances for these EVM addresses (the bank's genesis funds them).
+pub fn config_funded(
+    evm: EvmGenesisConfig,
+    funds: &[(EthereumAddress, u128)],
+) -> RtGenesisConfig<S> {
     RtGenesisConfig {
         governance: GovernanceConfig { admin: addr(A) },
         bank: BankConfig {
-            gas_token_balances: Vec::new(),
+            gas_token_balances: funds
+                .iter()
+                .map(|(address, amount)| (vm(*address), Amount::new(*amount)))
+                .collect(),
             tokens: Vec::new(),
         },
         fee_params: FeeParamsConfig {
@@ -215,4 +232,207 @@ pub fn rejected(result: &CallResult<S>) -> serde_json::Map<String, serde_json::V
 #[track_caller]
 pub fn assert_rejected(result: &CallResult<S>, error: EvmError) {
     assert_eq!(rejected(result), error.error_detail().unwrap());
+}
+
+// -------------------------------------------------------------------------------------------
+// Executing EVM transactions (Phase 7 S4a)
+
+/// The `Vm` account of an EVM address.
+pub fn vm(address: EthereumAddress) -> Address {
+    <S as Spec>::Address::from_ethereum_address(address)
+}
+
+/// A runner whose accounts are funded in the bank's genesis, with the runner's gas price set to
+/// the chain info's base fee (`[3, 5]`: an EVM price of 8).
+pub fn exec_runner(evm: EvmGenesisConfig, funds: &[(EthereumAddress, u128)]) -> Runner {
+    let mut runner = TestRunner::new(Rt::default(), &config_funded(evm, funds)).unwrap();
+    runner.set_gas(GasUnit::from([Runner::DEFAULT_GAS_LIMIT; 2]), price(3, 5));
+    runner
+}
+
+/// The compressed public keys of the secp256k1 private keys 1 and 2.
+const SECP256K1_KEYS: [&str; 2] = [
+    "0x0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+    "0x02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+];
+
+/// The secp256k1 public key of private key `n` (1 or 2).
+pub fn key(n: usize) -> EthereumPublicKey {
+    SECP256K1_KEYS[n - 1].parse().unwrap()
+}
+
+/// The Ethereum address of [`key`]`(n)`: an account that may create contracts (a creation must
+/// be signed by the sender's own key).
+pub fn key_address(n: usize) -> EthereumAddress {
+    key(n).ethereum_address()
+}
+
+/// The context of a transaction from the EVM account `sender` with uniqueness `uniqueness`. If
+/// `sender` is the address of [`key`] 1 or 2 the credential is that key (it may create
+/// contracts); otherwise it is a multisig credential acting as `sender` (it may only call).
+pub fn exec_context(
+    sender: EthereumAddress,
+    uniqueness: UniquenessData,
+) -> selendra_modules_api::Context<S> {
+    let credential = [1, 2]
+        .into_iter()
+        .find(|n| key_address(*n) == sender)
+        .map(|n| Credential::Secp256k1(key(n)));
+    match credential {
+        Some(credential) => exec_context_with(sender, credential, uniqueness),
+        None => context(vm(sender)).with_uniqueness(uniqueness),
+    }
+}
+
+/// The context of a transaction acting as the EVM account `sender`, authenticated by
+/// `credential`.
+pub fn exec_context_with(
+    sender: EthereumAddress,
+    credential: Credential,
+    uniqueness: UniquenessData,
+) -> selendra_modules_api::Context<S> {
+    context_with(vm(sender), credential, vm(sender)).with_uniqueness(uniqueness)
+}
+
+/// An `Execute` call with no access list.
+pub fn execute_message(
+    to: Option<EthereumAddress>,
+    value: u128,
+    data: Vec<u8>,
+    gas_limit: u64,
+) -> CallMessage {
+    CallMessage::Execute {
+        to,
+        value: Amount::new(value),
+        data: CallData::new(data).unwrap(),
+        gas_limit,
+        access_list: SafeVec::default(),
+    }
+}
+
+/// Runs an `Execute` call from `sender` with the transaction nonce `nonce`.
+pub fn exec(
+    runner: &mut Runner,
+    sender: EthereumAddress,
+    nonce: u64,
+    message: CallMessage,
+) -> CallResult<S> {
+    runner.call_module::<EvmModule>(message, &exec_context(sender, UniquenessData::Nonce(nonce)))
+}
+
+/// The SEL balance of an EVM address.
+pub fn balance(runner: &mut Runner, address: EthereumAddress) -> u128 {
+    runner
+        .query(|rt, state| {
+            rt.bank
+                .balance_of(TokenHolder::User(vm(address)), &GAS_TOKEN_ID, state)
+        })
+        .unwrap()
+        .get()
+}
+
+/// The bank's module account's SEL (reserved fees; never an EVM balance).
+pub fn module_balance(runner: &mut Runner) -> u128 {
+    runner
+        .query(|rt, state| {
+            rt.bank
+                .balance_of(rt.bank.module_account(), &GAS_TOKEN_ID, state)
+        })
+        .unwrap()
+        .get()
+}
+
+/// The total supply of SEL.
+pub fn supply(runner: &mut Runner) -> u128 {
+    runner
+        .query(|rt, state| rt.bank.total_supply(&GAS_TOKEN_ID, state))
+        .unwrap()
+        .unwrap()
+        .get()
+}
+
+/// The contract record at `address`.
+pub fn account(runner: &mut Runner, address: EthereumAddress) -> Option<EvmAccount> {
+    runner
+        .query(|rt, state| rt.evm.account(&address, state))
+        .unwrap()
+}
+
+/// The code stored under `hash`.
+pub fn stored_code(runner: &mut Runner, hash: EvmHash) -> Option<Code> {
+    runner.query(|rt, state| rt.evm.code(&hash, state)).unwrap()
+}
+
+/// A storage slot of a contract.
+pub fn slot(runner: &mut Runner, address: EthereumAddress, slot: u8) -> Word {
+    runner
+        .query(|rt, state| rt.evm.storage_at(&address, &word(slot), state))
+        .unwrap()
+}
+
+/// The address a creation by `sender` with nonce `nonce` makes.
+pub fn created_by(sender: EthereumAddress, nonce: u64) -> EthereumAddress {
+    alloy_primitives::Address::from(sender).create(nonce).into()
+}
+
+/// The gas the meter is charged for `evm_gas` EVM gas: `evm_gas × EVM_GAS_RATIO` per dimension.
+pub fn charged(evm_gas: u64) -> GasUnit<2> {
+    GasUnit::from(evm_gas_charge(evm_gas, EVM_GAS_RATIO).unwrap())
+}
+
+/// What emitting `event` costs (`event_base + event_per_byte·(key + borsh length)`): charged
+/// with or without the `native` feature (without it the event is charged and dropped).
+pub fn event_cost(event: &Event) -> GasUnit<2> {
+    use selendra_modules_api::ModuleEvent;
+    let units = borsh::object_length(event).unwrap() + "evm/".len() + event.event_name().len();
+    let costs = &<S as Spec>::GAS_SCHEDULE;
+    costs
+        .event_base
+        .checked_combine(
+            costs
+                .event_per_byte
+                .checked_scalar_product(u64::try_from(units).unwrap())
+                .unwrap(),
+        )
+        .unwrap()
+}
+
+/// Asserts that `result` was committed, that it charged exactly `evm_gas` EVM gas and the
+/// `expected` event, and (with the `native` feature) that it emitted exactly `expected`.
+#[track_caller]
+pub fn assert_executed(result: &CallResult<S>, expected: Event, evm_gas: u64) {
+    assert!(result.is_committed(), "{:?}", result.outcome);
+    assert_eq!(
+        result.gas_used,
+        charged(evm_gas)
+            .checked_combine(event_cost(&expected))
+            .unwrap()
+    );
+    #[cfg(feature = "native")]
+    assert_eq!(result.events_of::<Event>(), [&expected]);
+}
+
+/// The `Executed` event of a call from `sender` that ended with `status`.
+pub fn executed(
+    sender: EthereumAddress,
+    to: Option<EthereumAddress>,
+    created: Option<EthereumAddress>,
+    status: selendra_evm::ExecutionStatus,
+    gas_used: u64,
+) -> Event {
+    Event::Executed {
+        sender,
+        to,
+        created,
+        status,
+        gas_used,
+    }
+}
+
+/// An access list entry.
+pub fn access_item(address: EthereumAddress, keys: u8) -> AccessListItem {
+    AccessListItem {
+        address,
+        storage_keys: SafeVec::try_from((0..keys).map(word).collect::<Vec<_>>()).unwrap(),
+    }
 }

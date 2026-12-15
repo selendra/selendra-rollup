@@ -51,6 +51,10 @@ pub struct EvmBlockEnv {
     /// transaction fits. S6 must validate and charge against the native per-dimension price
     /// (D1-B), not only [`base_fee`](Self::base_fee).
     pub gas_limit: u64,
+    /// The most EVM gas one transaction may use: `min(`[`MAX_EVM_TX_GAS`](crate::MAX_EVM_TX_GAS)`,
+    /// ⌊max_tx_gas[d] / ratio[d]⌋ over the dimensions)`, from the block's fee parameters (D12).
+    /// `0` in a fallback environment, like [`gas_limit`](Self::gas_limit).
+    pub tx_gas_cap: u64,
     /// `PREVRANDAO`: the user state root visible when the block began. The sequencer can predict
     /// it: it is not random (Phase 7, D13).
     pub prevrandao: EvmHash,

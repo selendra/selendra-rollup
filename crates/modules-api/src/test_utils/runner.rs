@@ -71,6 +71,8 @@ pub struct TestRunner<S: Spec<Storage = TestStorage, Da = MockDaSpec>, R: TestRu
     versions: CheckpointVersions,
     gas_limit: S::Gas,
     gas_price: <S::Gas as Gas>::Price,
+    /// A funds budget for the meters of `call`, `query` and `transact`; `None`: no budget.
+    funds: Option<Amount>,
 }
 
 impl<S, R> fmt::Debug for TestRunner<S, R>
@@ -84,6 +86,7 @@ where
             .field("versions", &self.versions)
             .field("gas_limit", &self.gas_limit)
             .field("gas_price", &self.gas_price)
+            .field("funds", &self.funds)
             .finish_non_exhaustive()
     }
 }
@@ -185,6 +188,7 @@ where
             versions: CheckpointVersions::GENESIS,
             gas_limit: S::Gas::from([Self::DEFAULT_GAS_LIMIT; GAS_DIMENSIONS]),
             gas_price: <S::Gas as Gas>::Price::from([Amount::new(1); GAS_DIMENSIONS]),
+            funds: None,
         };
         runner.start_block(storage);
         Ok(runner)
@@ -194,6 +198,26 @@ where
     pub fn set_gas(&mut self, gas_limit: S::Gas, gas_price: <S::Gas as Gas>::Price) {
         self.gas_limit = gas_limit;
         self.gas_price = gas_price;
+    }
+
+    /// Calls, queries and transactions run with a funds budget of `funds` when it is `Some`
+    /// (their meters are [`BasicGasMeter::new_with_funds_and_gas`]: a charge must fit the gas
+    /// and the funds), from the next one on. `None` (the default): gas only. Each call gets the
+    /// whole budget again. [`call_with_fees`](Self::call_with_fees) is not affected: its meter
+    /// comes from the reservation.
+    pub fn set_funds(&mut self, funds: Option<Amount>) {
+        self.funds = funds;
+    }
+
+    /// The meter of a call, query or transaction: the runner's gas limit and price, and its
+    /// funds budget if it has one.
+    fn meter(&self) -> BasicGasMeter<S> {
+        match self.funds {
+            Some(funds) => {
+                BasicGasMeter::new_with_funds_and_gas(funds, self.gas_limit, self.gas_price)
+            }
+            None => BasicGasMeter::new_with_gas(self.gas_limit, self.gas_price),
+        }
     }
 
     /// The runtime.
@@ -215,7 +239,7 @@ where
     /// Runs `call` as a transaction with `context` (see [`TestRunner`]).
     pub fn call(&mut self, call: R::Decodable, context: &Context<S>) -> CallResult<S> {
         let scratchpad = TxScratchpad::new(self.take_checkpoint());
-        let meter = BasicGasMeter::new_with_gas(self.gas_limit, self.gas_price);
+        let meter = self.meter();
         let mut state = WorkingSet::new(scratchpad, meter);
         let tx = AuthenticatedTransactionData(TxDetails {
             max_priority_fee_bips: PriorityFeeBips::ZERO,
@@ -348,7 +372,7 @@ where
     /// limit), then drops the working set's writes.
     pub fn query<T>(&mut self, read: impl FnOnce(&mut R, &mut WorkingSet<S>) -> T) -> T {
         let scratchpad = TxScratchpad::new(self.take_checkpoint());
-        let meter = BasicGasMeter::new_with_gas(self.gas_limit, self.gas_price);
+        let meter = self.meter();
         let mut state = WorkingSet::new(scratchpad, meter);
         let value = read(&mut self.runtime, &mut state);
         let finalized = state.finalize(Err::<(), _>(()));
@@ -373,7 +397,7 @@ where
         f: impl FnOnce(&mut R, &mut WorkingSet<S>) -> Result<T, E>,
     ) -> Result<T, E> {
         let scratchpad = TxScratchpad::new(self.take_checkpoint());
-        let meter = BasicGasMeter::new_with_gas(self.gas_limit, self.gas_price);
+        let meter = self.meter();
         let mut state = WorkingSet::new(scratchpad, meter);
         let result = f(&mut self.runtime, &mut state);
         let finalized = state.finalize(result.as_ref().map(|_| ()).map_err(|_| ()));

@@ -8,10 +8,10 @@ use selendra_modules_api::{ConsensusType, ModuleEvent, required_option};
 use selendra_primitives::EthereumAddress;
 use serde::{Deserialize, Serialize};
 
-use crate::{CreationPolicy, EvmFork, MAX_CREATOR_UPDATES};
+use crate::{CreationPolicy, EvmFork, ExecutionStatus, MAX_CREATOR_UPDATES};
 
 /// The module's events (keys `evm/ForkScheduled`, `evm/ForkCancelled`, `evm/CreationPolicySet`,
-/// `evm/CreatorsUpdated`, `evm/MaxCodeSizeSet` and `evm/CoinbaseSet`).
+/// `evm/CreatorsUpdated`, `evm/MaxCodeSizeSet`, `evm/CoinbaseSet` and `evm/Executed`).
 #[derive(
     Debug,
     Clone,
@@ -68,12 +68,28 @@ pub enum Event {
         /// The beneficiary, from the next block on.
         coinbase: EthereumAddress,
     },
+    /// An `Execute` call ran in the EVM (the EVM's own logs are S4b's).
+    Executed {
+        /// The sender.
+        sender: EthereumAddress,
+        /// The recipient; `None` for a contract creation.
+        #[serde(deserialize_with = "required_option")]
+        to: Option<EthereumAddress>,
+        /// The created contract's address: a top-level creation that succeeded, else `None`.
+        #[serde(deserialize_with = "required_option")]
+        created: Option<EthereumAddress>,
+        /// How the transaction ended.
+        status: ExecutionStatus,
+        /// The **EVM** gas used (after refunds), not the meter's: the call charged
+        /// `gas_used × EVM_GAS_RATIO[d]` in each gas dimension `d`.
+        gas_used: u64,
+    },
 }
 
 #[cfg(feature = "arbitrary")]
 impl<'a> arbitrary::Arbitrary<'a> for Event {
     fn arbitrary(u: &mut arbitrary::Unstructured<'a>) -> arbitrary::Result<Self> {
-        Ok(match u.int_in_range(0..=5)? {
+        Ok(match u.int_in_range(0..=6)? {
             0 => Self::ForkScheduled {
                 fork: u.arbitrary()?,
                 activate_at: RollupHeight::new(u.arbitrary()?),
@@ -93,8 +109,15 @@ impl<'a> arbitrary::Arbitrary<'a> for Event {
             4 => Self::MaxCodeSizeSet {
                 bytes: u.arbitrary()?,
             },
-            _ => Self::CoinbaseSet {
+            5 => Self::CoinbaseSet {
                 coinbase: u.arbitrary()?,
+            },
+            _ => Self::Executed {
+                sender: u.arbitrary()?,
+                to: u.arbitrary()?,
+                created: u.arbitrary()?,
+                status: u.arbitrary()?,
+                gas_used: u.arbitrary()?,
             },
         })
     }

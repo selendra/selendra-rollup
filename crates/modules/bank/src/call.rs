@@ -467,7 +467,7 @@ impl<S: Spec> Bank<S> {
             .ok_or_else(|| BankError::token_not_found(token_id))
     }
 
-    fn read_balance(
+    pub(crate) fn read_balance(
         &self,
         key: &BalanceKey<S>,
         state: &mut impl StateAccessor,
@@ -480,7 +480,7 @@ impl<S: Spec> Bank<S> {
     }
 
     /// Writes a balance; a zero balance is deleted (no zero entries in state).
-    fn write_balance(
+    pub(crate) fn write_balance(
         &mut self,
         key: &BalanceKey<S>,
         balance: Amount,

@@ -7,6 +7,7 @@ mod account;
 mod block_env;
 mod code;
 mod config;
+mod execute;
 mod fork;
 mod hash;
 mod header;
@@ -17,6 +18,10 @@ pub use account::{EvmAccount, KECCAK_EMPTY};
 pub use block_env::EvmBlockEnv;
 pub use code::{Code, CodeError, MAX_CODE_BYTES};
 pub use config::{CreationPolicy, EvmConfig};
+pub use execute::{
+    AccessListItem, CallData, CallDataTooLong, ExecutionStatus, MAX_ACCESS_LIST_ADDRESSES,
+    MAX_ACCESS_LIST_KEYS, MAX_CALL_DATA_BYTES, MAX_EVM_TX_GAS,
+};
 pub use fork::EvmFork;
 pub use hash::EvmHash;
 pub use header::{EMPTY_REQUESTS_HASH, EMPTY_TRIE_ROOT, EvmHeader, LOGS_BLOOM_BYTES};

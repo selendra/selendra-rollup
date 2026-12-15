@@ -91,7 +91,10 @@ system's own (`docs/serialization.md`, "Module system types").
   its accesses with Ethereum gas, and `make guest` fails if the marker names appear outside
   `selendra-state` and the EVM crate (and bans a bare-`pub` re-export of them or a
   `#[macro_export]` inside it). Every module function the EVM hands an uncharged accessor to
-  must be priced by EVM gas: User state is every module's. Per-block cache puts are charged
+  must be priced by EVM gas: User state is every module's. Today those are `Bank::balance_of`
+  (a read per touched account, priced by the EVM's account-access gas) and
+  `Bank::apply_balance_changes` (the writes of a transaction's balance changes, priced by the
+  gas of the value transfers and the self-destructs that caused them). Per-block cache puts are charged
   (the cache outlives the transaction), keys are at most 256 bytes, and nothing derived from
   native-only data may be cached: a cache hit changes later gas and, under D8, the header, so
   the cache must be the same natively and in the zk guest and is reverted with the state

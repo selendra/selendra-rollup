@@ -6,16 +6,17 @@ mod common;
 use common::*;
 use selendra_evm::test_utils::{TestChainInfo, TestChainInfoCall};
 use selendra_evm::{
-    CallMessage, CreationPolicy, EMPTY_REQUESTS_HASH, EMPTY_TRIE_ROOT, Event, EvmAccount,
-    EvmBlockEnv, EvmConfig, EvmFork, EvmHash, EvmHeader, KECCAK_EMPTY, LOGS_BLOOM_BYTES,
+    AccessListItem, CallData, CallMessage, CreationPolicy, EMPTY_REQUESTS_HASH, EMPTY_TRIE_ROOT,
+    Event, EvmAccount, EvmBlockEnv, EvmConfig, EvmFork, EvmHash, EvmHeader, ExecutionStatus,
+    KECCAK_EMPTY, LOGS_BLOOM_BYTES, MAX_CALL_DATA_BYTES,
 };
 use selendra_governance::Activation;
 use selendra_interface::common::SafeVec;
 use selendra_modules_api::StateItem;
 use selendra_modules_api::test_utils::{assert_call_tags, assert_module_layout};
 
-/// Discriminant 15, name `evm`, ten state items, holding governance (1), fee_params (5) and the
-/// chain info (230).
+/// Discriminant 15, name `evm`, ten state items, holding governance (1), fee_params (5), the
+/// chain info (230) and the bank (2).
 #[test]
 fn module_layout_known_answer() {
     assert_module_layout::<EvmModule>(
@@ -37,6 +38,7 @@ fn module_layout_known_answer() {
             (1, "governance"),
             (5, "fee_params"),
             (230, "test_chain_info"),
+            (2, "bank"),
         ],
     );
 }
@@ -69,11 +71,14 @@ fn list(addresses: &[u8]) -> SafeVec<selendra_primitives::EthereumAddress, 32> {
     SafeVec::try_from(addresses.iter().map(|b| eth(*b)).collect::<Vec<_>>()).unwrap()
 }
 
-/// Tags 2–7 are the calls; 0 and 1 are reserved for S4's `Rlp` and `Execute`, so they do not
-/// decode.
+/// Tags 1–7 are the calls; 0 is reserved for S5's `Rlp`, so it does not decode.
 #[test]
 fn call_tags_known_answer() {
     assert_call_tags(&[
+        (
+            1,
+            execute_message(Some(eth(3)), 7, vec![0xab, 0xcd], 90_000),
+        ),
         (2, schedule_fork(EvmFork::Osaka, 5)),
         (3, CallMessage::CancelFork),
         (
@@ -92,12 +97,25 @@ fn call_tags_known_answer() {
         (6, CallMessage::SetMaxCodeSize { bytes: 30_000 }),
         (7, CallMessage::SetCoinbase { coinbase: eth(9) }),
     ]);
-    for tag in [0u8, 1, 8, 255] {
+    for tag in [0u8, 8, 255] {
         assert!(
             borsh::from_slice::<CallMessage>(&[tag]).is_err(),
             "tag {tag} must not decode"
         );
     }
+    // Known bytes of `Execute`: tag 1, `to` as an option (tag 1, 20 bytes), `value` as a `u128`,
+    // the call data (a `u32` length, the bytes), `gas_limit` as a `u64`, an empty access list.
+    let mut expected = vec![1, 1];
+    expected.extend([3; 20]);
+    expected.extend(7u128.to_le_bytes());
+    expected.extend(2u32.to_le_bytes());
+    expected.extend([0xab, 0xcd]);
+    expected.extend(90_000u64.to_le_bytes());
+    expected.extend(0u32.to_le_bytes());
+    assert_eq!(
+        borsh::to_vec(&execute_message(Some(eth(3)), 7, vec![0xab, 0xcd], 90_000)).unwrap(),
+        expected
+    );
     // Known bytes: tag 2, the fork's tag, `activate_at` as a `u64`.
     let mut expected = vec![2, 1];
     expected.extend(5u64.to_le_bytes());
@@ -189,6 +207,7 @@ fn env_value() -> EvmBlockEnv {
         coinbase: eth(1),
         base_fee: 8,
         gas_limit: 30_000_000,
+        tx_gas_cap: 16_777_216,
         prevrandao: EvmHash::from_bytes([2; 32]),
         fork: EvmFork::Osaka,
         max_code_size: 24_576,
@@ -205,6 +224,7 @@ fn block_env_encodings_known_answer() {
     expected.extend([1u8; 20]);
     expected.extend(8u64.to_le_bytes());
     expected.extend(30_000_000u64.to_le_bytes());
+    expected.extend(16_777_216u64.to_le_bytes());
     expected.extend([2u8; 32]);
     expected.push(1);
     expected.extend(24_576u32.to_le_bytes());
@@ -314,6 +334,124 @@ fn events_encodings() {
     );
 }
 
+/// `Executed`: `to` and `created` are required (null for none), the status is a lowercase
+/// string, and the borsh bytes are the tag (6), the sender, two options, the status tag, the gas.
+#[test]
+fn executed_event_encodings() {
+    let event = Event::Executed {
+        sender: eth(1),
+        to: None,
+        created: Some(eth(2)),
+        status: ExecutionStatus::Revert,
+        gas_used: 5,
+    };
+    let mut expected = vec![6];
+    expected.extend([1u8; 20]);
+    expected.push(0);
+    expected.push(1);
+    expected.extend([2u8; 20]);
+    expected.push(1);
+    expected.extend(5u64.to_le_bytes());
+    assert_eq!(borsh::to_vec(&event).unwrap(), expected);
+    assert_eq!(borsh::from_slice::<Event>(&expected).unwrap(), event);
+    let json = serde_json::to_string(&event).unwrap();
+    assert!(
+        json.contains(r#""to":null"#) && json.contains(r#""status":"revert""#),
+        "{json}"
+    );
+    assert_eq!(serde_json::from_str::<Event>(&json).unwrap(), event);
+    // `to` and `created` must be present.
+    assert!(serde_json::from_str::<Event>(&json.replace(r#""to":null,"#, "")).is_err());
+    assert!(
+        serde_json::from_str::<Event>(&json.replace(r#""status":"revert""#, r#""status":1"#))
+            .is_err()
+    );
+    assert!(serde_json::from_str::<Event>(&json.replace("revert", "Revert")).is_err());
+}
+
+/// The statuses are one byte (0, 1, 2) and JSON strings only.
+#[test]
+fn execution_status_encodings() {
+    for (status, tag, name) in [
+        (ExecutionStatus::Success, 0u8, "success"),
+        (ExecutionStatus::Revert, 1, "revert"),
+        (ExecutionStatus::Halt, 2, "halt"),
+    ] {
+        assert_eq!(borsh::to_vec(&status).unwrap(), [tag]);
+        assert_eq!(
+            serde_json::to_string(&status).unwrap(),
+            format!("\"{name}\"")
+        );
+        assert_eq!(
+            serde_json::from_str::<ExecutionStatus>(&format!("\"{name}\"")).unwrap(),
+            status
+        );
+        assert!(serde_json::from_str::<ExecutionStatus>(&tag.to_string()).is_err());
+    }
+    assert!(borsh::from_slice::<ExecutionStatus>(&[3]).is_err());
+    assert!(serde_json::from_str::<ExecutionStatus>(r#""Success""#).is_err());
+}
+
+/// The call data: a `u32` length and the bytes; JSON is lowercase `0x` hex; at most 262,144
+/// bytes, checked before the string is decoded.
+#[test]
+fn call_data_encodings() {
+    let data = CallData::new(vec![0xab, 0xcd]).unwrap();
+    assert_eq!(borsh::to_vec(&data).unwrap(), [2, 0, 0, 0, 0xab, 0xcd]);
+    assert_eq!(serde_json::to_string(&data).unwrap(), r#""0xabcd""#);
+    assert_eq!(
+        serde_json::from_str::<CallData>(r#""0xabcd""#).unwrap(),
+        data
+    );
+    assert!(serde_json::from_str::<CallData>(r#""0xABCD""#).is_err());
+    assert!(serde_json::from_str::<CallData>(r#""abcd""#).is_err());
+    assert!(serde_json::from_str::<CallData>(r#""0xabc""#).is_err());
+    let max = vec![0u8; MAX_CALL_DATA_BYTES];
+    assert!(CallData::new(max.clone()).is_some());
+    assert!(CallData::new(vec![0u8; MAX_CALL_DATA_BYTES + 1]).is_none());
+    let json = format!(r#""0x{}""#, "00".repeat(MAX_CALL_DATA_BYTES));
+    assert_eq!(
+        serde_json::from_str::<CallData>(&json).unwrap().as_ref(),
+        max.as_slice()
+    );
+    let too_long = format!(r#""0x{}""#, "00".repeat(MAX_CALL_DATA_BYTES + 1));
+    assert!(serde_json::from_str::<CallData>(&too_long).is_err());
+    // Borsh: a length above the cap is refused.
+    let mut bytes = u32::try_from(MAX_CALL_DATA_BYTES + 1)
+        .unwrap()
+        .to_le_bytes()
+        .to_vec();
+    bytes.extend(vec![0u8; MAX_CALL_DATA_BYTES + 1]);
+    assert!(borsh::from_slice::<CallData>(&bytes).is_err());
+}
+
+#[test]
+fn access_list_item_encodings() {
+    let item = access_item(eth(7), 2);
+    let mut expected = vec![7u8; 20];
+    expected.extend(2u32.to_le_bytes());
+    expected.extend(word(0).to_be_bytes());
+    expected.extend(word(1).to_be_bytes());
+    assert_eq!(borsh::to_vec(&item).unwrap(), expected);
+    let json = serde_json::to_string(&item).unwrap();
+    assert_eq!(serde_json::from_str::<AccessListItem>(&json).unwrap(), item);
+    assert!(serde_json::from_str::<AccessListItem>(&json.replace('}', r#","x":1}"#)).is_err());
+}
+
+/// `Execute` in JSON: `to` is required (null creates), no unknown fields.
+#[test]
+fn execute_json() {
+    let message = execute_message(None, 3, vec![1], 50_000);
+    let json = serde_json::to_string(&message).unwrap();
+    assert!(json.contains(r#""to":null"#), "{json}");
+    assert_eq!(serde_json::from_str::<CallMessage>(&json).unwrap(), message);
+    assert!(serde_json::from_str::<CallMessage>(&json.replace(r#""to":null,"#, "")).is_err());
+    assert!(
+        serde_json::from_str::<CallMessage>(&json.replace("50000}", r#"50000,"x":1}"#)).is_err()
+            || !json.contains("50000}")
+    );
+}
+
 #[cfg(feature = "arbitrary")]
 selendra_modules_api::consensus_roundtrip_tests! {
     evm_account_round_trips: EvmAccount,
@@ -323,6 +461,9 @@ selendra_modules_api::consensus_roundtrip_tests! {
     evm_header_round_trips: EvmHeader,
     evm_call_message_round_trips: CallMessage,
     evm_event_round_trips: Event,
+    call_data_round_trips: CallData,
+    access_list_item_round_trips: AccessListItem,
+    execution_status_round_trips: ExecutionStatus,
     scheduled_fork_round_trips: selendra_governance::Scheduled<EvmFork>,
     test_chain_info_call_round_trips: TestChainInfoCall<S>,
 }

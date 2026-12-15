@@ -18,6 +18,9 @@ pub trait TxMeter<S: Spec>: StateGasMeter<Gas = S::Gas, Error = GasMeteringError
 
     /// The gas left.
     fn remaining_gas(&self) -> S::Gas;
+
+    /// The funds left to pay for gas; `None` means the meter has no funds budget.
+    fn remaining_funds(&self) -> Option<Amount>;
 }
 
 impl<S: Spec> TxMeter<S> for BasicGasMeter<S> {
@@ -27,6 +30,10 @@ impl<S: Spec> TxMeter<S> for BasicGasMeter<S> {
 
     fn remaining_gas(&self) -> S::Gas {
         BasicGasMeter::remaining_gas(self)
+    }
+
+    fn remaining_funds(&self) -> Option<Amount> {
+        BasicGasMeter::remaining_funds(self)
     }
 }
 
@@ -42,6 +49,10 @@ impl<S: Spec> TxMeter<S> for UnlimitedGasMeter<S> {
 
     fn remaining_gas(&self) -> S::Gas {
         S::Gas::MAX
+    }
+
+    fn remaining_funds(&self) -> Option<Amount> {
+        None
     }
 }
 
@@ -78,6 +89,7 @@ impl<S: Spec> TxMeter<S> for UnlimitedGasMeter<S> {
 /// #   fn gas_info(&self) -> GasInfo<GasUnit<2>> { unimplemented!() }
 /// #   fn remaining_gas(&self) -> GasUnit<2> { unimplemented!() }
 /// #   fn gas_price(&self) -> GasPrice<2> { unimplemented!() }
+/// #   fn remaining_funds(&self) -> Option<Amount> { unimplemented!() }
 ///     // …
 /// }
 /// ```
@@ -132,6 +144,10 @@ pub trait GasMeter<S: Spec>: Metered<Meter: TxMeter<S>> {
 
     /// The phase's gas price (upstream `GetGasPrice::gas_price`).
     fn gas_price(&self) -> <S::Gas as Gas>::Price;
+
+    /// The funds the phase has left to pay for gas. `None` means no funds budget (the meter
+    /// limits gas only).
+    fn remaining_funds(&self) -> Option<Amount>;
 }
 
 impl<S: Spec, T> GasMeter<S> for T
@@ -157,5 +173,9 @@ where
 
     fn gas_price(&self) -> <S::Gas as Gas>::Price {
         self.metered_view().meter().gas_info().gas_price
+    }
+
+    fn remaining_funds(&self) -> Option<Amount> {
+        self.metered_view().meter().remaining_funds()
     }
 }

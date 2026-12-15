@@ -10,7 +10,7 @@ use selendra_state::{ProvableNamespace, StateRoot, VersionReader};
 
 use crate::{
     CreationPolicy, EMPTY_TRIE_ROOT, Evm, EvmBlockEnv, EvmFork, EvmHash, EvmHeader,
-    LOGS_BLOOM_BYTES, MIN_CODE_SIZE_LIMIT,
+    LOGS_BLOOM_BYTES, MAX_EVM_TX_GAS, MIN_CODE_SIZE_LIMIT,
 };
 
 /// How many EVM gas one unit of each of Selendra's gas dimensions is worth (Phase 7, D1-B): a
@@ -87,9 +87,12 @@ impl<S: Spec, C: ChainInfo<S>> Evm<S, C> {
     ///    whenever any input is unavailable (the chain info's base fee or time, the fee
     ///    parameters, the configuration, the schedule) or the EVM base fee does not fit a `u64`;
     ///    the other fields keep their fallbacks, so a zero gas limit marks a fallback
-    ///    environment. The coinbase, code size limit, creation policy and fork come from the
-    ///    configuration and the schedule (the genesis defaults if either is missing); `PREVRANDAO` is the visible user root, which the
-    ///    sequencer can predict (it is not random). A missing `head` makes the parent values `0`.
+    ///    environment. The per-transaction cap `tx_gas_cap` (`min` of [`MAX_EVM_TX_GAS`] and the
+    ///    fee parameters' `max_tx_gas` through the ratio) is `0` in a fallback environment too.
+    ///    The coinbase, code size limit, creation policy and fork come from the configuration and
+    ///    the schedule (the genesis defaults if either is missing); `PREVRANDAO` is the visible
+    ///    user root, which the sequencer can predict (it is not random). A missing `head` makes
+    ///    the parent values `0`.
     pub(crate) fn begin_block(
         &mut self,
         visible_hash: &<S::Storage as selendra_state::Storage>::Root,
@@ -134,22 +137,31 @@ impl<S: Spec, C: ChainInfo<S>> Evm<S, C> {
             .ok()
             .flatten()
             .map(|forks| *forks.get_at(state.rollup_height_to_access()));
-        let derived_gas_limit = self
+        let (derived_gas_limit, derived_tx_gas_cap) = match self
             .fee_params
             .params_at(state.rollup_height_to_access(), state)
             .ok()
-            .map(|params| evm_gas_limit(params.block_gas_limit().into(), EVM_GAS_RATIO));
+        {
+            Some(params) => (
+                Some(evm_gas_limit(
+                    params.block_gas_limit().into(),
+                    EVM_GAS_RATIO,
+                )),
+                Some(evm_gas_limit(params.max_tx_gas().into(), EVM_GAS_RATIO).min(MAX_EVM_TX_GAS)),
+            ),
+            None => (None, None),
+        };
         // Any unavailable input (or a base fee that does not fit) makes this a fallback
         // environment: gas limit 0, so nothing runs on the parent's stale values.
-        let gas_limit = match (
+        let (gas_limit, tx_gas_cap) = match (
             &config,
             &fork,
-            derived_gas_limit,
+            derived_gas_limit.zip(derived_tx_gas_cap),
             chain_time,
             chain_base_fee,
         ) {
-            (Some(_), Some(_), Some(limit), Some(_), Some(_)) => limit,
-            _ => 0,
+            (Some(_), Some(_), Some(limits), Some(_), Some(_)) => limits,
+            _ => (0, 0),
         };
         let env = EvmBlockEnv {
             number: height,
@@ -157,6 +169,7 @@ impl<S: Spec, C: ChainInfo<S>> Evm<S, C> {
             coinbase: config.map_or(EthereumAddress::new([0; 20]), |config| config.coinbase),
             base_fee,
             gas_limit,
+            tx_gas_cap,
             prevrandao: root,
             fork: fork.unwrap_or(DEFAULT_FORK),
             max_code_size: config.map_or(MIN_CODE_SIZE_LIMIT, |config| config.max_code_size),

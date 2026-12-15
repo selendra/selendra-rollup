@@ -43,6 +43,22 @@ pub enum BankError {
     /// `release_to`: reserving from or releasing to itself would move nothing.
     #[error("the bank's module account cannot reserve from or release to itself")]
     ModuleAccountAsHolder,
+    /// A holder appears twice in the changes of
+    /// [`apply_balance_changes`](crate::Bank::apply_balance_changes).
+    #[error("{holder} appears twice in the balance changes")]
+    DuplicateHolder {
+        /// The holder.
+        holder: String,
+    },
+    /// The credits of the changes exceed their debits (or a sum overflows): applying them would
+    /// mint. A sum that overflows is shown as `Amount::MAX`.
+    #[error("the balance changes credit {credits} and debit {debits}: they would mint")]
+    ChangesMint {
+        /// The sum of the credits.
+        credits: Amount,
+        /// The sum of the debits.
+        debits: Amount,
+    },
     /// The same admin is listed twice.
     #[error("{admin} is listed twice as an admin")]
     DuplicateAdmin {

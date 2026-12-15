@@ -3,7 +3,7 @@
 use selendra_interface::BasicAddress;
 use selendra_interface::crypto::{CredentialId, PublicKey};
 use selendra_primitives::crypto::{Ed25519PublicKey, EthereumPublicKey};
-use selendra_primitives::{Address, MultiAddressEvm};
+use selendra_primitives::{Address, EthereumAddress, MultiAddressEvm};
 
 /// What authenticated a transaction, with its kind: an ed25519 key, a secp256k1 key, or a
 /// multisig credential.
@@ -54,6 +54,13 @@ pub trait AccountAddress: BasicAddress {
     fn default_and_credential_id(credential: &Credential) -> (Self, CredentialId) {
         (Self::default_for(credential), credential.credential_id())
     }
+
+    /// The account of an Ethereum address (the EVM's account of that address, Phase 7).
+    fn from_ethereum_address(address: EthereumAddress) -> Self;
+
+    /// The Ethereum address of this account, if it is an EVM account (`0x…`); `None` for any
+    /// other kind (a native `sel1…` account has no EVM address).
+    fn ethereum_address(&self) -> Option<EthereumAddress>;
 }
 
 /// - ed25519 key → `Standard` (the first 28 bytes of the key);
@@ -80,6 +87,17 @@ impl AccountAddress for MultiAddressEvm {
                 (Self::Vm(address), address.as_credential_id())
             }
             other => (Self::default_for(other), other.credential_id()),
+        }
+    }
+
+    fn from_ethereum_address(address: EthereumAddress) -> Self {
+        Self::Vm(address)
+    }
+
+    fn ethereum_address(&self) -> Option<EthereumAddress> {
+        match self {
+            Self::Vm(address) => Some(*address),
+            Self::Standard(_) => None,
         }
     }
 }
@@ -177,6 +195,28 @@ mod tests {
             )
         });
         assert_eq!(count, 2);
+    }
+
+    /// The EVM mapping, both ways: a `Vm` account is its Ethereum address, a `Standard` one has
+    /// none.
+    #[test]
+    fn ethereum_address_mapping() {
+        type A = <TestSpec as Spec>::Address;
+
+        let eth: EthereumAddress = ADDRESS_OF_1.parse().unwrap();
+        let account = A::from_ethereum_address(eth);
+        assert_eq!(account, MultiAddressEvm::Vm(eth));
+        assert_eq!(
+            account.to_string(),
+            "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf"
+        );
+        assert_eq!(account.ethereum_address(), Some(eth));
+        let standard = MultiAddressEvm::Standard(Address::new([7; 28]));
+        assert_eq!(standard.ethereum_address(), None);
+        assert_ne!(
+            A::from_ethereum_address(EthereumAddress::new([0; 20])),
+            standard
+        );
     }
 
     #[test]

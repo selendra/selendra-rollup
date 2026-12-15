@@ -2074,6 +2074,7 @@ dependencies = [
  "borsh",
  "revm",
  "schemars",
+ "selendra-bank",
  "selendra-fee-params",
  "selendra-governance",
  "selendra-interface",

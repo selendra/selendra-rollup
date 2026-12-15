@@ -414,3 +414,51 @@ fn evm_gas_limit_known_answers() {
     assert_eq!(evm_gas_limit([u64::MAX, u64::MAX], [1, 1]), u64::MAX);
     assert_eq!(evm_gas_limit([0, 5], [1, 1]), 0);
 }
+
+/// `tx_gas_cap` of a normal block is `min(MAX_EVM_TX_GAS, max_tx_gas through the ratio)`; of a
+/// fallback environment it is 0.
+#[test]
+fn the_per_transaction_gas_cap_is_the_smaller_of_the_eip_and_the_fee_parameters() {
+    // The genesis `max_tx_gas` (1e9) is above the EIP's cap.
+    let mut runner = runner();
+    assert_eq!(env(&mut runner).tx_gas_cap, selendra_evm::MAX_EVM_TX_GAS);
+    // From height 3, a `max_tx_gas` of [10,000,000, 12,000,000] (the smaller dimension, through
+    // the ratio, is below 2^24).
+    let params = selendra_fee_params::FeeParams::new(
+        selendra_modules_api::GasUnit::from([100_000_000_000; 2]),
+        selendra_modules_api::GasUnit::from([10_000_000, 12_000_000]),
+        selendra_modules_api::GasUnit::from([500_000; 2]),
+        price(100_000_000, 100_000_000),
+        48,
+        2,
+        selendra_modules_api::Percent::new(10).unwrap(),
+    )
+    .unwrap();
+    runner
+        .call_module::<selendra_fee_params::FeeParamsModule<S>>(
+            FeeCall::SetFeeParams {
+                params,
+                activate_at: at(3),
+            },
+            &context(addr(A)),
+        )
+        .expect_committed();
+    runner.next_block();
+    assert_eq!(env(&mut runner).tx_gas_cap, selendra_evm::MAX_EVM_TX_GAS);
+    runner.next_block();
+    let capped = env(&mut runner);
+    assert_eq!(capped.number, 3);
+    assert_eq!(
+        capped.tx_gas_cap,
+        evm_gas_limit([10_000_000, 12_000_000], EVM_GAS_RATIO)
+    );
+    assert_eq!(capped.tx_gas_cap, 10_000_000);
+    // A fallback environment (the chain info cleared) has no cap: nothing runs.
+    chain(
+        &mut runner,
+        selendra_evm::test_utils::TestChainInfoCall::Clear,
+    );
+    runner.next_block();
+    let fallback = env(&mut runner);
+    assert_eq!((fallback.gas_limit, fallback.tx_gas_cap), (0, 0));
+}

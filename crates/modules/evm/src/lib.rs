@@ -2,9 +2,33 @@
 //!
 //! Phase 7 step S3 is the module's **skeleton**: its provable state, a validated genesis with
 //! predeployed contracts, the governance admin's configuration calls, and block hooks that keep
-//! an Ethereum-shaped header chain, the 256-block hash window and the block environment.
-//! Nothing executes yet: S4 adds the `Rlp` and `Execute` calls (tags `0` and `1`, reserved
-//! here), the revm database and receipts.
+//! an Ethereum-shaped header chain, the 256-block hash window and the block environment. Step
+//! S4a adds the `Execute` call (tag `1`): a transaction running on revm. The `Rlp` call (tag
+//! `0`, reserved), receipts and logs come in S4b and S5.
+//!
+//! # Execution (S4a)
+//! - **Gas** (D1-B): revm counts Ethereum gas; the call charges `gas_used × EVM_GAS_RATIO[d]`
+//!   per dimension before it writes anything, and state accesses made for the EVM are not
+//!   charged on their own (`UnchargedRef`, private to this crate). The gas limit the EVM runs
+//!   with is the least of the call's, the block's, [`MAX_EVM_TX_GAS`] (EIP-7825) and what the
+//!   meter can pay for ([`affordable_evm_gas`]: P5-46), less the reserve for the `Executed`
+//!   event ([`executed_event_reserve`]), so a transaction that uses all its gas can still emit
+//!   it. revm's own fee handling is off (a custom handler): the meter is the fee.
+//! - **Nonces** (D4): the caller's nonce is the transaction's uniqueness data (a context
+//!   [`Context::uniqueness`](selendra_modules_api::Context::uniqueness)); a creation needs a
+//!   nonce and **must be signed by the address's own Ethereum key** (several credentials can act
+//!   as one `Vm(a)` account, and the creation nonce follows the credential), and a contract's own
+//!   nonce is stored in its account record. The caller's record, if it has one, keeps its
+//!   stored nonce.
+//! - **Balances** (D5): every balance is the bank's SEL for the `Vm` holder. The database reads
+//!   them, and the net changes are applied at once by `Bank::apply_balance_changes`; value a
+//!   self-destructed contract held, or received after it self-destructed, is burned.
+//! - **Status** (D10): a revert or a halt is `Ok` with the status in the `Executed` event, the
+//!   gas charged and nothing else committed; what the EVM cannot run (a native sender, a
+//!   creation by a non-creator, a transaction revm refuses) is an error.
+//! - **Limits**: call data at most [`MAX_CALL_DATA_BYTES`], an access list at most 256
+//!   addresses of 256 keys, gas at most [`MAX_EVM_TX_GAS`].
+//! - **Determinism** (D13): every revm map is sorted before it is iterated.
 //!
 //! - **State** (all User state, all provable; ids are explicit and never reused): the chain ID
 //!   (`0`), the fork schedule (`1`, a [`Scheduled`] fork), the configuration ([`EvmConfig`], `2`),
@@ -43,7 +67,7 @@
 //! run the same code.
 //!
 //! Encodings are in `docs/serialization.md`, "EVM types (Phase 7)" and "EVM module (Phase 7
-//! S3)".
+//! S3)" and "`Execute` (Phase 7 S4a)".
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -53,9 +77,15 @@
 )]
 
 mod call;
+mod commit;
+mod db;
 mod error;
 mod event;
+mod execute;
+mod executor;
+mod gas;
 mod genesis;
+mod handler;
 pub mod hooks;
 #[cfg(feature = "test-utils")]
 pub mod test_utils;
@@ -66,11 +96,14 @@ mod types;
 pub use call::{CallMessage, MAX_CREATOR_UPDATES};
 pub use error::EvmError;
 pub use event::Event;
+pub use execute::{EXECUTED_EVENT_UNITS, VALIDATION_FAILURE_GAS, executed_event_reserve};
+pub use gas::{affordable_evm_gas, evm_gas_charge};
 pub use genesis::{
     EvmGenesisConfig, GenesisAccount, GenesisStorage, MAX_CHAIN_ID, MAX_GENESIS_ACCOUNTS,
     MAX_GENESIS_CREATORS, MAX_GENESIS_STORAGE_SLOTS,
 };
 pub use hooks::{EVM_GAS_RATIO, evm_base_fee, evm_gas_limit};
+use selendra_bank::Bank;
 use selendra_fee_params::FeeParamsModule;
 use selendra_governance::{Activation, Governance, Scheduled};
 use selendra_interface::common::RollupHeight;
@@ -81,9 +114,10 @@ use selendra_modules_api::{
 use selendra_primitives::EthereumAddress;
 use selendra_state::{StateMap, StateReader, StateValue, User};
 pub use types::{
-    Code, CodeError, CreationPolicy, EMPTY_REQUESTS_HASH, EMPTY_TRIE_ROOT, EvmAccount, EvmBlockEnv,
-    EvmConfig, EvmFork, EvmHash, EvmHeader, KECCAK_EMPTY, LOGS_BLOOM_BYTES, MAX_CODE_BYTES,
-    StorageKey, Word,
+    AccessListItem, CallData, CallDataTooLong, Code, CodeError, CreationPolicy,
+    EMPTY_REQUESTS_HASH, EMPTY_TRIE_ROOT, EvmAccount, EvmBlockEnv, EvmConfig, EvmFork, EvmHash,
+    EvmHeader, ExecutionStatus, KECCAK_EMPTY, LOGS_BLOOM_BYTES, MAX_ACCESS_LIST_ADDRESSES,
+    MAX_ACCESS_LIST_KEYS, MAX_CALL_DATA_BYTES, MAX_CODE_BYTES, MAX_EVM_TX_GAS, StorageKey, Word,
 };
 
 /// How many blocks ahead of the current one a fork must be scheduled: about an hour at one
@@ -95,6 +129,11 @@ pub const MIN_CODE_SIZE_LIMIT: u32 = 24_576;
 
 /// The largest code size limit: 131,072 bytes, [`MAX_CODE_BYTES`] (the cap of the stored
 /// [`Code`], plan D12). The init code limit is twice the limit in force (EIP-3860).
+///
+/// Raising the limit above 24,576 makes code loading underpriced until Phase 12 prices it (e.g.
+/// an EIP-7907-style per-word charge as visible EVM gas): a cold account load is 2,600 gas
+/// whatever the code size, so at 131,072 bytes (and the 2^24 gas cap) reading and analysing
+/// code is about 3.4 times Ethereum's worst case.
 pub const MAX_CODE_SIZE_LIMIT: u32 = 131_072;
 
 // The two constants and `Code`'s cap say the same thing.
@@ -120,6 +159,9 @@ pub struct Evm<S: Spec, C: ChainInfo<S>> {
     /// The block's base fee and time (D2).
     #[module]
     chain_info: C,
+    /// Every EVM balance is a SEL balance in the bank (D5).
+    #[module]
+    bank: Bank<S>,
     /// The chain ID: genesis sets it, nothing changes it (D14).
     #[state(item = 0)]
     chain_id: StateValue<u64>,
@@ -174,6 +216,23 @@ impl<S: Spec, C: ChainInfo<S>> Module for Evm<S, C> {
         state: &mut impl TxState<S>,
     ) -> Result<(), EvmError> {
         match message {
+            CallMessage::Execute {
+                to,
+                value,
+                data,
+                gas_limit,
+                access_list,
+            } => self.execute(
+                execute::ExecuteCall {
+                    to,
+                    value,
+                    data,
+                    gas_limit,
+                    access_list,
+                },
+                context,
+                state,
+            ),
             CallMessage::ScheduleFork { fork, activate_at } => {
                 self.schedule_fork(fork, activate_at, context, state)
             }

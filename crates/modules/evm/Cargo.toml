@@ -18,6 +18,9 @@ borsh = { workspace = true }
 # `SpecId` and `Bytecode`; no default features, see the workspace entry.
 revm = { workspace = true }
 schemars = { workspace = true }
+# Every EVM balance is a SEL balance in the bank (D5): `Bank::balance_of`,
+# `Bank::apply_balance_changes`.
+selendra-bank = { workspace = true }
 # The block gas limit comes from the fee parameters (Phase 7, D1-B).
 selendra-fee-params = { workspace = true }
 # The configuration calls are the admin's (`ensure_admin`); `Scheduled` and `Activation`.
@@ -36,8 +39,6 @@ thiserror = { workspace = true }
 # run in the guest configuration (`make guest`).
 [dev-dependencies]
 selendra-evm = { path = ".", features = ["test-utils"] }
-# The test runtime's bank.
-selendra-bank = { workspace = true }
 proptest = { workspace = true }
 # The types' JSON.
 serde_json = { workspace = true }
@@ -47,6 +48,7 @@ test-strategy = { workspace = true }
 default = []
 # Node-only code (never in the zk guest); it also keeps emitted events.
 native = [
+    "selendra-bank/native",
     "selendra-modules-api/native",
     "selendra-governance/native",
     "selendra-fee-params/native",
@@ -54,6 +56,7 @@ native = [
 # `arbitrary::Arbitrary` for this crate's types (the round-trip tests).
 arbitrary = [
     "dep:arbitrary",
+    "selendra-bank/arbitrary",
     "selendra-modules-api/arbitrary",
     "selendra-interface/arbitrary",
     "selendra-governance/arbitrary",
@@ -61,6 +64,7 @@ arbitrary = [
 ]
 # Test support (test runtimes, helpers). Never in a node or guest build.
 test-utils = [
+    "selendra-bank/test-utils",
     "selendra-modules-api/test-utils",
     "selendra-governance/test-utils",
     "selendra-fee-params/test-utils",

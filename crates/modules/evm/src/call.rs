@@ -2,25 +2,27 @@
 
 use borsh::{BorshDeserialize, BorshSerialize};
 use selendra_interface::common::{RollupHeight, SafeVec};
-use selendra_modules_api::{ChainInfo, ConsensusType, Context, EventEmitter, Spec, TxState};
+use selendra_modules_api::{
+    Amount, ChainInfo, ConsensusType, Context, EventEmitter, Spec, TxState, required_option,
+};
 use selendra_primitives::EthereumAddress;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CreationPolicy, Event, Evm, EvmError, EvmFork, MAX_CODE_SIZE_LIMIT, MIN_CODE_SIZE_LIMIT,
-    MIN_FORK_LEAD,
+    AccessListItem, CallData, CreationPolicy, Event, Evm, EvmError, EvmFork,
+    MAX_ACCESS_LIST_ADDRESSES, MAX_CODE_SIZE_LIMIT, MIN_CODE_SIZE_LIMIT, MIN_FORK_LEAD,
 };
 
 /// The most addresses one `UpdateCreators` call adds, and the most it removes.
 pub const MAX_CREATOR_UPDATES: usize = 32;
 
-/// The module's calls. Tags are explicit (pinned by a known-answer test): `2` `ScheduleFork`,
-/// `3` `CancelFork`, `4` `SetCreationPolicy`, `5` `UpdateCreators`, `6` `SetMaxCodeSize`, `7`
-/// `SetCoinbase`.
+/// The module's calls. Tags are explicit (pinned by a known-answer test): `1` `Execute`, `2`
+/// `ScheduleFork`, `3` `CancelFork`, `4` `SetCreationPolicy`, `5` `UpdateCreators`, `6`
+/// `SetMaxCodeSize`, `7` `SetCoinbase`.
 ///
-/// **Tags `0` and `1` are reserved** for Phase 7 S4's `Rlp` and `Execute` calls (not declared
-/// yet: a message with either tag does not decode). Every call here is the governance admin's
-/// only (`ensure_admin`, checked first), and every check comes before the first write.
+/// **Tag `0` is reserved** for Phase 7 S5's `Rlp` call (not declared yet: a message with it does
+/// not decode). Every call but `Execute` is the governance admin's only (`ensure_admin`,
+/// checked first), and every check comes before the first write.
 #[derive(
     Debug,
     Clone,
@@ -38,6 +40,32 @@ pub const MAX_CREATOR_UPDATES: usize = 32;
 #[borsh(use_discriminant = true)]
 #[repr(u8)]
 pub enum CallMessage {
+    /// Runs one EVM transaction as the sender (a `0x…` account, D10): a call to `to`, or a
+    /// contract creation if `to` is `None`. Not signed as an Ethereum transaction: the Selendra
+    /// transaction that carries it is. The sender's nonce for the EVM is the transaction's
+    /// uniqueness nonce (a creation needs one, D4, and must be signed by the sender's own
+    /// Ethereum key: [`EvmError::CreateNeedsOwnKey`]); fees are not charged (S6), only gas.
+    ///
+    /// An EVM revert or halt is **not** an error: the call returns `Ok` and the event says what
+    /// happened. A transaction the EVM refuses (balance, gas limit, code size) is an error; the
+    /// nonce is not checked by the EVM (the uniqueness module has checked it). See the crate
+    /// documentation for the execution model.
+    Execute {
+        /// The recipient; `None` creates a contract (`data` is the init code). Required in
+        /// JSON (`null` for a creation).
+        #[serde(deserialize_with = "required_option")]
+        to: Option<EthereumAddress>,
+        /// The value sent, in wei (the SEL base unit: 18 decimals, as ether).
+        value: Amount,
+        /// The call data, or the init code.
+        data: CallData,
+        /// The EVM gas limit the sender asks for. The transaction runs with the least of this,
+        /// the block's gas limit, the per-transaction cap and what the sender's gas budget can
+        /// pay for.
+        gas_limit: u64,
+        /// The EIP-2930 access list: accounts and slots that start warm.
+        access_list: SafeVec<AccessListItem, MAX_ACCESS_LIST_ADDRESSES>,
+    } = 1,
     /// Schedules `fork` at `activate_at`. The fork must be newer than the fork in effect now, and
     /// the height at least [`MIN_FORK_LEAD`] blocks after the current one. Replaces the pending
     /// fork, if any.
@@ -72,6 +100,11 @@ pub enum CallMessage {
     } = 5,
     /// Sets the largest contract code deployed, in bytes, from the next block on. In
     /// [`MIN_CODE_SIZE_LIMIT`]`..=`[`MAX_CODE_SIZE_LIMIT`].
+    ///
+    /// **Raising the limit above 24,576 makes code loading underpriced until Phase 12 prices
+    /// it** (e.g. an EIP-7907-style per-word charge as visible EVM gas): a cold account load
+    /// costs 2,600 gas whatever the code size, so reading and analysing code costs more per gas
+    /// than on Ethereum (at 131,072 bytes, about 3.4 times Ethereum's worst case).
     SetMaxCodeSize {
         /// The limit.
         bytes: u32,
@@ -87,7 +120,14 @@ pub enum CallMessage {
 #[cfg(feature = "arbitrary")]
 impl<'a> arbitrary::Arbitrary<'a> for CallMessage {
     fn arbitrary(u: &mut arbitrary::Unstructured<'a>) -> arbitrary::Result<Self> {
-        Ok(match u.int_in_range(2..=7)? {
+        Ok(match u.int_in_range(1..=7)? {
+            1 => Self::Execute {
+                to: u.arbitrary()?,
+                value: u.arbitrary()?,
+                data: u.arbitrary()?,
+                gas_limit: u.arbitrary()?,
+                access_list: u.arbitrary()?,
+            },
             2 => Self::ScheduleFork {
                 fork: u.arbitrary()?,
                 activate_at: RollupHeight::new(u.arbitrary()?),

@@ -20,6 +20,10 @@
 //!   emit no events (the fee enforcer decides what it emits) and work on any
 //!   [`StateAccessor`](selendra_modules_api::StateAccessor), infallible ones included.
 //!
+//! - **Balance changes** ([`Bank::apply_balance_changes`]): the one way the EVM moves value
+//!   (Phase 7, D5): a set of credits and debits to distinct holders that never mints, and burns
+//!   what is not credited.
+//!
 //! Every operation checks everything before it writes, also the functions other modules call
 //! ([`Bank::transfer_from`], [`Bank::burn`], [`Bank::mint`], [`Bank::create_token`], the fee
 //! functions above): a failed
@@ -36,6 +40,7 @@
 )]
 
 mod call;
+mod changes;
 mod error;
 mod event;
 mod gas;
@@ -44,6 +49,7 @@ mod holder;
 mod token;
 
 pub use call::CallMessage;
+pub use changes::{BalanceChange, BalanceDelta};
 pub use error::BankError;
 pub use event::Event;
 pub use genesis::{BankConfig, TokenConfig};

@@ -1247,7 +1247,9 @@ Events (borsh: declaration order): `AdminProposed { admin, proposed }`,
 
 Events (borsh: declaration order): `TokenCreated`, `TokenTransferred` (`memo` optional),
 `TokenBurned`, `TokenMinted`, `TokenFrozen`, `TokenAdminUpdated` (new: upstream emitted none). The
-functions other modules call (`transfer_from`, …) emit nothing. Errors:
+functions other modules call (`transfer_from`, …) emit nothing (so does `apply_balance_changes`,
+the EVM's: credits and debits of one token in one pass, errors `duplicate_holder` and
+`changes_mint`). Errors:
 `{"error_code": "token_not_found" | "insufficient_balance" | "not_token_admin" | …, …}`, one flat
 enum (`BankError`); a failed call or function writes nothing. Genesis:
 `{"gas_token_balances": [["sel1…", "1000"], …], "tokens": [TokenConfig, …]}`, strict; an
@@ -1970,7 +1972,7 @@ or all lowercase):
 | `EvmAccount` | `nonce` `u64` LE, `code_hash` 32 bytes | `{"nonce", "code_hash"}`. No balance (the bank's, D5). `code_hash` is `KECCAK_EMPTY` (`0xc5d246…a470`) for a contract with no code; then there is no `code` entry |
 | `EvmConfig` | `coinbase` 20 bytes, `max_code_size` `u32` LE, `creation_policy` 1 byte | `{"coinbase", "max_code_size", "creation_policy"}` |
 | `CreationPolicy` | one byte: `0` `Everyone`, `1` `Allowlist` | `"everyone"`, `"allowlist"`; the map form `{"everyone":null}` is refused |
-| `EvmBlockEnv` | `number` `u64`, `timestamp` `u64`, `coinbase` 20 bytes, `base_fee` `u64`, `gas_limit` `u64`, `prevrandao` 32 bytes, `fork` 1 byte, `max_code_size` `u32`, `creation_policy` 1 byte, `parent_hash` 32 bytes (all integers LE) | the fields by name (`creation_policy` as `"everyone"` or `"allowlist"`) |
+| `EvmBlockEnv` | `number` `u64`, `timestamp` `u64`, `coinbase` 20 bytes, `base_fee` `u64`, `gas_limit` `u64`, `tx_gas_cap` `u64`, `prevrandao` 32 bytes, `fork` 1 byte, `max_code_size` `u32`, `creation_policy` 1 byte, `parent_hash` 32 bytes (all integers LE) | the fields by name (`creation_policy` as `"everyone"` or `"allowlist"`) |
 | `EvmHeader` | `parent_hash` 32, `coinbase` 20, `state_root` 32, `transactions_root` 32, `receipts_root` 32, `logs_bloom` 256, then `number`, `gas_limit`, `gas_used`, `timestamp` `u64` LE, `prevrandao` 32, `base_fee` `u64` LE | the fields by name; `logs_bloom` is `0x` and 512 lowercase digits |
 
 `EvmHeader::hash` is the keccak-256 of the Ethereum RLP of the full Prague header, built with
@@ -1991,7 +1993,8 @@ first write. Changes apply from the next block, except `UpdateCreators`, which a
 
 | Tag | Variant | Checks | Effect |
 |---|---|---|---|
-| 0, 1 | (reserved for S4's `Rlp` and `Execute`) | | |
+| 0 | (reserved for S5's `Rlp`) | | |
+| 1 | `Execute { to, value, data, gas_limit, access_list }` | see "`Execute` (S4a)" below | runs the transaction in revm and commits its effects |
 | 2 | `ScheduleFork { fork, activate_at }` | `fork` newer than the fork in effect now (`fork_not_newer`); `activate_at` at least `MIN_FORK_LEAD` = 3,600 heights ahead (`too_early`) | replaces the pending fork |
 | 3 | `CancelFork` | a fork is pending (`no_pending_fork`) | removes it |
 | 4 | `SetCreationPolicy { policy }` | | from the next block (snapshotted in `block_env`); `Everyone` keeps the `creators` entries (a map cannot be cleared in O(1)); `Allowlist` reinstates them |
@@ -2002,12 +2005,58 @@ first write. Changes apply from the next block, except `UpdateCreators`, which a
 **Events**: `ForkScheduled { fork, activate_at, replaced }` (`replaced`: the `Activation` of the
 pending fork it replaced, or `null`), `ForkCancelled { fork, activate_at }`,
 `CreationPolicySet { policy }`, `CreatorsUpdated { added, removed }` (the call's lists),
-`MaxCodeSizeSet { bytes }`, `CoinbaseSet { coinbase }`. Hooks emit none.
+`MaxCodeSizeSet { bytes }`, `CoinbaseSet { coinbase }`, `Executed { sender, to, created, status, gas_used }` (tag 6; `to` and `created` are `null` for none, never missing). Hooks emit none.
 
 **Errors**: `{"error_code": "not_admin" | "governance" | "fork_not_newer" | "no_pending_fork" |
 "max_code_size_out_of_range" | "creator_in_both_lists" | "chain_id_unset" | "forks_unset" |
 "config_unset" | "head_unset" | "block_env_unset" | "state" | "too_early" | "no_height_left", …}`.
 A value genesis sets that is missing is a typed `…_unset` error from the reads, never a panic.
+S4a adds `sender_not_evm`, `block_env_stale`, `create_needs_nonce`, `create_needs_own_key`, `gas_price_too_high`,
+`creator_not_allowed`, `invalid_transaction`, `inconsistent`, `balance_too_large`, `invalid_code`,
+`bank` and `gas_overflow`.
+
+**`Execute` (Phase 7 S4a)**. `to` is an `Option<EthereumAddress>` (`null` creates a contract; the
+field is required in JSON), `value` a `u128` amount, `data` a `CallData`, `gas_limit` a `u64`
+and `access_list` a `SafeVec<AccessListItem, 256>`.
+
+| Type | Borsh | JSON |
+|---|---|---|
+| `CallData` | a `u32` LE length, then the bytes (at most 262,144 = 2 × the code size limit's maximum) | a `0x` string of lowercase hex; the length is checked before it is decoded |
+| `AccessListItem` | `address` (20 bytes), then `storage_keys` (a `u32` LE count of at most 256, then 32 bytes each) | `{"address", "storage_keys"}`, no other field |
+| `ExecutionStatus` | one byte: `0` success, `1` revert, `2` halt | `"success"`, `"revert"`, `"halt"` only |
+
+Gas: revm counts Ethereum gas and the call charges `gas_used × EVM_GAS_RATIO[d]` in every
+dimension (checked `u64`), before any state write. The gas limit is the least of the call's,
+the block's (`gas_limit` of `block_env`), `tx_gas_cap` (at most 2^24, EIP-7825, and what the
+transaction gas limit allows) and what the meter can pay for, less what the `Executed` event
+costs. A revert or a halt is `Ok` with the status in the event. What a failure charges (EVM
+gas, times the ratio per dimension):
+
+- nothing: `sender_not_evm`, `block_env_stale`, `create_needs_nonce`, `create_needs_own_key`
+  (all before the effective limit is known), and a failed state access (out of gas, corrupt
+  bytes: the phase is poisoned, nothing is left to charge to);
+- `min(21,000, effective limit)`, the validation failures: `gas_price_too_high`,
+  `creator_not_allowed` found before running (the sender is not a creator), and
+  `invalid_transaction` from revm's validation (`Transaction` or `Header` errors);
+- the whole effective limit: a failure revm raises while running (`invalid_transaction` from a
+  precompile's `Fatal` error: revm's own never return one, and a Selendra precompile must not
+  on user input), and code missing for a stored hash (a `state` error, corrupt state);
+- the full `gas_used`, nothing committed: failures after the charge, `creator_not_allowed` found
+  after running (a nested `CREATE`), `gas_overflow`, `inconsistent`, `balance_too_large`,
+  `invalid_code` and `bank`.
+
+revm's fee handling is off: the sender pays the gas through the meter, never through a balance.
+The sender's nonce is the transaction's own (D4; revm's nonce check is off, uniqueness checked
+it, and a caller's own record keeps its stored nonce): a creation needs a nonce
+(`create_needs_nonce`) **and must be signed by the address's own Ethereum key**, the context's
+credential being the secp256k1 key whose address is the sender (`create_needs_own_key`: other
+credentials can act as the same `Vm(a)` through the accounts module, and the nonce follows the
+credential); its address is `keccak(rlp(sender, nonce))`. A call has no such rule.
+`Executed.gas_used` is EVM gas (the charge is `gas_used × EVM_GAS_RATIO[d]`).
+A self-destructed account (EIP-6780: created in the same transaction) ends with a zero balance:
+what it held, value received after the self-destruct included, is burned.
+Balances are the bank's `Vm` holders (D5), applied as one `apply_balance_changes` call; bank
+errors `duplicate_holder` and `changes_mint` mean the EVM's result did not add up.
 
 **Genesis** (`EvmGenesisConfig`, strict JSON, not a consensus type: genesis writes what it
 describes). Everything is validated in memory before the first write (upstream wrote the admin

@@ -517,6 +517,60 @@ fn address_helpers() {
     assert_eq!(evm_address::<S>(7).as_ref(), [7; 20]);
 }
 
+/// `set_funds` gives the meters of `query`, `transact` and `call` a funds budget that the
+/// module-facing meter reports (`remaining_funds`), and a charge must fit it; by default there is
+/// none.
+#[test]
+fn set_funds_gives_the_meters_a_budget() {
+    let mut runner = runner(5);
+    runner.set_gas(
+        GasUnit::from([1_000, 1_000]),
+        GasPrice::from([Amount::new(2); 2]),
+    );
+    assert_eq!(runner.query(|_, state| state.remaining_funds()), None);
+
+    runner.set_funds(Some(Amount::new(10)));
+    assert_eq!(
+        runner.query(|_, state| state.remaining_funds()),
+        Some(Amount::new(10))
+    );
+    // 3 gas in each dimension at price 2 is worth 12: more than the funds.
+    let refused = runner.query(|_, state| state.charge_gas(GasUnit::from([3, 3])));
+    assert!(refused.is_err());
+    // 2 and 2 is worth 8; the budget is 10 again for the next call (each gets the whole).
+    let paid = runner.query(|_, state| {
+        state.charge_gas(GasUnit::from([2, 2])).unwrap();
+        state.remaining_funds()
+    });
+    assert_eq!(paid, Some(Amount::new(2)));
+    let kept = runner
+        .transact(|_, state| Ok::<_, ()>(state.remaining_funds()))
+        .unwrap();
+    assert_eq!(kept, Some(Amount::new(10)));
+
+    runner.set_funds(None);
+    assert_eq!(runner.query(|_, state| state.remaining_funds()), None);
+}
+
+/// The unlimited meter has no funds budget.
+#[test]
+fn unlimited_meter_has_no_funds() {
+    let meter = UnlimitedGasMeter::<S>::default();
+    assert_eq!(TxMeter::<S>::remaining_funds(&meter), None);
+}
+
+/// A context built by hand has no uniqueness data until it is given some.
+#[test]
+fn context_uniqueness() {
+    use crate::transaction::UniquenessData;
+
+    let context = context::<S>(sender());
+    assert_eq!(context.uniqueness(), None);
+    let with = context.clone().with_uniqueness(UniquenessData::Nonce(4));
+    assert_eq!(with.uniqueness(), Some(UniquenessData::Nonce(4)));
+    assert_ne!(with, context);
+}
+
 /// The placeholder context: the sender also includes the call.
 #[test]
 fn placeholder_context() {
