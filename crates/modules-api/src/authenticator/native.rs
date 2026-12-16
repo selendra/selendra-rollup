@@ -8,7 +8,10 @@ use selendra_interface::stf::{FullyBakedTx, RawTx};
 use selendra_primitives::crypto::{Ed25519CryptoSpec, EvmCryptoSpec};
 use selendra_state::metered::StateGas;
 
-use super::{AuthenticatorInput, AuthenticatorKind, Envelope, EnvelopeError, RuntimeVersions};
+use super::{
+    AuthenticatorInput, AuthenticatorKind, Envelope, EnvelopeError, EthereumAuthenticator,
+    NoEthereumAuthenticator, RuntimeVersions,
+};
 use crate::capabilities::authentication::AuthenticatorState;
 use crate::capabilities::{
     AuthenticationError, AuthenticationOutput, BatchFromUnregisteredSequencer, FatalError,
@@ -26,11 +29,12 @@ use crate::{
 /// ([`TransactionCallable`]: every runtime), on the spec `S`, accepting the runtime versions of
 /// `V`.
 ///
-/// It reads the envelope ([`Envelope`]: tag `0` an ed25519 transaction, `1` a secp256k1 one;
-/// the reserved tags `2`/`3` are `FatalError::UnsupportedAuthenticator`), then authenticates the
-/// [`Transaction`] in it: the runtime version it names must be accepted at the accessor's rollup
-/// height (`V::VERSIONS`), and its signatures must cover the signed bytes for the chain ID and
-/// that version's schema hash. Each stage is charged first (the [module docs](super)).
+/// It reads the envelope ([`Envelope`]: tag `0` an ed25519 transaction, `1` a secp256k1 one, `3`
+/// an Ethereum transaction, authenticated by `E`; the reserved tag `2` is
+/// `FatalError::UnsupportedAuthenticator`; so is `3` with the default
+/// [`NoEthereumAuthenticator`]), then authenticates the [`Transaction`] in it: the runtime
+/// version it names must be accepted at the accessor's rollup height (`V::VERSIONS`), and its
+/// signatures must cover the signed bytes for the chain ID and that version's schema hash. Each stage is charged first (the [module docs](super)).
 ///
 /// - tx hash: `SHA-256(FullyBakedTx.data)`, so the envelope tag is covered (upstream hashed the
 ///   inner bytes only: the same bytes under another tag had the same hash, P5-38);
@@ -39,30 +43,32 @@ use crate::{
 ///   differently) cannot replay it (upstream used the raw hash for V0, P5-35);
 /// - the authorization data's default address is the credential's
 ///   ([`AccountAddress::default_for`]: an EVM key's account is its `0x…` address, P5-08).
-pub struct SelendraAuthenticator<S, R, V>(PhantomData<Marker<S, R, V>>);
+pub struct SelendraAuthenticator<S, R, V, E = NoEthereumAuthenticator>(
+    PhantomData<Marker<S, R, V, E>>,
+);
 
 /// The authenticator holds no value of its parameters.
-type Marker<S, R, V> = fn() -> (S, R, V);
+type Marker<S, R, V, E> = fn() -> (S, R, V, E);
 
-impl<S, R, V> core::fmt::Debug for SelendraAuthenticator<S, R, V> {
+impl<S, R, V, E> core::fmt::Debug for SelendraAuthenticator<S, R, V, E> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str("SelendraAuthenticator")
     }
 }
 
-impl<S, R, V> Default for SelendraAuthenticator<S, R, V> {
+impl<S, R, V, E> Default for SelendraAuthenticator<S, R, V, E> {
     fn default() -> Self {
         Self(PhantomData)
     }
 }
 
-impl<S, R, V> Clone for SelendraAuthenticator<S, R, V> {
+impl<S, R, V, E> Clone for SelendraAuthenticator<S, R, V, E> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<S, R, V> Copy for SelendraAuthenticator<S, R, V> {}
+impl<S, R, V, E> Copy for SelendraAuthenticator<S, R, V, E> {}
 
 /// Why the envelope stage failed: the transaction hash's charge, or the envelope.
 pub(super) enum EnvelopeFailure {
@@ -81,7 +87,9 @@ fn signature_failed(error: impl ToString, tx_hash: TxHash) -> AuthenticationErro
     )
 }
 
-impl<S: Spec, R: TransactionCallable, V: RuntimeVersions> SelendraAuthenticator<S, R, V> {
+impl<S: Spec, R: TransactionCallable, V: RuntimeVersions, E: EthereumAuthenticator<S, R::Call>>
+    SelendraAuthenticator<S, R, V, E>
+{
     /// Stage 1 and the envelope: the transaction hash (charged), then the envelope read in
     /// place: the envelope borrows `tx`'s bytes, nothing is copied (P5-37). Both entry points
     /// go through it.
@@ -127,9 +135,20 @@ impl<S: Spec, R: TransactionCallable, V: RuntimeVersions> SelendraAuthenticator<
                 chain_id,
                 state,
             ),
+            AuthenticatorKind::EthereumRlp => E::authenticate_rlp(
+                tx_hash,
+                envelope.raw_tx(),
+                chain_id,
+                V::VERSIONS
+                    .primary_at(state.rollup_height_to_access())
+                    .spec_version,
+                state,
+            ),
             // `Envelope::parse` returns enabled authenticators only.
-            kind @ (AuthenticatorKind::Eip712 | AuthenticatorKind::EthereumRlp) => Err(fatal(
-                FatalError::UnsupportedAuthenticator { tag: kind.tag() },
+            AuthenticatorKind::Eip712 => Err(fatal(
+                FatalError::UnsupportedAuthenticator {
+                    tag: AuthenticatorKind::Eip712.tag(),
+                },
                 tx_hash,
             )),
         }
@@ -281,8 +300,8 @@ impl<S: Spec, R: TransactionCallable, V: RuntimeVersions> SelendraAuthenticator<
     }
 }
 
-impl<S: Spec, R: TransactionCallable, V: RuntimeVersions> TransactionAuthenticator<S>
-    for SelendraAuthenticator<S, R, V>
+impl<S: Spec, R: TransactionCallable, V: RuntimeVersions, E: EthereumAuthenticator<S, R::Call>>
+    TransactionAuthenticator<S> for SelendraAuthenticator<S, R, V, E>
 {
     type Decodable = R::Call;
     type Input = AuthenticatorInput;
@@ -312,6 +331,11 @@ impl<S: Spec, R: TransactionCallable, V: RuntimeVersions> TransactionAuthenticat
                     UnregisteredAuthenticationError::InvalidAuthenticationDiscriminant
                 }
             })?;
+        // An Ethereum transaction carries only an EVM call, never a sequencer registration, and
+        // this path must stay cheap (nobody pays for it): refused after stage 1's hash.
+        if envelope.kind() == AuthenticatorKind::EthereumRlp {
+            return Err(UnregisteredAuthenticationError::InvalidAuthenticationDiscriminant);
+        }
         Ok(Self::authenticate_envelope(
             tx_hash, envelope, chain_id, state,
         )?)
@@ -340,9 +364,10 @@ impl<S: Spec, R: TransactionCallable, V: RuntimeVersions> TransactionAuthenticat
                     .map(Transaction::into_runtime_call)
                     .map_err(decode)
             }
-            kind @ (AuthenticatorKind::Eip712 | AuthenticatorKind::EthereumRlp) => {
-                Err(FatalError::UnsupportedAuthenticator { tag: kind.tag() })
-            }
+            AuthenticatorKind::EthereumRlp => E::decode_rlp(envelope.raw_tx()),
+            AuthenticatorKind::Eip712 => Err(FatalError::UnsupportedAuthenticator {
+                tag: AuthenticatorKind::Eip712.tag(),
+            }),
         }
     }
 

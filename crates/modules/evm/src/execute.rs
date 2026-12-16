@@ -22,10 +22,10 @@ use crate::gas::{
     affordable_evm_gas, evm_gas_charge, largest_fitting, max_leaves_len, pending_cost,
 };
 use crate::pending::{self, PendingBlock, PendingTxEntry};
-use crate::types::receipt_leaf;
+use crate::types::receipt_leaf_typed;
 use crate::{
     AccessListItem, CallData, CreationPolicy, EVM_GAS_RATIO, Event, Evm, EvmError, ExecutionStatus,
-    MAX_ACCESS_LIST_ADDRESSES, SelendraTransaction, evm_base_fee,
+    MAX_ACCESS_LIST_ADDRESSES, RlpTransaction, SELENDRA_TX_TYPE, SelendraTransaction, evm_base_fee,
 };
 
 /// The EVM gas a validation failure is charged: the intrinsic gas of a plain transfer. It pays
@@ -59,11 +59,95 @@ pub(crate) struct ExecuteCall {
     pub(crate) access_list: SafeVec<AccessListItem, MAX_ACCESS_LIST_ADDRESSES>,
 }
 
+/// Where the transaction being run comes from.
+pub(crate) enum Origin<'a> {
+    /// An `Execute` call: shown in the EVM block as a Selendra transaction (type `0x53`).
+    Execute,
+    /// An `Rlp` call: an Ethereum transaction, shown in the EVM block as its signed bytes.
+    Signed {
+        /// The signed EIP-2718 bytes (the transactions-trie leaf).
+        encoded: &'a [u8],
+        /// The receipt's type byte: the transaction's (`None` for a legacy transaction).
+        receipt_type: Option<u8>,
+        /// The chain ID the transaction signed, which revm checks against the state's.
+        chain_id: u64,
+    },
+}
+
+/// The transaction leaf of the EVM block, before and after the run.
+enum Leaf<'a> {
+    Selendra(SelendraTransaction<'a>),
+    Signed(&'a [u8]),
+}
+
+impl Leaf<'_> {
+    /// A bound on the leaf's length (the Selendra leaf is measured with the gas limit and price
+    /// at their largest, as RLP lengths grow with the integer).
+    fn bound(&self) -> u64 {
+        match self {
+            Self::Selendra(leaf) => u64::try_from(leaf.encoded_len()).unwrap_or(u64::MAX),
+            Self::Signed(encoded) => u64::try_from(encoded.len()).unwrap_or(u64::MAX),
+        }
+    }
+
+    /// The leaf once the transaction ran with `gas_limit` at `gas_price`.
+    fn encode(&mut self, gas_limit: u64, gas_price: u128) -> Vec<u8> {
+        match self {
+            Self::Selendra(leaf) => {
+                leaf.gas_limit = gas_limit;
+                leaf.gas_price = gas_price;
+                let mut tx_leaf = Vec::new();
+                leaf.encode_2718(&mut tx_leaf);
+                tx_leaf
+            }
+            Self::Signed(encoded) => encoded.to_vec(),
+        }
+    }
+}
+
 impl<S: Spec, C: ChainInfo<S>> Evm<S, C> {
-    /// Runs an `Execute` call (see [`CallMessage::Execute`](crate::CallMessage::Execute)).
+    /// Runs an `Rlp` call (see [`CallMessage::Rlp`](crate::CallMessage::Rlp)): the Ethereum
+    /// transaction `tx`, authenticated by the RLP authenticator.
+    ///
+    /// The context's uniqueness nonce must be the transaction's (the authenticator sets it, so
+    /// this never fails after it: a defensive check, [`EvmError::Inconsistent`]). Then it runs as
+    /// an `Execute` of the same recipient, value, data, gas limit and access list does, with the
+    /// differences of [`Origin::Signed`].
+    pub(crate) fn execute_rlp(
+        &mut self,
+        tx: RlpTransaction,
+        context: &Context<S>,
+        state: &mut impl TxState<S>,
+    ) -> Result<(), EvmError> {
+        if context.uniqueness() != Some(UniquenessData::Nonce(tx.nonce())) {
+            return Err(EvmError::Inconsistent {
+                reason: "the transaction's uniqueness is not its nonce".to_string(),
+            });
+        }
+        let parts = tx.into_parts();
+        self.execute(
+            ExecuteCall {
+                to: parts.to,
+                value: parts.value,
+                data: parts.data,
+                gas_limit: parts.gas_limit,
+                access_list: parts.access_list,
+            },
+            Origin::Signed {
+                encoded: &parts.encoded,
+                receipt_type: parts.tx_type.type_byte(),
+                chain_id: parts.chain_id,
+            },
+            context,
+            state,
+        )
+    }
+
+    /// Runs one EVM transaction (see [`CallMessage::Execute`](crate::CallMessage::Execute)).
     pub(crate) fn execute(
         &mut self,
         call: ExecuteCall,
+        origin: Origin<'_>,
         context: &Context<S>,
         state: &mut impl TxState<S>,
     ) -> Result<(), EvmError> {
@@ -82,8 +166,12 @@ impl<S: Spec, C: ChainInfo<S>> Evm<S, C> {
                 sender: context.sender().to_string(),
             })?;
 
-        // The rollup transaction hash, which makes the EVM transaction's hash unique.
-        let rollup_tx_hash: TxHash = context.tx_hash().ok_or(EvmError::MissingTxHash)?;
+        // The rollup transaction hash, which makes an `Execute`'s EVM transaction hash unique (a
+        // signed Ethereum transaction has its own).
+        let rollup_tx_hash: Option<TxHash> = match origin {
+            Origin::Execute => Some(context.tx_hash().ok_or(EvmError::MissingTxHash)?),
+            Origin::Signed { .. } => None,
+        };
 
         // 2. The environment (uncharged reads: priced by EVM gas, D1-B), and the pending block
         // (the transactions of the EVM block so far, in the per-block cache).
@@ -138,19 +226,34 @@ impl<S: Spec, C: ChainInfo<S>> Evm<S, C> {
         let evm_price = evm_base_fee(price, EVM_GAS_RATIO);
         // A context built by hand may have no uniqueness data: the run's nonce is `0` then.
         let uniqueness = context.uniqueness().unwrap_or(UniquenessData::Nonce(0));
-        let mut leaf = SelendraTransaction {
-            chain_id,
-            rollup_tx_hash,
-            from: sender,
-            uniqueness,
-            gas_price: u128::from(evm_price.unwrap_or(u64::MAX)),
-            gas_limit: u64::MAX,
-            to,
-            value,
-            input: data.as_bytes(),
-            access_list: &access_list,
+        let (mut leaf, receipt_type, tx_chain_id) = match (&origin, rollup_tx_hash) {
+            (Origin::Execute, Some(rollup_tx_hash)) => (
+                Leaf::Selendra(SelendraTransaction {
+                    chain_id,
+                    rollup_tx_hash,
+                    from: sender,
+                    uniqueness,
+                    gas_price: u128::from(evm_price.unwrap_or(u64::MAX)),
+                    gas_limit: u64::MAX,
+                    to,
+                    value,
+                    input: data.as_bytes(),
+                    access_list: &access_list,
+                }),
+                Some(SELENDRA_TX_TYPE),
+                chain_id,
+            ),
+            (
+                Origin::Signed {
+                    encoded,
+                    receipt_type,
+                    chain_id: tx_chain_id,
+                },
+                _,
+            ) => (Leaf::Signed(encoded), *receipt_type, *tx_chain_id),
+            (Origin::Execute, None) => return Err(EvmError::MissingTxHash),
         };
-        let transaction_leaf_bound = u64::try_from(leaf.encoded_len()).unwrap_or(u64::MAX);
+        let transaction_leaf_bound = leaf.bound();
         let reserve_for = |gas_limit: u64| -> S::Gas {
             executed_event_reserve::<S>()
                 .checked_combine(pending_cost::<S>(max_leaves_len(
@@ -221,13 +324,13 @@ impl<S: Spec, C: ChainInfo<S>> Evm<S, C> {
             nonce: nonce.unwrap_or(0),
             gas_limit: effective,
             gas_price: u128::from(evm_price),
-            chain_id,
+            chain_id: tx_chain_id,
             access_list: access_list.iter().cloned().collect(),
         };
         let run = {
             let mut free = state.metered().uncharged::<PricedByEvmGas>();
             let db = EvmDb::new(&*self, &mut free, Address::from(sender), nonce.unwrap_or(0));
-            executor::run(db, &env, transaction)
+            executor::run(db, &env, chain_id, transaction)
         };
         let run = match run {
             Ok(run) => run,
@@ -289,10 +392,7 @@ impl<S: Spec, C: ChainInfo<S>> Evm<S, C> {
         // 11. The EVM block's entry for this transaction: its leaves, in the per-block cache,
         // charged by the cache's own puts (the reserve covers them: section 4 of the brief).
         {
-            leaf.gas_limit = effective;
-            leaf.gas_price = u128::from(evm_price);
-            let mut tx_leaf = Vec::new();
-            leaf.encode_2718(&mut tx_leaf);
+            let tx_leaf = leaf.encode(effective, u128::from(evm_price));
             let cumulative =
                 pending
                     .gas_used
@@ -301,8 +401,12 @@ impl<S: Spec, C: ChainInfo<S>> Evm<S, C> {
                         reason: "the block's cumulative gas overflows".to_string(),
                     })?;
             let logs = run.result.logs();
-            let (receipt, bloom) =
-                receipt_leaf(status == ExecutionStatus::Success, cumulative, logs);
+            let (receipt, bloom) = receipt_leaf_typed(
+                receipt_type,
+                status == ExecutionStatus::Success,
+                cumulative,
+                logs,
+            );
             let mut totals = pending.clone();
             totals.count = pending.count.checked_add(1).ok_or_else(overflow)?;
             totals.gas_used = cumulative;

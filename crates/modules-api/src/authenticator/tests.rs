@@ -1065,19 +1065,20 @@ fn bare_payload_signature_is_rejected() {
 #[test]
 fn reserved_and_unknown_tags_are_fatal() {
     let raw = bytes(V0_ED25519.tx);
-    for tag in [2, 3] {
-        assert_eq!(
-            fatal(authenticate::<_, Versions>(
-                &baked(tag, &raw),
-                &mut state(GRACE)
-            )),
-            FatalError::UnsupportedAuthenticator { tag }
-        );
-        assert_eq!(
-            Envelope::parse(baked(tag, &raw).data()),
-            Err(EnvelopeError::Reserved { tag })
-        );
-    }
+    // Tag 2 (EIP-712) is reserved until S7. (Tag 3 is enabled: see
+    // `tag_3_without_an_ethereum_authenticator_is_unsupported`.)
+    let tag = 2;
+    assert_eq!(
+        fatal(authenticate::<_, Versions>(
+            &baked(tag, &raw),
+            &mut state(GRACE)
+        )),
+        FatalError::UnsupportedAuthenticator { tag }
+    );
+    assert_eq!(
+        Envelope::parse(baked(tag, &raw).data()),
+        Err(EnvelopeError::Reserved { tag })
+    );
     for tag in [4, 0xb5, 0xff] {
         assert!(matches!(
             fatal(authenticate::<_, Versions>(
@@ -1092,7 +1093,7 @@ fn reserved_and_unknown_tags_are_fatal() {
         (0, AuthenticatorKind::Ed25519, true),
         (1, AuthenticatorKind::Secp256k1, true),
         (2, AuthenticatorKind::Eip712, false),
-        (3, AuthenticatorKind::EthereumRlp, false),
+        (3, AuthenticatorKind::EthereumRlp, true),
     ] {
         assert_eq!(AuthenticatorKind::from_tag(tag), Some(kind));
         assert_eq!(kind.tag(), tag);
@@ -1107,6 +1108,7 @@ fn reserved_and_unknown_tags_are_fatal() {
 enum DerivedInput {
     Ed25519(RawTx) = 0,
     Secp256k1(RawTx) = 1,
+    EthereumRlp(RawTx) = 3,
 }
 
 /// The envelope's rules: the tag, a `u32` LE length at most `MAX_RAW_TX_SIZE`, exactly that many
@@ -1118,7 +1120,7 @@ fn envelope_rules() {
     let mut too_large = vec![0u8];
     too_large.extend((max + 1).to_le_bytes());
     type Parsed<'a> = Result<(AuthenticatorKind, &'a [u8]), EnvelopeError>;
-    let cases: [(&[u8], Parsed<'_>); 12] = [
+    let cases: [(&[u8], Parsed<'_>); 13] = [
         (&[], Err(EnvelopeError::Empty)),
         (
             &[0, 3, 0, 0, 0, 1, 2, 3],
@@ -1147,7 +1149,11 @@ fn envelope_rules() {
             Err(EnvelopeError::UnknownTag { tag: 255 }),
         ),
         (&[2, 0, 0, 0, 0], Err(EnvelopeError::Reserved { tag: 2 })),
-        (&[3, 0, 0, 0, 0], Err(EnvelopeError::Reserved { tag: 3 })),
+        (&[3, 0, 0, 0, 0], Ok((AuthenticatorKind::EthereumRlp, &[]))),
+        (
+            &[3, 2, 0, 0, 0, 0x01, 0x02],
+            Ok((AuthenticatorKind::EthereumRlp, &[1, 2])),
+        ),
         (&too_large, Err(EnvelopeError::TooLarge { len: max + 1 })),
     ];
     for (data, expected) in cases {
@@ -1163,6 +1169,9 @@ fn envelope_rules() {
             }
             (Ok(input), Ok(DerivedInput::Secp256k1(raw))) => {
                 assert_eq!(input, &AuthenticatorInput::Secp256k1(raw));
+            }
+            (Ok(input), Ok(DerivedInput::EthereumRlp(raw))) => {
+                assert_eq!(input, &AuthenticatorInput::EthereumRlp(raw));
             }
             (Err(error), Err(derived)) => {
                 assert_eq!(
@@ -1184,6 +1193,13 @@ fn envelope_rules() {
     // Known answer.
     let input = AuthenticatorInput::Secp256k1(RawTx::new(vec![0xaa, 0xbb]).unwrap());
     assert_eq!(input.to_bytes(), [1, 2, 0, 0, 0, 0xaa, 0xbb]);
+    let input = AuthenticatorInput::EthereumRlp(RawTx::new(vec![0xaa, 0xbb]).unwrap());
+    assert_eq!(input.to_bytes(), [3, 2, 0, 0, 0, 0xaa, 0xbb]);
+    assert_eq!(input.kind(), AuthenticatorKind::EthereumRlp);
+    // Tags 2 (reserved) and 4 (unallocated) do not decode as an input.
+    for tag in [2u8, 4] {
+        assert!(borsh::from_slice::<AuthenticatorInput>(&[tag, 0, 0, 0, 0]).is_err());
+    }
     assert_eq!(
         Auth::encode_with_standard_auth(RawTx::new(vec![5]).unwrap()).data()[..],
         [0, 1, 0, 0, 0, 5]
@@ -1711,6 +1727,69 @@ fn a_poisoned_phase_authenticates_nothing() {
     assert_eq!(gas_used(&state), [0, 0]);
 }
 
+/// Tag 3 with no Ethereum authenticator plugged in (the default) is
+/// `UnsupportedAuthenticator { tag: 3 }`, after stage 1's exact charge and nothing else; the
+/// reserved tag 2 is the same error, still a reserved envelope.
+#[test]
+fn tag_3_without_an_ethereum_authenticator_is_unsupported() {
+    let costs = <DistinctCostSpec as Spec>::GAS_SCHEDULE.state;
+    let raw = bytes(V0_ED25519.tx);
+    let tx = baked(3, &raw);
+    let stage_1 = costs
+        .hash_per_byte
+        .checked_scalar_product(u64::try_from(tx.data().len()).unwrap())
+        .and_then(|gas| gas.checked_combine(costs.hash_update))
+        .unwrap();
+    let mut state = state_with::<DistinctCostSpec>(GRACE, [u64::MAX; 2]);
+    let result = SelendraAuthenticator::<DistinctCostSpec, VectorRuntime, Versions>::authenticate(
+        &tx, CHAIN_ID, &mut state,
+    );
+    let Err(AuthenticationError::FatalError(error, tx_hash)) = result else {
+        panic!("not a fatal error: {result:?}");
+    };
+    assert_eq!(error, FatalError::UnsupportedAuthenticator { tag: 3 });
+    assert_eq!(
+        tx_hash,
+        HexHash::new(sha2::Sha256::digest(tx.data()).into())
+    );
+    assert_eq!(gas_used(&state), *stage_1.as_ref());
+    // The envelope parses (the tag is enabled).
+    assert_eq!(
+        Envelope::parse(tx.data()).map(|envelope| envelope.kind()),
+        Ok(AuthenticatorKind::EthereumRlp)
+    );
+}
+
+/// `FatalError::InvalidChainId` in JSON (snake_case, `null` for a legacy transaction without
+/// EIP-155).
+#[test]
+fn invalid_chain_id_json() {
+    let error = FatalError::InvalidChainId {
+        expected: 1961,
+        got: None,
+    };
+    assert_eq!(
+        serde_json::to_value(&error).unwrap(),
+        serde_json::json!({"invalid_chain_id": {"expected": 1961, "got": null}})
+    );
+    assert_eq!(
+        serde_json::from_value::<FatalError>(serde_json::to_value(&error).unwrap()).unwrap(),
+        error
+    );
+    assert_eq!(
+        error.to_string(),
+        "invalid chain ID: expected 1961, got none (no EIP-155)"
+    );
+    assert_eq!(
+        FatalError::InvalidChainId {
+            expected: 1961,
+            got: Some(1)
+        }
+        .to_string(),
+        "invalid chain ID: expected 1961, got 1"
+    );
+}
+
 // -------------------------------------------------------------------------------------------
 // The unregistered path
 
@@ -1739,6 +1818,21 @@ fn unregistered_path() {
             Err(UnregisteredAuthenticationError::InvalidAuthenticationDiscriminant)
         );
     }
+    // Tag 3 (Ethereum RLP) is refused after stage 1's hash and nothing else (M13), whatever
+    // authenticator is plugged in.
+    let costs = <TestSpec as Spec>::GAS_SCHEDULE.state;
+    let tx = baked(3, &raw);
+    let stage_1 = costs
+        .hash_per_byte
+        .checked_scalar_product(u64::try_from(tx.data().len()).unwrap())
+        .and_then(|gas| gas.checked_combine(costs.hash_update))
+        .unwrap();
+    let mut refused = state(GRACE);
+    assert_eq!(
+        unregistered(tx, &mut refused),
+        Err(UnregisteredAuthenticationError::InvalidAuthenticationDiscriminant)
+    );
+    assert_eq!(gas_used(&refused), *stage_1.as_ref());
     let mut truncated = baked(0, &raw).data().to_vec();
     truncated.pop();
     assert_eq!(

@@ -12,11 +12,14 @@ mod execute;
 mod fork;
 mod hash;
 mod header;
+mod rlp;
 mod storage_key;
 mod word;
 
 pub use account::{EvmAccount, KECCAK_EMPTY};
+#[cfg(test)]
 pub(crate) use block::receipt_leaf;
+pub(crate) use block::receipt_leaf_typed;
 pub use block::{SELENDRA_TX_TYPE, SelendraTransaction};
 pub use block_env::EvmBlockEnv;
 pub use code::{Code, CodeError, MAX_CODE_BYTES};
@@ -28,6 +31,8 @@ pub use execute::{
 pub use fork::EvmFork;
 pub use hash::EvmHash;
 pub use header::{EMPTY_REQUESTS_HASH, EMPTY_TRIE_ROOT, EvmHeader, LOGS_BLOOM_BYTES};
+pub(crate) use rlp::RlpParts;
+pub use rlp::{EthereumTxType, RlpTransaction};
 pub use storage_key::StorageKey;
 pub use word::Word;
 

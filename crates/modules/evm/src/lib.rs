@@ -4,7 +4,8 @@
 //! predeployed contracts, the governance admin's configuration calls, and block hooks that keep
 //! an Ethereum-shaped header chain, the 256-block hash window and the block environment. Step
 //! S4a adds the `Execute` call (tag `1`): a transaction running on revm. S4b adds the EVM block's
-//! transactions, receipts and logs. The `Rlp` call (tag `0`, reserved) comes in S5.
+//! transactions, receipts and logs. S5 adds the `Rlp` call (tag `0`) and the Ethereum RLP
+//! authenticator (envelope tag `3`, [`RlpAuthenticator`]).
 //!
 //! # Execution (S4a)
 //! - **Gas** (D1-B): revm counts Ethereum gas; the call charges `gas_used × EVM_GAS_RATIO[d]`
@@ -67,10 +68,22 @@
 //! The effective gas limit is the largest one that fits the meter with its own reserve (a
 //! binary search, [`largest_fitting`]).
 //!
-//! Not in the EVM block yet: the `Rlp` call (S5), accessory blocks, receipts and indexes (S9) and
-//! fees and tips (S6). **Note for S5/S6:** the native overhead (the pending entries and the
+//! Not in the EVM block yet: accessory blocks, receipts and indexes (S9) and
+//! fees and tips (S6). **Note for S6:** the native overhead (the pending entries and the
 //! `Executed` event) is outside EVM gas, so D1's "a 21,000-gas transfer succeeds" for RLP
-//! transactions needs S5/S6 to fit it into the intrinsic gas or the reservation.
+//! transactions needs S6 to fit it into the intrinsic gas or the reservation.
+//!
+//! # Ethereum transactions (S5)
+//! [`RlpAuthenticator`] plugs into `SelendraAuthenticator` as the tag-3 authenticator. It charges
+//! each stage before its work (the envelope hash, the decode and the keccak of the bytes, the
+//! signing hash, the signature check and the key recovery), decodes the EIP-2718 transaction
+//! exactly (legacy with EIP-155, EIP-2930, EIP-1559; EIP-4844, EIP-7702 and unknown types are
+//! refused), checks the chain ID and the bounds of `RlpTxError`, and recovers the signer into
+//! `Credential::Secp256k1`, so a key's native and RLP transactions share one account (`Vm(0x…)`)
+//! and one nonce sequence (D4). The call it makes is `CallMessage::Rlp`, which has no wire form
+//! (the authenticator is the only way to make one). It runs through the `Execute` path: the
+//! EVM block's transaction leaf is the signed bytes and the receipt has the transaction's type.
+//! Fees, the base-fee check and the tip are S6's.
 //!
 //! # The networks
 //! The chain ID is 1961 on every network, devnets included: the user accepts the replay overlap
@@ -96,6 +109,7 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
+mod authenticate;
 mod call;
 mod commit;
 mod db;
@@ -114,6 +128,7 @@ pub mod test_utils;
 mod tests;
 mod types;
 
+pub use authenticate::{RlpAuthenticator, RlpTxError};
 pub use call::{CallMessage, MAX_CREATOR_UPDATES};
 pub use error::EvmError;
 pub use event::Event;
@@ -145,6 +160,7 @@ pub use types::{
     MAX_ACCESS_LIST_KEYS, MAX_CALL_DATA_BYTES, MAX_CODE_BYTES, MAX_EVM_TX_GAS, SELENDRA_TX_TYPE,
     SelendraTransaction, StorageKey, Word,
 };
+pub use types::{EthereumTxType, RlpTransaction};
 
 /// How many blocks ahead of the current one a fork must be scheduled: about an hour at one
 /// second a block (like the operating mode's switch, D3). Time to cancel a mistaken schedule.
@@ -242,6 +258,7 @@ impl<S: Spec, C: ChainInfo<S>> Module for Evm<S, C> {
         state: &mut impl TxState<S>,
     ) -> Result<(), EvmError> {
         match message {
+            CallMessage::Rlp(tx) => self.execute_rlp(tx, context, state),
             CallMessage::Execute {
                 to,
                 value,
@@ -256,6 +273,7 @@ impl<S: Spec, C: ChainInfo<S>> Module for Evm<S, C> {
                     gas_limit,
                     access_list,
                 },
+                execute::Origin::Execute,
                 context,
                 state,
             ),

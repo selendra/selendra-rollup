@@ -4,6 +4,13 @@
 //! Every key and signature has exactly one accepted encoding: public keys are stored
 //! SEC1-compressed (33 bytes), and signatures must be low-S (EIP-2), so a valid signature
 //! cannot be turned into a second valid one by negating `s`.
+//!
+//! **Recovery** ([`EthereumPublicKey::recover_from_prehash`]) gives the key that signed a
+//! 32-byte hash, from the signature and the parity of the nonce point's `y` (Ethereum
+//! transactions are authenticated this way). It runs k256 0.14's code, with the same low-S rule
+//! as verification. What it costs in gas is the caller's business: the primitive charges
+//! nothing. The `ecrecover` precompile stays revm's own (k256 0.13): Ethereum semantics accept
+//! any `s` there (D13).
 
 use std::str::FromStr;
 
@@ -47,6 +54,31 @@ impl EthereumPublicKey {
     /// Returns the compressed SEC1 bytes.
     pub fn bytes(&self) -> &[u8; PUBLIC_KEY_LENGTH] {
         &self.bytes
+    }
+
+    /// Recovers the key that signed `prehash` (the 32-byte hash that was signed, e.g. an
+    /// Ethereum transaction's signing hash) with `signature`, where `y_odd` is the parity of
+    /// the `y` coordinate of the signature's nonce point (an Ethereum `y_parity`, or `v - 27`).
+    ///
+    /// The signature is low-S by construction ([`EthereumSignature`]), as Ethereum requires of
+    /// transaction signatures since Homestead. The "x-reduced" recovery ids are never used:
+    /// Ethereum has none.
+    ///
+    /// # Errors
+    /// No point recovers (`r` is not the `x` of a curve point), or the recovered point is the
+    /// identity.
+    pub fn recover_from_prehash(
+        prehash: &[u8; 32],
+        signature: &EthereumSignature,
+        y_odd: bool,
+    ) -> Result<Self, SigVerificationError> {
+        let to_err = |e: k256::ecdsa::Error| SigVerificationError {
+            error: e.to_string(),
+        };
+        let sig = k256::ecdsa::Signature::from_slice(&signature.0).map_err(to_err)?;
+        let id = k256::ecdsa::RecoveryId::new(y_odd, false);
+        let key = VerifyingKey::recover_from_prehash(prehash, &sig, id).map_err(to_err)?;
+        Ok(Self::from(&k256::PublicKey::from(&key)))
     }
 
     fn verifying_key(&self) -> VerifyingKey {
@@ -639,5 +671,109 @@ mod tests {
         let sk = EthereumPrivateKey::generate();
         let debug = format!("{sk:?}");
         assert!(debug.contains("REDACTED") && !debug.contains(&hex::encode(sk.as_ref())));
+    }
+
+    /// The signing key and the signature of `prehash` with the parity of its nonce point.
+    fn sign_recoverable(secret: [u8; 32], prehash: &[u8; 32]) -> (EthereumSignature, bool) {
+        let signing = k256::ecdsa::SigningKey::from_bytes(&secret.into()).unwrap();
+        let (sig, id) = signing.sign_prehash_recoverable(prehash);
+        let sig = EthereumSignature::from_bytes(sig.to_bytes().into()).unwrap();
+        (sig, id.is_y_odd())
+    }
+
+    #[test]
+    fn recovery_of_key_one_is_the_generator() {
+        let secret = {
+            let mut s = [0u8; 32];
+            s[31] = 1;
+            s
+        };
+        let prehash = keccak256(b"recover me").0;
+        let (sig, odd) = sign_recoverable(secret, &prehash);
+        let recovered = EthereumPublicKey::recover_from_prehash(&prehash, &sig, odd).unwrap();
+        // 02 79BE667E F9DCBBAC 55A06295 CE870B07 029BFCDB 2DCE28D9 59F2815B 16F81798
+        assert_eq!(
+            hex::encode(recovered.bytes()),
+            "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+        );
+        assert_eq!(
+            recovered.ethereum_address().to_string(),
+            "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf"
+        );
+    }
+
+    /// The signatures the native authenticator's vectors use (secp256k1 over `keccak256(msg)`)
+    /// recover their keys, under one of the two parities.
+    #[test]
+    fn native_signatures_recover_their_keys() {
+        for byte in [1u8, 2, 7] {
+            let mut secret = [0u8; 32];
+            secret[31] = byte;
+            let sk = EthereumPrivateKey::from_bytes(secret).unwrap();
+            let msg = b"selendra native vector";
+            let sig = sk.sign(msg);
+            let prehash = keccak256(msg).0;
+            let recovered: Vec<_> = [false, true]
+                .into_iter()
+                .filter_map(|odd| EthereumPublicKey::recover_from_prehash(&prehash, &sig, odd).ok())
+                .collect();
+            assert!(recovered.contains(&sk.pub_key()), "key {byte}");
+        }
+    }
+
+    /// The wrong parity recovers another key, or none, never the signer.
+    #[test]
+    fn wrong_parity_never_recovers_the_signer() {
+        for byte in 1u8..=8 {
+            let mut secret = [0u8; 32];
+            secret[31] = byte;
+            let prehash = keccak256([byte]).0;
+            let (sig, odd) = sign_recoverable(secret, &prehash);
+            let signer = EthereumPrivateKey::from_bytes(secret).unwrap().pub_key();
+            assert_eq!(
+                EthereumPublicKey::recover_from_prehash(&prehash, &sig, odd).unwrap(),
+                signer
+            );
+            if let Ok(other) = EthereumPublicKey::recover_from_prehash(&prehash, &sig, !odd) {
+                assert_ne!(other, signer);
+            }
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn sign_then_recover(secret in proptest::array::uniform32(0u8..), prehash in proptest::array::uniform32(0u8..)) {
+            let Ok(sk) = EthereumPrivateKey::from_bytes(secret) else { return Ok(()); };
+            let (sig, odd) = sign_recoverable(secret, &prehash);
+            let recovered = EthereumPublicKey::recover_from_prehash(&prehash, &sig, odd).unwrap();
+            proptest::prop_assert_eq!(recovered, sk.pub_key());
+        }
+    }
+
+    /// `from_bytes` is the RLP authenticator's gate: high-S, zero or out-of-range `r` and `s`
+    /// never reach recovery.
+    #[test]
+    fn signature_gate_for_recovery() {
+        let (good, _) = sign_recoverable(
+            {
+                let mut s = [0u8; 32];
+                s[31] = 1;
+                s
+            },
+            &[9; 32],
+        );
+        let good = good.to_bytes();
+        let mut high = good;
+        high[32..].copy_from_slice(&negate_s(&good[32..]));
+        assert!(EthereumSignature::from_bytes(high).is_err());
+        let mut zero_r = good;
+        zero_r[..32].fill(0);
+        assert!(EthereumSignature::from_bytes(zero_r).is_err());
+        let mut zero_s = good;
+        zero_s[32..].fill(0);
+        assert!(EthereumSignature::from_bytes(zero_s).is_err());
+        let mut big_r = good;
+        big_r[..32].copy_from_slice(&N);
+        assert!(EthereumSignature::from_bytes(big_r).is_err());
     }
 }

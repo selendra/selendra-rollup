@@ -95,6 +95,10 @@ rockbound = { path = "crates/rockbound" }
 # is the newest that builds with rustc 1.93.0 (2.8 needs 1.94.1, plan D15). No default features: no
 # `std`, so no `getrandom` in the guest.
 alloy-consensus = { version = "=2.1.1", default-features = false }
+# `Decodable2718` and the access list type: the RLP authenticator (Phase 7 S5) decodes Ethereum
+# transactions with `decode_2718_exact`, so it is consensus-critical: exact pin, the version
+# `alloy-consensus` uses. No default features: no `std` (`make guest`).
+alloy-eips = { version = "=2.1.1", default-features = false }
 alloy-primitives = { version = "=1.7.3", default-features = false, features = ["tiny-keccak"] }
 # RLP of the EVM block's transactions and receipts (consensus-critical: in the header hash), the
 # version `alloy-consensus` already uses. No default features: no `std` (`make guest`).

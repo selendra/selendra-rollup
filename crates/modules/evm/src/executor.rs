@@ -37,6 +37,8 @@ pub(crate) struct Tx {
     pub(crate) gas_limit: u64,
     /// The EVM gas price (`GASPRICE`).
     pub(crate) gas_price: u128,
+    /// The chain ID the transaction names (revm checks it against the state's: a mismatch is a
+    /// validation failure).
     pub(crate) chain_id: u64,
     pub(crate) access_list: Vec<AccessListItem>,
 }
@@ -143,13 +145,15 @@ fn tx(tx: Tx) -> TxEnv {
     env
 }
 
-/// Runs `transaction` on `db` in `env`'s block at the chain ID `chain_id`.
+/// Runs `transaction` on `db` in `env`'s block, on the chain `chain_id` (the state's; the
+/// transaction's own chain ID is checked against it).
 ///
 /// `Err(Invalid)` is revm's validation failure (the journal is discarded), `Err(Custom)` a
 /// failure while running, `Err(Database)` a failed read. Otherwise the result and the final state.
 pub(crate) fn run<S, C, A>(
     db: EvmDb<'_, S, C, A>,
     env: &EvmBlockEnv,
+    chain_id: u64,
     transaction: Tx,
 ) -> Result<Run, RunError>
 where
@@ -157,7 +161,6 @@ where
     C: ChainInfo<S>,
     A: StateReader<User>,
 {
-    let chain_id = transaction.chain_id;
     let context = Context::<BlockEnv, TxEnv, CfgEnv, _, Journal<_>, ()>::new(db, spec_of(env.fork))
         .with_cfg(cfg(env, chain_id))
         .with_block(block(env))

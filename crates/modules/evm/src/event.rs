@@ -68,7 +68,7 @@ pub enum Event {
         /// The beneficiary, from the next block on.
         coinbase: EthereumAddress,
     },
-    /// An `Execute` call ran in the EVM (the EVM's own logs are S4b's).
+    /// An `Execute` or `Rlp` call ran in the EVM (the EVM's own logs are S4b's).
     Executed {
         /// The sender.
         sender: EthereumAddress,

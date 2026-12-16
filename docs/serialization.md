@@ -1044,8 +1044,29 @@ reused; they are their own number space (`AuthenticatorKind`), separate from the
 | `0` | native ed25519 | `Transaction<R, S, Ed25519CryptoSpec>` |
 | `1` | native secp256k1 (software keys) | `Transaction<R, S, EvmCryptoSpec>` |
 | `2` | reserved: EIP-712 (Phase 7) | rejected: `FatalError::UnsupportedAuthenticator` |
-| `3` | reserved: Ethereum RLP (Phase 7) | rejected: `FatalError::UnsupportedAuthenticator` |
+| `3` | Ethereum RLP (Phase 7 S5) | an EIP-2718 signed transaction; `UnsupportedAuthenticator` unless a runtime plugs `EthereumAuthenticator` (the default `NoEthereumAuthenticator`) |
 | other | none | `FatalError::DeserializationFailed` |
+
+**Ethereum RLP (tag 3, Phase 7 S5)**: the `RawTx` holds the signed EIP-2718 bytes (legacy with
+EIP-155, `0x01`, `0x02`; `0x03`, `0x04`, `0x53` and unknown types are `DeserializationFailed`).
+Stages, each charged before its work: R1 the SHA-256 of the envelope (`tx_hash`); R2
+`decode_per_byte·n`, then `hash_update + hash_per_byte·n` (the keccak of the bytes, the Ethereum
+hash), then the decode chosen by the first byte (a list header is a legacy transaction, `0x01`
+and `0x02` their types; `0x03` and `0x04` are refused undecoded, any other byte is unknown; a
+trailing byte is refused); R3 (no charge) the chain ID, then the bounds in this order: gas limit ≤ `MAX_EVM_TX_GAS`,
+value ≤ `u128::MAX`, data, access-list addresses and keys, nonce, priority fee ≤ max fee,
+`gas_limit × max_fee_per_gas` and the EVM gas charge not overflowing; R4 `hash_update +
+encode_per_byte·m`, `hash_per_byte·m` (m is the signing payload's length), then the signing hash;
+R5 `sig_verify.secp256k1 + 2·pubkey_decode.secp256k1`, then the low-S signature and the key
+recovery. The credential is `Secp256k1(recovered key)`, the uniqueness `Nonce(tx.nonce)`, `tx_hash`
+the SHA-256 of the envelope and `non_malleable_hash` the Ethereum keccak. `TxDetails`: no priority
+fee, `max_fee = gas_limit × max_fee_per_gas`, `gas_limit = gas_limit × EVM_GAS_RATIO`, no fee token,
+no sponsorship. The unregistered path refuses tag 3 after stage 1. **Replay exposure**: an RLP
+transaction binds only the chain ID (1961, the old Selendra mainnet's too), not the runtime
+commitment a native transaction signs. Every EIP-155, EIP-2930 or EIP-1559 transaction ever signed
+for chain 1961 therefore authenticates here, and each key's uniqueness nonce starts at 0, so once
+`Vm(0x…)` holds SEL anyone can replay that key's old history in nonce order (likewise between the
+devnet, testnet and mainnet); see `TODO.md` (S5 review, P7-43).
 
 The authenticator never decodes the envelope into a value: `Envelope::parse` reads the 5-byte
 header and borrows the transaction's bytes, accepting exactly what `AuthenticatorInput`'s borsh
@@ -1109,7 +1130,8 @@ sequencer pays for the checks, it is not slashed); anything else is
 
 - `DeserializationFailed`: the envelope or the transaction does not decode, or its signing
   payload does not encode to the length its encoding gives (not canonical);
-- `UnsupportedAuthenticator { tag }`: a reserved tag (`2`, `3`);
+- `UnsupportedAuthenticator { tag }`: a reserved tag (`2`), or `3` with no Ethereum authenticator plugged;
+- `InvalidChainId { expected, got }`: an RLP transaction whose chain ID is not the chain's (`got` is `None` for a legacy transaction without EIP-155; JSON `{"invalid_chain_id":{"expected":1961,"got":null}}`);
 - `InvalidRuntimeVersion { expected, got }`: the version the transaction names is not accepted
   at this height (unknown, or outside its window; `expected` is the newest version accepted, a
   version in its grace period is accepted too);
@@ -1943,9 +1965,9 @@ with the same manager twice fails `duplicate_manager`.
 
 `selendra-evm`, discriminant 15, name `evm`. `Evm<S, C: ChainInfo<S>>` holds `governance` (1),
 `fee_params` (5) and the chain info `C` (in tests `TestChainInfo`, 230), in that order. S3 is the
-skeleton: state, genesis, the admin's calls and the block hooks. Execution comes in S4, which adds
-the calls with tags `0` (`Rlp`) and `1` (`Execute`): they are reserved, and no message with
-either tag decodes now. All state is User state and provable; there is no Accessory item yet.
+skeleton: state, genesis, the admin's calls and the block hooks. Execution came after it: `Execute`
+(tag `1`, S4a) and `Rlp` (tag `0`, S5, write-only: it serializes and never decodes, see "EVM `Rlp`
+call and block leaves"). All state is User state and provable; there is no Accessory item yet.
 
 | Item | Name | Key → value |
 |---|---|---|
@@ -1993,7 +2015,7 @@ first write. Changes apply from the next block, except `UpdateCreators`, which a
 
 | Tag | Variant | Checks | Effect |
 |---|---|---|---|
-| 0 | (reserved for S5's `Rlp`) | | |
+| 0 | `Rlp(RlpTransaction)` | write-only: borsh is the tag and the signed bytes (`Vec<u8>`), JSON `{"rlp":"0x…"}`; it never decodes (only the RLP authenticator makes it) | |
 | 1 | `Execute { to, value, data, gas_limit, access_list }` | see "`Execute` (S4a)" below | runs the transaction in revm and commits its effects |
 | 2 | `ScheduleFork { fork, activate_at }` | `fork` newer than the fork in effect now (`fork_not_newer`); `activate_at` at least `MIN_FORK_LEAD` = 3,600 heights ahead (`too_early`) | replaces the pending fork |
 | 3 | `CancelFork` | a fork is pending (`no_pending_fork`) | removes it |
@@ -2146,7 +2168,7 @@ reads return `None`).
 Every `Execute` that runs (status success, revert or halt) is one transaction of the EVM block,
 with a receipt and its logs. The header's `transactions_root`, `receipts_root`, `logs_bloom` and
 `gas_used` are filled by the end hook. A validation failure (any `Err` of the call) is not in the
-block. Not in S4b: the `Rlp` call (S5), accessory blocks, receipts and indexes (S9), fees (S6).
+block. Not in S4b: accessory blocks, receipts and indexes (S9), fees (S6).
 
 **The type byte** `SELENDRA_TX_TYPE = 0x53` (ASCII `S`). EIP-2718 types are `0x00..=0x7f`;
 Ethereum uses `0x00` to `0x04` and grows upward, the known L2 types are `0x64`–`0x6a`
@@ -2230,9 +2252,26 @@ min(gas_limit, block, tx cap, affordable(R(0)))` (a binary search of at most 64 
 `largest_fitting`: `R` grows with `g`, so the predicate is monotone and `g = 0` always fits; a
 single second pass at `R(first)` could collapse to 0 when the reserve is dear: P7-36), so the
 meter can pay `gas_used × ratio + pending_cost(L) +
-event` after the run. This overhead is outside EVM gas: S5/S6 must fit it into the intrinsic gas
+event` after the run. This overhead is outside EVM gas: S6 must fit it into the intrinsic gas
 or the reservation for D1's "a 21,000-gas transfer succeeds" to hold for RLP transactions. S8: a
 precompile that emits logs must keep the lemma.
+
+### EVM `Rlp` call and block leaves (Phase 7 S5)
+
+`RlpTransaction` (type, chain ID, nonce, gas limit, fees, `to`, value, data, access list, Ethereum
+hash, signed bytes) is made only by the RLP authenticator. The call is **write-only** (M7): it
+serializes (borsh: the signed bytes; JSON: their hex) and never decodes. It has no wire form and
+only the authenticator builds it, so a native or an EIP-712 transaction cannot carry it. The call
+requires `context.uniqueness() == Nonce(tx.nonce)` (else `EvmError::Inconsistent`), runs like
+`Execute` (revm gets the transaction's own chain ID, the state's in the config, so a mismatch is
+a validation failure), and its reserve bound uses the signed bytes' length. In the EVM block the
+transaction leaf is the signed bytes themselves (an `Execute`'s is the `0x53` leaf), and the
+receipt leaf has the transaction's type byte (none for a legacy transaction).
+
+Deviations from Ethereum, the same as `Execute`'s: the data is at most `MAX_CALL_DATA_BYTES`
+(256 KiB), the access list at most `MAX_ACCESS_LIST_ADDRESSES` addresses of at most
+`MAX_ACCESS_LIST_KEYS` keys each, the gas limit at most `MAX_EVM_TX_GAS`, the value at most
+`u128::MAX` and the nonce at most `u64::MAX - 1`. A transaction beyond them is refused at R3.
 
 ## Checking
 

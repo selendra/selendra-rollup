@@ -40,11 +40,23 @@
 //! - (7) the signatures: `sig_verify[scheme] + sig_per_byte[scheme]·51` each, all charged before
 //!   any is verified.
 //!
+//! # Ethereum RLP (tag 3)
+//! An envelope with tag `3` holds an Ethereum transaction in its EIP-2718 encoding. After stage
+//! 1 (the envelope's SHA-256, as above) the dispatcher hands it to the Ethereum authenticator
+//! plugged in as the fourth parameter of [`SelendraAuthenticator`] ([`EthereumAuthenticator`];
+//! `selendra-evm`'s `RlpAuthenticator`, so this crate needs no alloy). Its stages (decode, shape
+//! and bounds, signing hash, recovery), what each charges and its hashes are in that crate's
+//! documentation and in `docs/serialization.md` ("Authenticator"). Without one
+//! ([`NoEthereumAuthenticator`], the default) tag `3` is `FatalError::UnsupportedAuthenticator`.
+//! The unregistered path (a forced registration) refuses tag `3` after stage 1's hash
+//! (`InvalidAuthenticationDiscriminant`).
+//!
 //! A gas failure is `AuthenticationError::OutOfGas` (and poisons the pre-execution phase);
 //! anything else is `AuthenticationError::FatalError`. Encodings and the stages are in
 //! `docs/serialization.md` ("Authenticator").
 
 mod envelope;
+mod ethereum;
 mod native;
 
 #[cfg(test)]
@@ -54,6 +66,7 @@ pub use envelope::{
     AuthenticatorInput, AuthenticatorKind, ENVELOPE_HEADER_LEN, EncodeTransactionError, Envelope,
     EnvelopeError,
 };
+pub use ethereum::{EthereumAuthenticator, NoEthereumAuthenticator};
 pub use native::SelendraAuthenticator;
 
 use crate::transaction::VersionTable;

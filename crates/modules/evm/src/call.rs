@@ -11,18 +11,18 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AccessListItem, CallData, CreationPolicy, Event, Evm, EvmError, EvmFork,
     MAX_ACCESS_LIST_ADDRESSES, MAX_CODE_SIZE_LIMIT, MIN_CODE_SIZE_LIMIT, MIN_FORK_LEAD,
+    RlpTransaction,
 };
 
 /// The most addresses one `UpdateCreators` call adds, and the most it removes.
 pub const MAX_CREATOR_UPDATES: usize = 32;
 
-/// The module's calls. Tags are explicit (pinned by a known-answer test): `1` `Execute`, `2`
-/// `ScheduleFork`, `3` `CancelFork`, `4` `SetCreationPolicy`, `5` `UpdateCreators`, `6`
-/// `SetMaxCodeSize`, `7` `SetCoinbase`.
+/// The module's calls. Tags are explicit (pinned by a known-answer test): `0` `Rlp`, `1`
+/// `Execute`, `2` `ScheduleFork`, `3` `CancelFork`, `4` `SetCreationPolicy`, `5`
+/// `UpdateCreators`, `6` `SetMaxCodeSize`, `7` `SetCoinbase`.
 ///
-/// **Tag `0` is reserved** for Phase 7 S5's `Rlp` call (not declared yet: a message with it does
-/// not decode). Every call but `Execute` is the governance admin's only (`ensure_admin`,
-/// checked first), and every check comes before the first write.
+/// Every call but `Execute` and `Rlp` is the governance admin's only (`ensure_admin`, checked
+/// first), and every check comes before the first write.
 #[derive(
     Debug,
     Clone,
@@ -40,6 +40,19 @@ pub const MAX_CREATOR_UPDATES: usize = 32;
 #[borsh(use_discriminant = true)]
 #[repr(u8)]
 pub enum CallMessage {
+    /// Runs a signed Ethereum transaction (legacy with EIP-155, EIP-2930 or EIP-1559) that the
+    /// RLP authenticator (envelope tag `3`) authenticated: the sender is the recovered key's
+    /// `0x…` account and the nonce is the transaction's. It runs as an `Execute` of the same
+    /// recipient, value, data, gas limit and access list does (the crate documentation), and
+    /// is in the EVM block as its signed bytes, with a receipt of its type. Fees are S6's.
+    ///
+    /// **Only the RLP authenticator makes this call** (M7): it has **no wire form to decode**.
+    /// Its borsh and JSON decoders always fail, so a native transaction (tag 0 or 1), and an
+    /// EIP-712 one later, cannot carry it: its call does not decode
+    /// (`FatalError::DeserializationFailed`). The encoding is write-only: borsh is tag `0`
+    /// and the signed bytes (a `u32` little-endian length, then the bytes), JSON `{"rlp":
+    /// "0x…"}`.
+    Rlp(RlpTransaction) = 0,
     /// Runs one EVM transaction as the sender (a `0x…` account, D10): a call to `to`, or a
     /// contract creation if `to` is `None`. Not signed as an Ethereum transaction: the Selendra
     /// transaction that carries it is. The sender's nonce for the EVM is the transaction's

@@ -21,9 +21,13 @@ pub enum AuthenticatorKind {
     /// A native transaction signed with secp256k1 (`Transaction<R, S, EvmCryptoSpec>`;
     /// software keys only).
     Secp256k1 = 1,
-    /// Reserved: an EIP-712 typed-data transaction (Phase 7).
+    /// Reserved: an EIP-712 typed-data transaction (Phase 7 S7).
     Eip712 = 2,
-    /// Reserved: an Ethereum RLP transaction (Phase 7).
+    /// An Ethereum transaction in its EIP-2718 encoding (legacy with EIP-155, EIP-2930 or
+    /// EIP-1559), signed with secp256k1. Read by the Ethereum authenticator plugged into
+    /// [`SelendraAuthenticator`](super::SelendraAuthenticator) ([`EthereumAuthenticator`]).
+    ///
+    /// [`EthereumAuthenticator`]: super::EthereumAuthenticator
     EthereumRlp = 3,
 }
 
@@ -44,10 +48,11 @@ impl AuthenticatorKind {
         }
     }
 
-    /// Whether the authenticator is enabled: the native ones. The reserved tags are rejected
-    /// (`FatalError::UnsupportedAuthenticator`) until Phase 7.
+    /// Whether the authenticator is enabled: the native ones and the Ethereum RLP one. The
+    /// reserved tag (`2`, EIP-712) is rejected (`FatalError::UnsupportedAuthenticator`) until
+    /// Phase 7 S7.
     pub const fn is_enabled(self) -> bool {
-        matches!(self, Self::Ed25519 | Self::Secp256k1)
+        matches!(self, Self::Ed25519 | Self::Secp256k1 | Self::EthereumRlp)
     }
 
     /// The signature scheme of a native authenticator's transactions (`None` for the reserved
@@ -61,14 +66,15 @@ impl AuthenticatorKind {
     }
 }
 
-/// What a [`FullyBakedTx`]'s data holds for the native authenticator: the envelope tag
+/// What a [`FullyBakedTx`]'s data holds for the authenticator: the envelope tag
 /// ([`AuthenticatorKind`]), then the transaction ([`RawTx`]: a `u32` LE length, at most
 /// `MAX_RAW_TX_SIZE`, and the bytes). Nothing may follow.
 ///
-/// borsh: exactly that (tag `0` = `Ed25519`, `1` = `Secp256k1`; `2` and `3` are reserved and do
-/// not decode). A consensus type. The authenticator never decodes it into a value (that would
-/// copy the transaction before any gas is charged, P5-37): it reads it in place with
-/// [`Envelope::parse`], which accepts exactly the bytes this type's decoder accepts.
+/// borsh: exactly that (tag `0` = `Ed25519`, `1` = `Secp256k1`, `3` = `EthereumRlp`, whose bytes
+/// are an EIP-2718 transaction; `2` is reserved and does not decode). A consensus type. The
+/// authenticator never decodes it into a value (that would copy the transaction before any gas
+/// is charged, P5-37): it reads it in place with [`Envelope::parse`], which accepts exactly the
+/// bytes this type's decoder accepts.
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, ConsensusType)]
 #[borsh(use_discriminant = true)]
 #[repr(u8)]
@@ -77,6 +83,8 @@ pub enum AuthenticatorInput {
     Ed25519(RawTx) = 0,
     /// A native secp256k1 transaction.
     Secp256k1(RawTx) = 1,
+    /// An Ethereum transaction: its EIP-2718 bytes (the signed transaction as a wallet sends it).
+    EthereumRlp(RawTx) = 3,
 }
 
 /// What `#[derive(BorshDeserialize)]` generates (the tag, then the variant's `RawTx`; another
@@ -89,6 +97,7 @@ impl BorshDeserialize for AuthenticatorInput {
         match u8::deserialize_reader(reader)? {
             0 => RawTx::deserialize_reader(reader).map(Self::Ed25519),
             1 => RawTx::deserialize_reader(reader).map(Self::Secp256k1),
+            3 => RawTx::deserialize_reader(reader).map(Self::EthereumRlp),
             tag => Err(borsh::io::Error::new(
                 borsh::io::ErrorKind::InvalidData,
                 format!("Unexpected variant tag: {tag:?}"),
@@ -131,18 +140,19 @@ impl AuthenticatorInput {
         match self {
             Self::Ed25519(_) => AuthenticatorKind::Ed25519,
             Self::Secp256k1(_) => AuthenticatorKind::Secp256k1,
+            Self::EthereumRlp(_) => AuthenticatorKind::EthereumRlp,
         }
     }
 
     /// The transaction.
     pub const fn raw_tx(&self) -> &RawTx {
         match self {
-            Self::Ed25519(raw) | Self::Secp256k1(raw) => raw,
+            Self::Ed25519(raw) | Self::Secp256k1(raw) | Self::EthereumRlp(raw) => raw,
         }
     }
 
     /// The envelope's bytes: the tag, the `u32` LE length, the transaction (its borsh
-    /// encoding).
+    /// encoding; for tag `3` its EIP-2718 bytes).
     pub fn to_bytes(&self) -> Vec<u8> {
         let raw = self.raw_tx().as_bytes();
         let mut bytes = Vec::with_capacity(ENVELOPE_HEADER_LEN + raw.len());
@@ -179,7 +189,7 @@ pub enum EnvelopeError {
         /// The tag.
         tag: u8,
     },
-    /// A tag reserved for an authenticator that is not enabled (EIP-712, Ethereum RLP).
+    /// A tag reserved for an authenticator that is not enabled (EIP-712).
     #[error("envelope tag {tag} is reserved for an authenticator that is not enabled")]
     Reserved {
         /// The tag.

@@ -26,6 +26,7 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 postcard = { workspace = true }
+proptest = { workspace = true }
 selendra-primitives = { path = ".", features = ["native", "test-counters"] }
 # Only to check at compile time that the crypto specs hash with the state hasher (`StateHasher`).
 # `native`: this crate's own dev-dependency above turns on `selendra-interface/native`.

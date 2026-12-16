@@ -178,11 +178,25 @@ impl SelendraTransaction<'_> {
     }
 }
 
-/// The receipt leaf of one transaction and its logs bloom: `0x53 || rlp([status,
+/// The receipt leaf of one `Execute` transaction and its logs bloom (the unit tests' shorthand
+/// for [`receipt_leaf_typed`] with the Selendra type): `0x53 || rlp([status,
 /// cumulative_gas_used, logs_bloom, logs])`, exactly alloy's `ReceiptWithBloom<Receipt<Log>>`
 /// RLP (`rlp_encode_with_bloom`) behind the type byte. The status is `1` for `success` and `0`
 /// otherwise; `logs` are `[address, [topics], data]` in the order given.
+#[cfg(test)]
 pub(crate) fn receipt_leaf(
+    success: bool,
+    cumulative_gas_used: u64,
+    logs: &[Log],
+) -> (Vec<u8>, Bloom) {
+    receipt_leaf_typed(Some(SELENDRA_TX_TYPE), success, cumulative_gas_used, logs)
+}
+
+/// The receipt leaf of one transaction of type byte `tx_type` (`None`: a legacy transaction's
+/// receipt, which has no type byte: `rlp([status, cumulative_gas_used, logs_bloom, logs])`) and
+/// its logs bloom. [`receipt_leaf`] is the `Execute` transaction's (`Some(0x53)`).
+pub(crate) fn receipt_leaf_typed(
+    tx_type: Option<u8>,
     success: bool,
     cumulative_gas_used: u64,
     logs: &[Log],
@@ -195,7 +209,9 @@ pub(crate) fn receipt_leaf(
     let bloom = receipt.bloom_slow();
     let mut leaf =
         Vec::with_capacity(1usize.saturating_add(receipt.rlp_encoded_length_with_bloom(&bloom)));
-    leaf.put_u8(SELENDRA_TX_TYPE);
+    if let Some(tx_type) = tx_type {
+        leaf.put_u8(tx_type);
+    }
     receipt.rlp_encode_with_bloom(&bloom, &mut leaf);
     (leaf, bloom)
 }

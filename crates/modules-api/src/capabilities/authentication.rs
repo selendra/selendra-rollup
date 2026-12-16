@@ -78,16 +78,30 @@ pub enum FatalError {
         /// The version the transaction was signed for.
         got: u32,
     },
-    /// An envelope tag reserved for an authenticator not enabled yet (EIP-712 `2`, Ethereum
-    /// RLP `3`: Phase 7).
+    /// An envelope tag with no authenticator enabled: the reserved EIP-712 tag `2` (Phase 7), or
+    /// `3` when no Ethereum authenticator is plugged in.
     #[error("envelope tag {tag} is reserved for an authenticator that is not enabled")]
     UnsupportedAuthenticator {
         /// The envelope tag.
         tag: u8,
     },
+    /// The transaction was signed for another chain: `got` is its chain ID (`None`: a legacy
+    /// Ethereum transaction without EIP-155, which signs none), `expected` the chain's. In JSON:
+    /// `{"invalid_chain_id": {"expected": 1961, "got": null}}`.
+    #[error("invalid chain ID: expected {expected}, got {}", display_chain_id(*got))]
+    InvalidChainId {
+        /// The chain's ID.
+        expected: u64,
+        /// The transaction's, if it signs one.
+        got: Option<u64>,
+    },
     /// Any other fatal error.
     #[error("{0}")]
     Other(String),
+}
+
+fn display_chain_id(id: Option<u64>) -> String {
+    id.map_or_else(|| "none (no EIP-155)".to_string(), |id| id.to_string())
 }
 
 /// Why authentication failed.

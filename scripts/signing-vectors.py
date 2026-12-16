@@ -37,6 +37,15 @@ Formats (`--format`):
       python3 scripts/signing-vectors.py > /tmp/constants.rs
   (`--compare FILE` checks a `vectors.rs` against the output instead.)
 
+`--rlp` prints (or, with `--compare`, checks) the Ethereum RLP vectors instead, for
+`crates/modules/evm/tests/rlp_vectors.rs` (Phase 7 S5): EIP-155 legacy, EIP-2930 and EIP-1559
+transactions at chain ID 1961 signed by secp256k1 keys 1 and 2 (RLP written out by hand, the
+script's keccak256 and RFC 6979 ECDSA, low-S, with the signature's y-parity). Before printing,
+the RLP section reproduces EIP-155's published example (signing hash, sender and signed
+transaction) and checks every vector's sender by public-key recovery:
+
+      python3 scripts/signing-vectors.py --rlp > crates/modules/evm/tests/rlp_vectors.rs
+
 OpenSSL 3.5 cross-check (run by hand, `$MSG` the signing bytes in hex, `$SK` a PEM key; the
 script prints the hex to feed in, and `--openssl` runs the commands itself):
 
@@ -504,6 +513,227 @@ def build(fmt):
 
 
 # --------------------------------------------------------------------------------------
+# Ethereum transactions: RLP, signing hashes, recovery (Phase 7 S5)
+# --------------------------------------------------------------------------------------
+
+
+def rlp(item):
+    """RLP of `bytes`, a non-negative `int` (big-endian, no leading zeros, 0 is empty) or a
+    list of items."""
+    if isinstance(item, int):
+        item = item.to_bytes((item.bit_length() + 7) // 8, "big")
+    if isinstance(item, (bytes, bytearray)):
+        item = bytes(item)
+        if len(item) == 1 and item[0] < 0x80:
+            return item
+        return _rlp_header(0x80, len(item)) + item
+    body = b"".join(rlp(i) for i in item)
+    return _rlp_header(0xC0, len(body)) + body
+
+
+def _rlp_header(base, length):
+    if length < 56:
+        return bytes([base + length])
+    size = length.to_bytes((length.bit_length() + 7) // 8, "big")
+    return bytes([base + 55 + len(size)]) + size
+
+
+def secp_sign_recoverable(secret_int, digest):
+    """Low-S ECDSA over a 32-byte digest, with the y-parity of the nonce point (flipped with
+    `s`): returns `(r, s, parity)`."""
+    k = rfc6979_k(secret_int, digest)
+    R = _k_mul(k, K_G)
+    r = R[0] % K_N
+    assert R[0] < K_N, "x-reduced recovery ids do not exist in Ethereum"
+    s = pow(k, K_N - 2, K_N) * (int.from_bytes(digest, "big") + r * secret_int) % K_N
+    parity = R[1] & 1
+    if s > K_N // 2:
+        s, parity = K_N - s, parity ^ 1
+    return r, s, parity
+
+
+def secp_recover(digest, r, s, parity):
+    """The address (20 bytes) of the key that signed `digest`: `Q = r^-1 (s·R - z·G)`."""
+    x = r
+    y2 = (pow(x, 3, K_P) + 7) % K_P
+    y = pow(y2, (K_P + 1) // 4, K_P)
+    assert y * y % K_P == y2
+    if y & 1 != parity:
+        y = K_P - y
+    z = int.from_bytes(digest, "big")
+    r_inv = pow(r, K_N - 2, K_N)
+    Q = _k_mul(r_inv, _k_add(_k_mul(s, (x, y)), _k_mul((K_N - z) % K_N, K_G)))
+    return keccak256(Q[0].to_bytes(32, "big") + Q[1].to_bytes(32, "big"))[12:]
+
+
+def eth_sign(secret, tx, chain_id):
+    """Signs the Ethereum transaction `tx` (a dict) and returns a dict with `signed` (the
+    EIP-2718 bytes), `hash`, `signing_hash`, `r`, `s`, `parity` and `sender`.
+
+    Keys: `type` (`legacy`, `2930`, `1559`), `nonce`, `gas_limit`, `to` (20 bytes or `b""`),
+    `value`, `data`, and `gas_price` (legacy, 2930) or `max_fee` and `max_priority` (1559);
+    `access_list` is a list of `(address, [32-byte key])` (2930, 1559).
+    """
+    kind = tx["type"]
+    to, value, data = tx["to"], tx["value"], tx["data"]
+    access = [[a, list(keys)] for a, keys in tx.get("access_list", [])]
+    if kind == "legacy":
+        base = [tx["nonce"], tx["gas_price"], tx["gas_limit"], to, value, data]
+        signing = rlp(base + [chain_id, 0, 0])
+    elif kind == "2930":
+        base = [chain_id, tx["nonce"], tx["gas_price"], tx["gas_limit"], to, value, data, access]
+        signing = b"\x01" + rlp(base)
+    else:
+        base = [chain_id, tx["nonce"], tx["max_priority"], tx["max_fee"], tx["gas_limit"],
+                to, value, data, access]  # fmt: skip
+        signing = b"\x02" + rlp(base)
+    signing_hash = keccak256(signing)
+    r, s, parity = secp_sign_recoverable(secret, signing_hash)
+    if kind == "legacy":
+        signed = rlp(base + [35 + 2 * chain_id + parity, r, s])
+    else:
+        signed = bytes([1 if kind == "2930" else 2]) + rlp(base + [parity, r, s])
+    sender = secp_recover(signing_hash, r, s, parity)
+    assert sender == secp_eth_address(secret), "recovery disagrees with the key's address"
+    return {
+        "signed": signed, "hash": keccak256(signed), "signing_hash": signing_hash,
+        "r": r.to_bytes(32, "big"), "s": s.to_bytes(32, "big"), "parity": parity,
+        "sender": sender,
+    }  # fmt: skip
+
+
+def eip155_self_check():
+    """EIP-155's published example (chain ID 1, key 0x46…46, nonce 9, 20 gwei, 21,000 gas, to
+    0x35…35, 10^18 wei). Hash and sender must match; the signed bytes are expected to as well
+    (RFC 6979 nonces), and a mismatch is reported on stderr."""
+    secret = int.from_bytes(b"\x46" * 32, "big")
+    tx = {"type": "legacy", "nonce": 9, "gas_price": 20 * 10**9, "gas_limit": 21000,
+          "to": b"\x35" * 20, "value": 10**18, "data": b""}  # fmt: skip
+    got = eth_sign(secret, tx, 1)
+    assert got["signing_hash"].hex() == (
+        "daf5a779ae972f972197303d7b574746c7ef83eadac0f2791ad23db92e4c8e53"
+    ), "EIP-155 signing hash"
+    assert got["sender"].hex() == "9d8a62f656a8d1615c1294fd71e9cfb3e4855a4f", "EIP-155 sender"
+    published = bytes.fromhex(
+        "f86c098504a817c800825208943535353535353535353535353535353535353535880de0b6b3a76400008025a0"
+        "28ef61340bd939bc2195fe537567866003e1a15d3c71ff63e1590620aa636276"
+        "a067cbe9d8997f761aecb703304b3800ccf555c9f3dc64214b297fb1966a3b6d83"
+    )
+    # The published signature, recovered, is the same sender (any valid signature recovers).
+    r = int("28ef61340bd939bc2195fe537567866003e1a15d3c71ff63e1590620aa636276", 16)
+    s = int("67cbe9d8997f761aecb703304b3800ccf555c9f3dc64214b297fb1966a3b6d83", 16)
+    assert secp_recover(got["signing_hash"], r, s, 0).hex() == got["sender"].hex()
+    if got["signed"] == published:
+        print("EIP-155 self-check: signed bytes reproduce the published transaction", file=sys.stderr)
+    else:
+        print("EIP-155 self-check: hash and sender match, signed bytes DIFFER from the published "
+              f"transaction (got {got['signed'].hex()})", file=sys.stderr)  # fmt: skip
+    return got["signed"] == published
+
+
+RLP_CHAIN_ID = 1961
+MAX_EVM_TX_GAS = 2**24
+
+
+def rlp_cases():
+    """The vectors: `(name, key, transaction)`. The tests (`tests/rlp_auth.rs`) hold the same
+    parameters, in the same order."""
+    to_a, to_b = b"\x22" * 20, bytes.fromhex("00" * 19 + "bb")
+    access = [(b"\x33" * 20, [b"\x00" * 31 + b"\x01", b"\x00" * 31 + b"\x02"]), (b"\x44" * 20, [])]
+    init_code = bytes.fromhex("6080604052600a600c600039600a6000f3fe602a60005260206000f3")
+    call_data = bytes.fromhex("a9059cbb") + b"\x00" * 12 + b"\x55" * 20 + b"\x00" * 31 + b"\x07"
+    gwei = 10**9
+    return [
+        ("legacy_transfer", 1, {"type": "legacy", "nonce": 0, "gas_price": gwei, "gas_limit": 21000,
+                                "to": to_a, "value": 10**18, "data": b""}),
+        ("eip2930_transfer", 2, {"type": "2930", "nonce": 3, "gas_price": 2 * gwei, "gas_limit": 21000,
+                                 "to": to_a, "value": 12345, "data": b""}),
+        ("eip1559_transfer", 1, {"type": "1559", "nonce": 1, "max_fee": 3 * gwei,
+                                 "max_priority": gwei, "gas_limit": 21000, "to": to_b,
+                                 "value": 10**18, "data": b""}),
+        ("legacy_call", 2, {"type": "legacy", "nonce": 5, "gas_price": gwei, "gas_limit": 100000,
+                            "to": to_b, "value": 0, "data": call_data}),
+        ("eip2930_call", 1, {"type": "2930", "nonce": 2, "gas_price": gwei, "gas_limit": 200000,
+                             "to": to_b, "value": 0, "data": call_data, "access_list": access}),
+        ("eip1559_call", 2, {"type": "1559", "nonce": 9, "max_fee": 5 * gwei,
+                             "max_priority": 2 * gwei, "gas_limit": 200000, "to": to_a,
+                             "value": 1, "data": call_data, "access_list": access}),
+        ("eip1559_creation", 1, {"type": "1559", "nonce": 7, "max_fee": 2 * gwei,
+                                 "max_priority": gwei, "gas_limit": 300000, "to": b"",
+                                 "value": 0, "data": init_code, "access_list": []}),
+        ("legacy_creation", 2, {"type": "legacy", "nonce": 4, "gas_price": gwei, "gas_limit": 300000,
+                                "to": b"", "value": 0, "data": init_code}),
+        ("eip1559_edges", 1, {"type": "1559", "nonce": 2**64 - 2, "max_fee": gwei, "max_priority": 0,
+                              "gas_limit": MAX_EVM_TX_GAS, "to": to_a, "value": 2**128 - 1,
+                              "data": b"", "access_list": []}),
+        ("legacy_edges", 2, {"type": "legacy", "nonce": 2**64 - 2, "gas_price": 2**64,
+                             "gas_limit": MAX_EVM_TX_GAS, "to": to_b, "value": 2**128 - 1,
+                             "data": b""}),
+    ]  # fmt: skip
+
+
+def build_rlp():
+    """Returns `{name: [(constant, bytes)]}` in order."""
+    eip155_self_check()
+    mods = {}
+    for name, key, tx in rlp_cases():
+        got = eth_sign(key, tx, RLP_CHAIN_ID)
+        mods[name] = [
+            ("SIGNED", got["signed"]),
+            ("HASH", got["hash"]),
+            ("SIGNING_HASH", got["signing_hash"]),
+            ("R", got["r"]),
+            ("S", got["s"]),
+            ("Y_PARITY", bytes([got["parity"]])),
+            ("SENDER", got["sender"]),
+        ]
+    return mods
+
+
+def render_rlp(mods):
+    out = [
+        "//! Signing known-answer vectors for Ethereum transactions (Phase 7 S5), generated by",
+        "//! `scripts/signing-vectors.py --rlp` independently of the Rust crates: RLP written out by",
+        "//! hand, the script's keccak256 and RFC 6979 ECDSA (low-S), the y-parity from the signing,",
+        "//! the sender by public-key recovery. The script first reproduces EIP-155's published",
+        "//! example. Chain ID 1961, secp256k1 keys `1` and `2`. The parameters of each vector are in",
+        "//! `tests/common/eth.rs` (`vector_params()`, in this order).",
+        "",
+        "#![allow(dead_code)]",
+        "",
+    ]
+    for name, consts in mods.items():
+        out.append(f"pub mod {name} {{")
+        for const, val in consts:
+            hx = val.hex()
+            head = f"    pub const {const}: &str ="
+            if len(head) + len(hx) + 4 <= 100:
+                out.append(f'{head} "{hx}";')
+            elif 8 + len(hx) + 3 <= 100:
+                out.append(head)
+                out.append(f'        "{hx}";')
+            else:
+                out.append(head + ' "\\')
+                chunks = [hx[i : i + 80] for i in range(0, len(hx), 80)]
+                for i, c in enumerate(chunks):
+                    out.append(f"        {c}" + ('";' if i == len(chunks) - 1 else "\\"))
+        out.append("}")
+        out.append("")
+    return "\n".join(out).rstrip("\n") + "\n"
+
+
+def compare_rlp(mods, text):
+    want = parse_rs(text)
+    ok = True
+    for name, consts in mods.items():
+        for const, val in consts:
+            match = want.get(name, {}).get(const) == val.hex()
+            ok &= match
+            print(f"{'ok      ' if match else 'MISMATCH'} {name}::{const}")
+    return ok
+
+
+# --------------------------------------------------------------------------------------
 # Output, comparison, OpenSSL
 # --------------------------------------------------------------------------------------
 
@@ -649,10 +879,18 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--format", choices=["current", "new"], default="new")
     ap.add_argument("--compare", metavar="FILE", help="compare with a vectors.rs ('-' = stdin)")
+    ap.add_argument("--rlp", action="store_true", help="the Ethereum RLP vectors (Phase 7 S5)")
     ap.add_argument("--openssl", action="store_true", help="also reproduce the signatures with openssl")
     args = ap.parse_args()
     self_check()
     print("self-check passed", file=sys.stderr)
+    if args.rlp:
+        rlp_mods = build_rlp()
+        if args.compare:
+            text = sys.stdin.read() if args.compare == "-" else open(args.compare).read()
+            sys.exit(0 if compare_rlp(rlp_mods, text) else 1)
+        print(render_rlp(rlp_mods), end="")
+        sys.exit(0)
     mods = build(args.format)
     ok = True
     if args.compare:
