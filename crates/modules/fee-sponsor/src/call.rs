@@ -30,7 +30,8 @@ use crate::{
 /// cap allows (none with a cap of 0), in Operator mode the operator earns the unburned base
 /// share of every sponsored fee. A manager can resume a
 /// sponsorship the owner paused; `SetManagers` is what stops a manager. Targets are `CallTarget::Module`, which is
-/// module-wide: a module that dispatches nested calls must not be listed.
+/// module-wide (a module that dispatches nested calls must not be listed), or `CallTarget::Contract`,
+/// one EVM contract's address.
 #[derive(
     Debug,
     Clone,

@@ -13,6 +13,7 @@ use selendra_modules_api::test_utils::{
     assert_call_tags, assert_consensus_roundtrip, assert_module_layout,
 };
 use selendra_modules_api::{CallTarget, ErrorDetail, PriorityFeeBips, SponsorshipId, StateItem};
+use selendra_primitives::EthereumAddress;
 
 /// Discriminant 12, name `fee_sponsor`, seven state items, holding the bank (2) and fee tokens
 /// (11).
@@ -306,6 +307,53 @@ fn key_string_forms() {
     ] {
         assert!(bad.parse::<SponsorshipTargetKey>().is_err(), "{bad}");
     }
+    // A contract target: `{id}/contract:0x` and the 40 lowercase hex digits.
+    let contract =
+        SponsorshipTargetKey::new(id, CallTarget::Contract(EthereumAddress::new([0xab; 20])));
+    let lower = "0xabababababababababababababababababababab";
+    assert_eq!(contract.to_string(), format!("{id}/contract:{lower}"));
+    // Accepted: the written form, all uppercase, a valid EIP-55 checksum.
+    for accepted in [
+        lower,
+        "0xABABABABABABABABABABABABABABABABABABABAB",
+        "0xABaBaBaBABabABabAbAbABAbABabababaBaBABaB",
+    ] {
+        assert_eq!(
+            format!("{id}/contract:{accepted}")
+                .parse::<SponsorshipTargetKey>()
+                .unwrap(),
+            contract,
+            "{accepted}"
+        );
+    }
+    // Refused: no `0x`, short, long, non-hex, a wrong checksum, empty, a module's number, no kind.
+    for bad in [
+        "abababababababababababababababababababab",
+        "0xababababababababababababababababababab",
+        "0xabababababababababababababababababababab00",
+        "0xzzabababababababababababababababababababab",
+        "0xabaBaBaBABabABabAbAbABAbABabababaBaBABaB",
+        "",
+        "0x",
+        "6",
+    ] {
+        assert!(
+            format!("{id}/contract:{bad}")
+                .parse::<SponsorshipTargetKey>()
+                .is_err(),
+            "{bad}"
+        );
+    }
+    assert!(
+        format!("{id}/0xabababababababababababababababababababab")
+            .parse::<SponsorshipTargetKey>()
+            .is_err()
+    );
+    assert!(
+        format!("{id}/contract")
+            .parse::<SponsorshipTargetKey>()
+            .is_err()
+    );
     assert!(
         format!("{id}/nope")
             .parse::<SponsorshipAccountKey<S>>()
@@ -316,6 +364,11 @@ fn key_string_forms() {
     let mut bytes = id.as_bytes().to_vec();
     bytes.extend([0, 5]);
     assert_eq!(borsh::to_vec(&target).unwrap(), bytes);
+    let mut bytes = id.as_bytes().to_vec();
+    bytes.push(1);
+    bytes.extend([0xab; 20]);
+    assert_eq!(borsh::to_vec(&contract).unwrap(), bytes);
+    assert_consensus_roundtrip(&contract);
     assert_consensus_roundtrip(&account);
     assert_consensus_roundtrip(&target);
 }

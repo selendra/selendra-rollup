@@ -23,7 +23,13 @@
 //!   [`FatalError::InvalidChainId`]), then Selendra's bounds in this order, each a
 //!   [`FatalError::Other`] with the `Display` of an [`RlpTxError`]: the gas limit, the value,
 //!   the data, the access list's addresses, each entry's keys, the nonce, the priority fee
-//!   against the max fee, the product `gas_limit × max_fee_per_gas`, the EVM gas charge;
+//!   against the max fee, the product `gas_limit × max_fee_per_gas`, the EVM gas charge, and last
+//!   the gas limit against the authentication's own gas
+//!   ([`RlpTxError::GasLimitBelowAuthenticationGas`]): `gas_limit × EVM_GAS_RATIO[d]` must be at
+//!   least [`authentication_gas`] (stage 1, R2, R4 and R5, computed statically from the envelope's
+//!   length, `n`, `m` and the schedule: a static check like Ethereum's intrinsic-gas check, which
+//!   the sequencer can run). It is refused here, so a refused transaction is not charged R4 and R5.
+//!   With it the pre-execution charge to the transaction's meter can always be paid in gas;
 //! - **R4, signing hash**: `m` is the length of the signing payload (alloy's
 //!   `payload_len_for_signature`, no encoding before the charge): `encode_per_byte·m +
 //!   hash_update`, then `hash_per_byte·m`; then the signing hash;
@@ -37,13 +43,27 @@
 //! SHA-256 and the non-malleable hash is the Ethereum hash (nobody can change it: low-S, canonical
 //! RLP, and uniqueness is by nonce anyway), the credential is the recovered `secp256k1` key
 //! (the same credential id and default address as a native tag-1 transaction of that key: they
-//! share one nonce sequence, D4), and the details are `TxDetails` of S5: no tip, `max_fee =
-//! gas_limit × max_fee_per_gas`, the gas limit `gas_limit × EVM_GAS_RATIO[d]`, SEL, no
-//! sponsorship, the primary runtime version. The call is [`CallMessage::Rlp`].
+//! share one nonce sequence, D4), and the details are `TxDetails`:
+//! - the tip is the D6 one: `max_priority_fee_bips = `[`priority_fee_bips`]`(base, max_fee_per_gas,
+//!   max_priority_fee_per_gas)`, with `base` the EVM base fee at the meter's gas price
+//!   (`evm_base_fee(price, EVM_GAS_RATIO)`; a legacy or EIP-2930 transaction's two fields are its
+//!   gas price, an overflowing base fee gives no tip). It is constant work, so it is not charged;
+//! - `max_fee = gas_limit × max_fee_per_gas`, the gas limit `gas_limit × EVM_GAS_RATIO[d]`, SEL,
+//!   no fee sponsorship (an Ethereum transaction is always paid by its sender: Phase 7's D7
+//!   decision, there is no automatic matching of a sponsorship), the primary runtime version.
 //!
-//! The authenticator reads no state. It is the same code in the native and the guest builds;
-//! only [`decode_rlp`](EthereumAuthenticator::decode_rlp) (no charge, no recovery) is
-//! node-only.
+//! The call is [`CallMessage::Rlp`].
+//!
+//! **The base-fee check (D6)** is not made here: a `max_fee_per_gas` below the base fee is not
+//! refused at authentication, because the price at execution need not be the one the sequencer
+//! saw, so the sequencer must not be slashed for it. The fee enforcer refuses it when it reserves
+//! (`GasLimitAboveMaxFee`): the gas limit `gl × EVM_GAS_RATIO` at the meter's price is worth
+//! `gl × base`, and the reserved `max_fee` is `gl × max_fee_per_gas`, so the check
+//! `gl × base ≤ gl × max_fee_per_gas` is exactly `base ≤ max_fee_per_gas`.
+//!
+//! The authenticator reads no state (the price is the meter's). It is the same code in the
+//! native and the guest builds; only [`decode_rlp`](EthereumAuthenticator::decode_rlp) (no
+//! charge, no recovery) is node-only.
 
 use alloy_consensus::transaction::RlpEcdsaDecodableTx as _;
 use alloy_consensus::transaction::Transaction as _;
@@ -56,7 +76,9 @@ use selendra_modules_api::capabilities::{
     AuthenticationError, AuthenticationOutput, AuthenticatorState, FatalError,
 };
 use selendra_modules_api::transaction::{AuthorizationData, UniquenessData};
-use selendra_modules_api::{Amount, Credential, PriorityFeeBips, Spec, TxDetails, TxStateError};
+use selendra_modules_api::{
+    Amount, Credential, GasArray, PriorityFeeBips, Spec, TxDetails, TxStateError,
+};
 use selendra_primitives::EthereumAddress;
 use selendra_primitives::crypto::{EthereumPublicKey, EthereumSignature};
 use selendra_state::metered::StateGas;
@@ -65,7 +87,7 @@ use crate::types::RlpParts;
 use crate::{
     AccessListItem, CallData, CallMessage, EVM_GAS_RATIO, EthereumTxType, EvmHash,
     MAX_ACCESS_LIST_ADDRESSES, MAX_ACCESS_LIST_KEYS, MAX_CALL_DATA_BYTES, MAX_EVM_TX_GAS,
-    RlpTransaction, Word, evm_gas_charge,
+    RlpTransaction, Word, evm_base_fee, evm_gas_charge, priority_fee_bips,
 };
 
 /// Why an Ethereum transaction is refused for one of Selendra's bounds (R3). Each is a
@@ -151,6 +173,84 @@ pub enum RlpTxError {
         /// The signed gas limit.
         gas_limit: u64,
     },
+    /// The gas limit, at [`EVM_GAS_RATIO`], is below the gas the transaction's own
+    /// authentication uses ([`authentication_gas`]): it could never pay for it. A static check,
+    /// like Ethereum's intrinsic-gas check: the sequencer can run it from the bytes.
+    #[error(
+        "the gas limit {gas_limit} is below the gas the authentication needs, {needed:?} per \
+         dimension at the EVM gas ratio"
+    )]
+    GasLimitBelowAuthenticationGas {
+        /// The signed gas limit.
+        gas_limit: u64,
+        /// [`authentication_gas`] for this transaction, per gas dimension.
+        needed: [u64; selendra_modules_api::GAS_DIMENSIONS],
+    },
+}
+
+/// What the dispatcher's envelope adds to an Ethereum transaction's `n` bytes: the tag (1) and the
+/// length (4), which stage 1 hashes with them.
+pub const ENVELOPE_HEADER_BYTES: u64 = 5;
+
+/// The gas the authentication of an Ethereum transaction of `n` bytes, whose signing payload is `m`
+/// bytes, uses, computed **statically** from the schedule (never from a meter's prior usage): the
+/// dispatcher's stage 1 (`hash_update + hash_per_byte·(n + `[`ENVELOPE_HEADER_BYTES`]`)`), R2
+/// (`decode_per_byte·n + hash_update + hash_per_byte·n`), R4 (`hash_update + encode_per_byte·m +
+/// hash_per_byte·m`) and R5 (`sig_verify.secp256k1 + 2·pubkey_decode.secp256k1`). A test pins that
+/// it equals the gas a fresh pre-execution meter used after a successful authentication. `None`
+/// on an overflow.
+pub fn authentication_gas<S: Spec>(n: u64, m: u64) -> Option<S::Gas> {
+    let schedule = &S::GAS_SCHEDULE;
+    let costs = &schedule.state;
+    let hash = |len: u64| costs.hash_per_byte.checked_scalar_product(len);
+    let stage_1 = costs
+        .hash_update
+        .checked_combine(hash(n.checked_add(ENVELOPE_HEADER_BYTES)?)?)?;
+    let r2 = costs
+        .decode_per_byte
+        .checked_scalar_product(n)?
+        .checked_combine(costs.hash_update)?
+        .checked_combine(hash(n)?)?;
+    let r4 = costs
+        .hash_update
+        .checked_combine(schedule.encode_per_byte.checked_scalar_product(m)?)?
+        .checked_combine(hash(m)?)?;
+    let r5 = schedule
+        .sig_verify
+        .secp256k1
+        .checked_combine(schedule.pubkey_decode.secp256k1.checked_scalar_product(2)?)?;
+    stage_1
+        .checked_combine(r2)?
+        .checked_combine(r4)?
+        .checked_combine(r5)
+}
+
+/// The end of R3: the gas limit, at the EVM gas ratio, must cover the authentication's own gas
+/// ([`authentication_gas`], from `n`, `m` and the schedule: constant work, uncharged, so a refused
+/// transaction is not charged R4 and R5). Else [`RlpTxError::GasLimitBelowAuthenticationGas`].
+fn check_covers_authentication<S: Spec>(
+    checked: &Checked,
+    n: u64,
+    m: u64,
+) -> Result<(), FatalError> {
+    let needed: [u64; selendra_modules_api::GAS_DIMENSIONS] = authentication_gas::<S>(n, m)
+        .unwrap_or(<S::Gas as GasArray>::MAX)
+        .into();
+    if checked
+        .gas_charge
+        .iter()
+        .zip(needed)
+        .any(|(charge, needed)| *charge < needed)
+    {
+        return Err(FatalError::Other(
+            RlpTxError::GasLimitBelowAuthenticationGas {
+                gas_limit: checked.gas_limit,
+                needed,
+            }
+            .to_string(),
+        ));
+    }
+    Ok(())
 }
 
 /// The authenticator of Ethereum transactions (envelope tag `3`): see the module documentation
@@ -460,11 +560,13 @@ impl<S: Spec, Call: From<CallMessage>> EthereumAuthenticator<S, Call> for RlpAut
             .map_err(out_of_gas)?;
         let Decoded { envelope, hash } = decode(raw_tx).map_err(fatal)?;
 
-        // R3. The shape and the bounds.
+        // R3. The shape and the bounds, and last the gas limit against the authentication's own
+        // gas (constant work: `m` is a length, nothing is encoded).
         let checked = check(&envelope, Some(chain_id)).map_err(fatal)?;
+        let m = u64::try_from(signing_payload_len(&envelope)).unwrap_or(u64::MAX);
+        check_covers_authentication::<S>(&checked, n, m).map_err(fatal)?;
 
         // R4. The signing hash: charged by its payload's length, before it is encoded.
-        let m = u64::try_from(signing_payload_len(&envelope)).unwrap_or(u64::MAX);
         state
             .metered()
             .charge_linear(schedule.state.hash_update, schedule.encode_per_byte, m)
@@ -486,6 +588,24 @@ impl<S: Spec, Call: From<CallMessage>> EthereumAuthenticator<S, Call> for RlpAut
             .map_err(out_of_gas)?;
         let key = recover(envelope.signature(), &signing_hash.0).map_err(fatal)?;
 
+        // The D6 tip: Ethereum's fee fields as basis points of the base fee at the meter's price
+        // (constant work, no state read: the price is the pre-execution meter's, which Phase 8
+        // must make the block's). An overflowing base fee gives no tip. The reservation then
+        // normally refuses the transaction (its gas limit's value overflows too), but not always:
+        // when `Σ price × ratio` is just above `u64::MAX` the base fee overflows while the gas
+        // limit's value may still fit, the reservation can pass, and execution returns
+        // `GasPriceTooHigh`.
+        let price: [Amount; selendra_modules_api::GAS_DIMENSIONS] =
+            state.gas_info().gas_price.into();
+        let max_priority_fee_bips =
+            evm_base_fee(price, EVM_GAS_RATIO).map_or(PriorityFeeBips::ZERO, |base_fee| {
+                priority_fee_bips(
+                    base_fee,
+                    checked.max_fee_per_gas,
+                    checked.max_priority_fee_per_gas,
+                )
+            });
+
         let auth_data = AuthorizationData::new(
             UniquenessData::Nonce(checked.nonce),
             tx_hash,
@@ -494,7 +614,7 @@ impl<S: Spec, Call: From<CallMessage>> EthereumAuthenticator<S, Call> for RlpAut
             None,
         );
         let details = TxDetails {
-            max_priority_fee_bips: PriorityFeeBips::ZERO,
+            max_priority_fee_bips,
             max_fee: Amount::new(checked.max_fee),
             gas_limit: Some(S::Gas::from(checked.gas_charge)),
             fee_token: None,
@@ -513,6 +633,9 @@ impl<S: Spec, Call: From<CallMessage>> EthereumAuthenticator<S, Call> for RlpAut
     fn decode_rlp(raw_tx: &[u8]) -> Result<Call, FatalError> {
         let Decoded { envelope, hash } = decode(raw_tx)?;
         let checked = check(&envelope, None)?;
+        let n = u64::try_from(raw_tx.len()).unwrap_or(u64::MAX);
+        let m = u64::try_from(signing_payload_len(&envelope)).unwrap_or(u64::MAX);
+        check_covers_authentication::<S>(&checked, n, m)?;
         Ok(Call::from(CallMessage::Rlp(rlp_transaction(
             checked, hash, raw_tx,
         ))))

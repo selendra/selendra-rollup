@@ -931,7 +931,7 @@ legacy format (upstream's `legacy_v0`), no chain-hash fragment.
 | `TokenId` | the 32 bytes | `token_1…` (bech32m; the bank's ids end in the token's decimals) |
 | `SponsorshipId` | the 32 bytes | `sponsor_1…` (bech32m) |
 | `FeedId` (`selendra_price_oracle`) | the 32 bytes | `feed_1…` (bech32m; the price oracle's feed ids, defined in its crate) |
-| `CallTarget` | tag (`0` = `Module`), then the module's discriminant (`u8`) (2 bytes) | `{"module": n}` (a number; unknown fields rejected) |
+| `CallTarget` | tag (`0` = `Module`), then the module's discriminant (`u8`) (2 bytes); tag `1` = `Contract` (Phase 7 S6), then the 20 address bytes (21 bytes); tag 2 and above are rejected | `{"module": n}` (a number) or `{"contract": "0x…"}` (the address in `EthereumAddress`'s form: EIP-55 when written; lowercase, uppercase or a valid checksum when read); unknown fields, both keys and `null` are rejected. Ordered by tag: every `Module` is below every `Contract` |
 | `UniquenessData` | tag (`0` = `Nonce`, `1` = `Generation`, `2` = `Window`), then the `u64` LE (9 bytes) | `{"nonce": n}`, `{"generation": n}`, `{"window": n}` (a number) |
 | `TransactionSigningPayload` | tag `0` (V0) or `1` (V1), then the payload's fields | `{"v0": …}` / `{"v1": …}` |
 | V0 payload | `runtime_call`, `uniqueness`, `details`, `signer` (the key), `address_override`, `runtime_commitment` (32 bytes) | an object with exactly these fields |
@@ -1012,6 +1012,7 @@ compressed key and `r ‖ s`, low-S) in borsh, `0x` + lowercase hex in JSON (ups
   taken into the registry's `owed_burn` (the same bank transfer as a registered sequencer's
   stake), not burned at once. A `CallTarget` is what a transaction
   calls, for a sponsorship's target check (the state transition function builds
+  the module's own `call_target` where it has one, as the EVM's `CallMessage::call_target`, else
   `CallTarget::Module(call.module_discriminant())`).
 - **Authorization data** (`AuthorizationData`, never serialized): the credential id and the
   default address are derived from the typed `Credential` when it is built, so an EVM key's
@@ -1055,13 +1056,27 @@ hash), then the decode chosen by the first byte (a list header is a legacy trans
 and `0x02` their types; `0x03` and `0x04` are refused undecoded, any other byte is unknown; a
 trailing byte is refused); R3 (no charge) the chain ID, then the bounds in this order: gas limit ≤ `MAX_EVM_TX_GAS`,
 value ≤ `u128::MAX`, data, access-list addresses and keys, nonce, priority fee ≤ max fee,
-`gas_limit × max_fee_per_gas` and the EVM gas charge not overflowing; R4 `hash_update +
+`gas_limit × max_fee_per_gas` and the EVM gas charge not overflowing, and last (S6, P7-53) the gas
+limit covering the authentication's own gas: `gas_limit × EVM_GAS_RATIO[d]` at least `authentication_gas`
+in every dimension (stage 1 `hash_update + hash_per_byte·(n + 5)`, R2, R4 and R5, computed statically from `n`,
+`m` and the schedule, never from a meter), else `FatalError::Other("the gas limit {gas_limit} is below the
+gas the authentication needs, [{d0}, {d1}] per dimension at the EVM gas ratio")` (a static check, like
+Ethereum's intrinsic-gas check, which the sequencer can run; a refused transaction is not charged R4
+and R5; `decode_rlp` makes it too); R4 `hash_update +
 encode_per_byte·m`, `hash_per_byte·m` (m is the signing payload's length), then the signing hash;
 R5 `sig_verify.secp256k1 + 2·pubkey_decode.secp256k1`, then the low-S signature and the key
 recovery. The credential is `Secp256k1(recovered key)`, the uniqueness `Nonce(tx.nonce)`, `tx_hash`
-the SHA-256 of the envelope and `non_malleable_hash` the Ethereum keccak. `TxDetails`: no priority
-fee, `max_fee = gas_limit × max_fee_per_gas`, `gas_limit = gas_limit × EVM_GAS_RATIO`, no fee token,
-no sponsorship. The unregistered path refuses tag 3 after stage 1. **Replay exposure**: an RLP
+the SHA-256 of the envelope and `non_malleable_hash` the Ethereum keccak. `TxDetails` (S6): the tip
+`max_priority_fee_bips = priority_fee_bips(base, max_fee_per_gas, max_priority_fee_per_gas)` (D6:
+`base` is the EVM base fee at the meter's gas price, `Σ price[d] × EVM_GAS_RATIO[d]`; `0` for a zero
+base fee, for `max_fee_per_gas < base` and for a base fee that overflows a `u64`; otherwise
+`⌊t × 10,000 / base⌋` with `t = min(max_priority_fee_per_gas, max_fee_per_gas − base)`, at most
+`u64::MAX`; a legacy or EIP-2930 transaction's two fields are its gas price), `max_fee = gas_limit ×
+max_fee_per_gas`, `gas_limit = gas_limit × EVM_GAS_RATIO`, no fee token and **never a sponsorship**
+(D7, the user's decision: an Ethereum transaction is paid by its sender, with no automatic matching).
+A `max_fee_per_gas` below the base fee is not refused here (the price at execution need not be the
+one the sequencer saw, so the sequencer must not be slashed): the fee enforcer's gas limit check
+refuses it at the reservation (`gas_limit × base ≤ gas_limit × max_fee_per_gas`). The unregistered path refuses tag 3 after stage 1. **Replay exposure**: an RLP
 transaction binds only the chain ID (1961, the old Selendra mainnet's too), not the runtime
 commitment a native transaction signs. Every EIP-155, EIP-2930 or EIP-1559 transaction ever signed
 for chain 1961 therefore authenticates here, and each key's uniqueness nonce starts at 0, so once
@@ -1876,7 +1891,7 @@ fees of the transactions it covers (a transaction names its sponsorship in
 | 1 | `budgets` | user | `SponsorshipId` → `Amount` (its own item: written twice per transaction) |
 | 2 | `managers` | user | `SponsorshipId` → at most 8 addresses (missing: none) |
 | 3 | `payees` | user | `SponsorshipId/address` → `()` (an empty value; present means listed) |
-| 4 | `targets` | user | `SponsorshipId/module:n` → `()` |
+| 4 | `targets` | user | `SponsorshipId/module:n` or `SponsorshipId/contract:0x{40 lowercase hex}` (Phase 7 S6) → `()`; the key's borsh is the 32 bytes then the `CallTarget` (`[0, n]` or `[1, 20 bytes]`). The text form parses `module:` and a `u8`, and `contract:0x` and 40 hex digits (lowercase, uppercase, or a valid EIP-55 checksum when mixed; no checksum required); anything else is refused |
 | 5 | `usage` | user | `SponsorshipId/address` → `Usage` |
 | 6 | `next_index` | user | owner address → `u64`: how many sponsorships it created |
 
@@ -1948,7 +1963,11 @@ with the same manager twice fails `duplicate_manager`.
   `TermsUpdated`, `ManagersSet`, `Deposited { …, depositor, amount, budget }`, `Withdrawn { …,
   amount, budget }`, `Paused`, `Resumed`, `SponsorshipClosed { sponsorship_id, refunded }`.
 - **Notes**: `CallTarget::Module` is module-wide, so a module that dispatches nested calls must
-  not be listed; with `All` payees an attacker can use many accounts, so the budget is the only
+  not be listed; `CallTarget::Contract(address)` (S6) is one EVM contract: `Module(15)` (the EVM)
+  is any EVM work (creations and the administration directly, and through a creation's init code
+  any contract's code), though not a direct call to a contract, so a dApp that wants to pay only
+  for its own contracts lists `Contract(..)` targets only and never `Module(15)` (a plain transfer
+  to an address is a `Contract` call too); with `All` payees an attacker can use many accounts, so the budget is the only
   real bound; the tip cap stops a payee colluding with a sequencer from turning `max_fee` into a
   tip.
 - **Errors**: `{"error_code": "not_owner" | "not_owner_or_manager" | "unknown_sponsorship" |
@@ -2036,7 +2055,8 @@ A value genesis sets that is missing is a typed `…_unset` error from the reads
 S4a adds `sender_not_evm`, `block_env_stale`, `create_needs_nonce`, `create_needs_own_key`, `gas_price_too_high`,
 `creator_not_allowed`, `invalid_transaction`, `inconsistent`, `balance_too_large`, `invalid_code`,
 `bank` and `gas_overflow`. S4b adds `missing_tx_hash` and `block_gas_exceeded` (`gas_limit`,
-`remaining`).
+`remaining`). S6 adds `max_fee_per_gas_below_base_fee` (`max_fee_per_gas`, a decimal string, and
+`base_fee`).
 
 **`Execute` (Phase 7 S4a)**. `to` is an `Option<EthereumAddress>` (`null` creates a contract; the
 field is required in JSON), `value` a `u128` amount, `data` a `CallData`, `gas_limit` a `u64`
@@ -2061,6 +2081,7 @@ gas, times the ratio per dimension):
   before it is a few uncharged reads and a length over input already paid for), and a failed
   state access (out of gas, corrupt bytes: the phase is poisoned, nothing is left to charge to);
 - `min(21,000, effective limit)`, the validation failures: `gas_price_too_high`,
+  `max_fee_per_gas_below_base_fee` (S6, `Rlp` only),
   `creator_not_allowed` found before running (the sender is not a creator), and
   `invalid_transaction` from revm's validation (`Transaction` or `Header` errors);
 - the whole effective limit: a failure revm raises while running (`invalid_transaction` from a
@@ -2252,9 +2273,10 @@ min(gas_limit, block, tx cap, affordable(R(0)))` (a binary search of at most 64 
 `largest_fitting`: `R` grows with `g`, so the predicate is monotone and `g = 0` always fits; a
 single second pass at `R(first)` could collapse to 0 when the reserve is dear: P7-36), so the
 meter can pay `gas_used × ratio + pending_cost(L) +
-event` after the run. This overhead is outside EVM gas: S6 must fit it into the intrinsic gas
-or the reservation for D1's "a 21,000-gas transfer succeeds" to hold for RLP transactions. S8: a
-precompile that emits logs must keep the lemma.
+event` after the run. An `Execute` pays this overhead on top of its EVM gas (native semantics); an
+`Rlp` call absorbs it into its intrinsic gas and its logs' storage, and pays only what exceeds
+them on top (S6, below). S8: a precompile that emits logs must keep the
+lemma.
 
 ### EVM `Rlp` call and block leaves (Phase 7 S5)
 
@@ -2272,6 +2294,95 @@ Deviations from Ethereum, the same as `Execute`'s: the data is at most `MAX_CALL
 (256 KiB), the access list at most `MAX_ACCESS_LIST_ADDRESSES` addresses of at most
 `MAX_ACCESS_LIST_KEYS` keys each, the gas limit at most `MAX_EVM_TX_GAS`, the value at most
 `u128::MAX` and the nonce at most `u64::MAX - 1`. A transaction beyond them is refused at R3.
+
+### Fees for EVM transactions (Phase 7 S6)
+
+**The conversions** (`selendra_evm::fees`, pure, no panic, no float): with `base` the EVM base
+fee per gas (`evm_base_fee`, a `u64`):
+- `priority_fee_bips(base, max_fee_per_gas, max_priority_fee_per_gas)`: `0` if `base == 0` (a zero
+  price charges nothing: the tip is lost, which favours the payer) or `max_fee_per_gas < base`;
+  else `t = min(max_priority_fee_per_gas, max_fee_per_gas − base)` and `⌊t × 10,000 / base⌋`,
+  at most `u64::MAX` (if `t × 10,000` overflows a `u128` the result is `u64::MAX`: then
+  `t × 10,000 > u128::MAX ≥ u64::MAX × base`). Rounds down: favours the payer;
+- `tip_per_gas(base, bips) = ⌊base × bips / 10,000⌋` (fits: `u64 × u64 < u128`): only the per-gas
+  floor of a bips tip, not what is paid;
+- `effective_gas_price(base, max_fee_per_gas, max_priority_fee_per_gas) -> Option<u128>`:
+  Ethereum's price, `None` if `max_fee_per_gas < base`, else `base + min(prio, max − base)` (at most
+  `max_fee_per_gas`: it fits). It is `GASPRICE` and Phase 13's `effectiveGasPrice` and S9's receipts.
+  **What is paid:** the payer pays at most `gas_used × effective_gas_price`; the SEL charged is the
+  settlement's, whose tip is `⌊gas_value × bips / 10,000⌋` (`gas_value = gas_used × base`), at most
+  `gas_used × min(prio, max − base)` and below it by less than `gas_used × base / 10,000 + 1` (the
+  rounding is in the payer's favour). Known answers: base 7, max 100, priority 3 gives 4,285 bips,
+  2 per gas (the floor) and an effective price of 10.
+
+**`GASPRICE`** (`TxEnv.gas_price`, the type stays a fixed price, EIP-2930's form) is
+`effective_gas_price(base, max_fee_per_gas, max_priority_fee_per_gas)` (Ethereum's, `base +
+min(prio, max − base)`)
+for an `Rlp` call (so it is at least `BASEFEE`, which revm checks) and the base fee for an
+`Execute`: its call cannot see the transaction's `max_priority_fee_bips` (Phase 8 passes it through
+the context). The `0x53` leaf's `gas_price` is the base fee. An `Rlp` call whose `max_fee_per_gas`
+is below `base` is a validation failure, `EvmError::MaxFeePerGasBelowBaseFee` (unreachable after a
+reservation: the fee enforcer refuses it first; this is defence in depth), charged
+`min(effective, 21,000) × ratio` like the other validation failures.
+
+**D1's promise for an `Rlp` call: the transaction pays its EVM gas, and its native overhead is
+absorbed only into its intrinsic gas and its logs' storage.** `u(t)` is the meter's gas used so far
+(everything charged to the call's meter since it was built: in Phase 8 the pre-execution gas, then
+the pre-dispatch hooks), `u0` its value when the call starts, `R(g)` the reserve of S4b
+(`executed_event_reserve + pending_cost(L_max(g))`), `I` revm's initial gas for the transaction
+(`InitialAndFloorGas::initial_gas`, not the EIP-7623 floor), computed before the run by revm's own
+validation function for the block's fork (a test pins that a gas limit of `I` passes revm's initial
+gas check and `I − 1` fails it), and `L = cache_put_per_byte × (receipt_len − 280)⁺` the storage of
+the logs in the receipt leaf (`0` where no receipt was built), all per dimension.
+- **Success path:** after the commit, the pending puts and the event, the meter's total is topped
+  up to `g_used × ratio + (u_end − (I × ratio + L))⁺` (`u_end` the gas used just before); the
+  charge is that total less `u_end`, saturating at `0`. With an overhead at most `I × ratio + L` the
+  transaction pays exactly `g_used × ratio`; above it, the EVM gas plus the overhead above.
+  A transfer with 2,000 zero bytes (EVM gas 41,000 at the floor, `I` = 29,000, overhead about
+  70,000) pays about 81,800, not about 70,000 (the earlier rule's `max(g × ratio, u_end)`: the EVM
+  work above the overhead rode free); data plus a contract that burns gas pays that gas on top.
+- **Lemma (why `L` may be absorbed).** `receipt_len − 280` is at most the logs' RLP, which is at
+  most the `LOG` gas spent over 8 (S4b's lemma), so `L` is at most the `LOG` gas times the ratio
+  whenever `cache_put_per_byte[d] ≤ 8 × EVM_GAS_RATIO[d]`. This is a **Phase 12 calibration
+  constraint** (a test pins it for the spec's schedule).
+- **Every exit after the run is charged before it returns its error**, with the same formula and
+  `L = 0` (a failure builds no receipt): a precompile's fatal error and missing code (`g` the
+  effective limit), the creation check of step 9 and a non-poison error of the commit or the puts
+  (`g` the gas used). A poisoned phase cannot be charged; its error is returned as it is. The
+  validation failures before the run (`max_fee_per_gas_below_base_fee`, `gas_price_too_high`,
+  `creator_not_allowed` before the run, `invalid_transaction` from revm) did no EVM work, so every
+  native unit is already billed: they pay `max(min(effective, 21,000) × ratio, u_now)`.
+  `block_gas_exceeded` still charges nothing. An `Execute` is unchanged (it charges before any
+  write, and its overhead is on top). The `Rlp` order is safe because a refused charge poisons the
+  phase, and a poisoned phase reverts every write of the call.
+- **The effective gas limit** is `largest_fitting(upper, fits)` with `upper = min(gas_limit,
+  block, tx cap)` and the worst-case total of limit `g`, `W(g) = g × ratio + (u0 + R(g) − I × ratio
+  − cache_put_per_byte × ⌊g / 8⌋)⁺`: `fits(g)` iff `(W(g) − u0)⁺` fits the meter's remaining gas in
+  each dimension and its value at the price fits the remaining funds. `fits` is monotone:
+  `R(g) − cache_put_per_byte × ⌊g / 8⌋` only grows (the chunk count does), and it bounds the actual
+  `pending + event − L`, so every success and failure path's total is at most `W(effective)`.
+- **Lemma.** If `u0 + R(0) ≤ I × ratio` (ignoring the chunk step) the effective limit is the signed
+  `gl`: the worst case is `gl × ratio`, and the meter built on the signed gas limit has exactly that
+  left (its funds are `gl × max_fee_per_gas ≥ gl × base`). A plain 21,000-gas transfer's overhead is
+  about 7,000 against `I` = 21,000. Otherwise the effective limit is below `gl` (the EVM runs with
+  less gas than signed). Phase 12 calibrates the schedule so that `overhead ≤ intrinsic × ratio`
+  holds. Data-heavy transactions at the EIP-7623 floor pay the floor plus their overhead above `I`:
+  conservative, and a Phase 12 item.
+- **The tip** needs no reserve: the settlement takes `⌊bips × gas_value / 10,000⌋`, capped by the
+  funds left, which are at least `g × (max_fee_per_gas − base) ≥ g × tip_per_gas`.
+
+**Who pays.** An Ethereum transaction is always paid by its sender (`fee_token` and
+`fee_sponsorship` are `None`, D7: no automatic sponsorship matching). A sponsorship pays for an
+`Execute` only when the transaction names it, and lists the call's target: `CallMessage::call_target`
+is `CallTarget::Contract(to)` for a call to an address (an `Execute` with `to`, an `Rlp` call with a
+recipient: a plain transfer included) and `CallTarget::Module(15)` for a creation or an
+administration call. **`Module(15)` is any EVM work, not a limit:** it covers creations and
+administration calls directly and, through a creation's init code (which can `CALL` any contract),
+any contract's code (`Execute { to: None }` named with that sponsorship); a direct call to a
+contract needs `Contract(to)`. To limit a sponsorship to contracts, list only `Contract(..)` targets.
+
+**Test runner.** `TestRunner::call_with_fees_after_pre_exec` charges a pre-execution gas to the
+call's meter before the pre-dispatch hook, as the STF will; `call_with_fees` is it with zero.
 
 ## Checking
 

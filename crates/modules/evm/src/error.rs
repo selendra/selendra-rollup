@@ -3,7 +3,7 @@
 use std::fmt::Display;
 
 use selendra_governance::{GovernanceError, ScheduleError};
-use selendra_modules_api::{ErrorContext, ErrorDetail, to_json_object};
+use selendra_modules_api::{Amount, ErrorContext, ErrorDetail, to_json_object};
 use selendra_primitives::EthereumAddress;
 use serde::Serialize;
 
@@ -126,6 +126,19 @@ pub enum EvmError {
         gas_limit: u64,
         /// The EVM gas left in the block.
         remaining: u64,
+    },
+    /// An `Rlp` call's `max_fee_per_gas` is below the EVM base fee at the meter's gas price. The
+    /// fee enforcer refuses such a transaction when it reserves (its gas limit costs more than
+    /// its `max_fee`), so this is unreachable after a reservation: it is defence in depth for a
+    /// call made without one. A validation failure: the validation-failure gas is charged (as a
+    /// top-up, like every `Rlp` charge).
+    #[error("the max fee per gas {max_fee_per_gas} is below the base fee {base_fee}")]
+    MaxFeePerGasBelowBaseFee {
+        /// The transaction's `max_fee_per_gas` (its `gas_price` for a legacy or EIP-2930
+        /// transaction).
+        max_fee_per_gas: Amount,
+        /// The EVM base fee per gas at the meter's gas price.
+        base_fee: u64,
     },
     /// Under the `Allowlist` creation policy the sender may not create contracts (the transaction,
     /// or a contract it called, creates one). Before execution nothing but the validation-failure

@@ -48,8 +48,9 @@ pub struct EvmBlockEnv {
     /// info's base fee or time, the fee parameters, the configuration, the fork schedule) or
     /// the EVM base fee does not fit a `u64`: the other fields then hold their fallbacks (the
     /// parent's time and base fee), so a zero gas limit marks a fallback environment and no EVM
-    /// transaction fits. S6 must validate and charge against the native per-dimension price
-    /// (D1-B), not only [`base_fee`](Self::base_fee).
+    /// transaction fits. The native per-dimension price (D1-B), not only
+    /// [`base_fee`](Self::base_fee), is what a transaction is validated and charged against: the
+    /// fee enforcer reserves and settles at it (S6).
     pub gas_limit: u64,
     /// The most EVM gas one transaction may use: `min(`[`MAX_EVM_TX_GAS`](crate::MAX_EVM_TX_GAS)`,
     /// ⌊max_tx_gas[d] / ratio[d]⌋ over the dimensions)`, from the block's fee parameters (D12).

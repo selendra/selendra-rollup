@@ -790,6 +790,83 @@ fn sel_transaction_matches_upstream() {
     assert_supply_is_the_sum(&mut runner);
 }
 
+/// `TestRunner::call_with_fees_after_pre_exec` (Phase 7 S6): the pre-execution gas is charged to
+/// the call's meter before the call, so the call's gas used is the pre-execution gas plus its own
+/// (the transfer's 3 676 per dimension, a known answer of the test above) and the settlement is
+/// computed from the sum; with `pre_exec = ZEROED` it is `call_with_fees`.
+#[test]
+fn the_pre_execution_gas_is_charged_to_the_calls_meter() {
+    let mut first = runner();
+    let sender = the_context(U);
+    let seq = addr(SEQ);
+    let result = first
+        .call_with_fees_after_pre_exec(
+            details(1_000_000, 1_000),
+            BANK,
+            transfer(V, 1),
+            &sender,
+            TipTo::Sequencer(&seq),
+            operator(),
+            gas_units(1_000),
+        )
+        .unwrap();
+    assert!(result.call.is_committed());
+    assert_eq!(result.call.gas_used, gas_units(1_000 + 3_676));
+    // base = 2 × 4 676 = 9 352; tip = 1 000 bips of it, rounded down: 935.
+    assert_eq!(result.consumption.base_fee_value().amount(), amt(9_352));
+    assert_eq!(result.consumption.priority_fee().amount(), amt(935));
+    assert_eq!(sel(&mut first, U), FUNDS - 1 - 9_352 - 935);
+    assert_supply_is_the_sum(&mut first);
+
+    // Zero pre-execution gas is the plain method: the same numbers as the test above.
+    let mut plain = runner();
+    let same = plain
+        .call_with_fees_after_pre_exec(
+            details(1_000_000, 1_000),
+            BANK,
+            transfer(V, 1),
+            &sender,
+            TipTo::Sequencer(&seq),
+            operator(),
+            gas_units(0),
+        )
+        .unwrap();
+    assert_eq!(same.call.gas_used, gas_units(3_676));
+    assert_eq!(same.consumption.base_fee_value().amount(), amt(7_352));
+}
+
+/// A pre-execution gas the meter cannot pay ends the call's phase as a failure: the call and its
+/// hooks do not run, nothing is charged (a refused charge changes nothing), the call's writes are
+/// gone, and the reservation is settled as usual: all of it comes back.
+#[test]
+fn a_refused_pre_execution_gas_reverts_the_call_and_refunds_the_reservation() {
+    let mut runner = runner();
+    let sender = the_context(U);
+    let seq = addr(SEQ);
+    let mut limited = details(1_000_000, 1_000);
+    limited.gas_limit = Some(gas_units(100));
+    let supply0 = supply(&mut runner, None);
+    let before = (sel(&mut runner, U), sel(&mut runner, V));
+    let result = runner
+        .call_with_fees_after_pre_exec(
+            limited,
+            BANK,
+            transfer(V, 1),
+            &sender,
+            TipTo::Sequencer(&seq),
+            operator(),
+            gas_units(101),
+        )
+        .unwrap();
+    assert!(!result.call.is_committed(), "{:?}", result.call.outcome);
+    assert_eq!(result.call.gas_used, gas_units(0));
+    assert_eq!(result.consumption.base_fee_value().amount(), amt(0));
+    assert_eq!(result.outcome.sequencer_reward().amount(), amt(0));
+    assert_eq!((sel(&mut runner, U), sel(&mut runner, V)), before);
+    assert_eq!(supply(&mut runner, None), supply0);
+    assert_supply_is_the_sum(&mut runner);
+}
+
 /// Upstream's `test_honest_reserve_gas_capability_without_priority_fee`: no tip, `max_fee` the
 /// sender's whole balance; the balance falls by the gas value used.
 #[test]

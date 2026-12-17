@@ -91,10 +91,15 @@ fn storage(height: u64) -> TestStorage {
 
 /// The pre-execution state at height 5 with `budget` gas (price zero, no funds budget).
 pub fn state_with(budget: [u64; 2]) -> PreExecWorkingSet<S> {
+    state_priced(budget, GasPrice::ZEROED)
+}
+
+/// The same at gas price `price` (the meter's price is what the authenticator reads, S6).
+pub fn state_priced(budget: [u64; 2], price: GasPrice<2>) -> PreExecWorkingSet<S> {
     let checkpoint = MockKernel::checkpoint(storage(5), ArrayWitness::default());
     PreExecWorkingSet::new(
         TxScratchpad::new(checkpoint),
-        BasicGasMeter::new_with_gas(GasUnit::from(budget), GasPrice::ZEROED),
+        BasicGasMeter::new_with_gas(GasUnit::from(budget), price),
     )
 }
 

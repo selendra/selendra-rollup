@@ -3,11 +3,12 @@
 
 use proptest::prelude::*;
 use selendra_evm::{
-    CHUNK_BYTES, RECEIPT_BASE_BYTES, affordable_evm_gas, evm_gas_charge, largest_fitting,
-    max_leaves_len, pending_cost,
+    CHUNK_BYTES, EVM_GAS_RATIO, RECEIPT_BASE_BYTES, RlpLimit, affordable_evm_gas, evm_gas_charge,
+    executed_event_reserve, largest_fitting, log_storage_gas, max_leaves_len, pending_cost,
+    rlp_effective_gas_limit, rlp_target_total,
 };
-use selendra_modules_api::test_utils::TestSpec;
-use selendra_modules_api::{Amount, BasicGasMeter, GasPrice, GasUnit, Spec};
+use selendra_modules_api::test_utils::{DistinctCostSpec, TestSpec};
+use selendra_modules_api::{Amount, BasicGasMeter, GasArray, GasPrice, GasUnit, Spec};
 
 fn amounts(a: u128, b: u128) -> [Amount; 2] {
     [Amount::new(a), Amount::new(b)]
@@ -269,4 +270,175 @@ proptest! {
     fn largest_fitting_finds_the_threshold(upper in any::<u64>(), threshold in any::<u64>()) {
         prop_assert_eq!(largest_fitting(upper, |g| g <= threshold), upper.min(threshold));
     }
+}
+
+// -------------------------------------------------------------------------------------------
+// P7-51: an `Rlp` call's overhead is absorbed only into the intrinsic gas and the logs' storage
+
+/// `rlp_target_total(g, used, I, L) = g × ratio + (used − (I × ratio + L))⁺`, by hand (the ratio
+/// is `[1, 1]`):
+/// - 41,000 EVM gas, 69,811 used, `I` 29,000, no logs: `41,000 + (69,811 − 29,000) = 81,811`;
+/// - the same with 250 of log storage: `41,000 + (69,811 − 29,250) = 81,561`;
+/// - an overhead below the intrinsic gas is absorbed whole: used 10,000, `I` 21,000, 21,000 gas:
+///   `21,000 + 0`;
+/// - the dimensions are independent: used `[100, 50]`, `I` 10, logs `[5, 100]` and 7 EVM gas give
+///   `[7 + (100 − 15), 7 + 0] = [92, 7]`;
+/// - an overflow is `None`.
+#[test]
+fn rlp_target_total_known_answers() {
+    assert_eq!(EVM_GAS_RATIO, [1, 1]);
+    assert_eq!(
+        rlp_target_total(41_000, [69_811; 2], 29_000, [0; 2]),
+        Some([81_811; 2])
+    );
+    assert_eq!(
+        rlp_target_total(41_000, [69_811; 2], 29_000, [250; 2]),
+        Some([81_561; 2])
+    );
+    assert_eq!(
+        rlp_target_total(21_000, [10_000; 2], 21_000, [0; 2]),
+        Some([21_000; 2])
+    );
+    assert_eq!(rlp_target_total(7, [100, 50], 10, [5, 100]), Some([92, 7]));
+    assert_eq!(rlp_target_total(u64::MAX, [u64::MAX; 2], 0, [0; 2]), None);
+    assert_eq!(rlp_target_total(1, [0; 2], u64::MAX, [0; 2]), Some([1; 2]));
+    assert_eq!(rlp_target_total(0, [0; 2], 0, [u64::MAX; 2]), Some([0; 2]));
+}
+
+/// `log_storage_gas` is `cache_put_per_byte × (receipt_len − 280)⁺`: nothing up to the base
+/// length, then per byte; per dimension with distinct costs (197 and 199 per byte).
+#[test]
+fn log_storage_gas_known_answers() {
+    assert_eq!(RECEIPT_BASE_BYTES, 280);
+    for (len, bytes) in [(0u64, 0u64), (279, 0), (280, 0), (281, 1), (1_280, 1_000)] {
+        assert_eq!(
+            log_storage_gas::<TestSpec>(len),
+            GasUnit::from([bytes, bytes])
+        );
+        assert_eq!(
+            log_storage_gas::<DistinctCostSpec>(len),
+            GasUnit::from([197 * bytes, 199 * bytes])
+        );
+    }
+}
+
+/// **The Phase 12 calibration constraint** (the lemma of `log_storage_gas`): the log storage `L`
+/// is at most the `LOG` gas times the ratio only if `cache_put_per_byte[d] ≤ 8 × EVM_GAS_RATIO[d]`
+/// (a log's RLP is at most its `LOG` gas over 8). It holds for the spec's schedule (1 against 8);
+/// a recalibration that breaks it must be refused here.
+#[test]
+fn cache_put_per_byte_is_at_most_eight_times_the_ratio() {
+    let per_byte: [u64; 2] = TestSpec::GAS_SCHEDULE.state.cache_put_per_byte.into();
+    for (cost, ratio) in per_byte.into_iter().zip(EVM_GAS_RATIO) {
+        assert!(cost <= 8 * ratio, "cache_put_per_byte {cost} > 8 × {ratio}");
+    }
+    // The first line of the lemma, with the real numbers: a log's RLP (at most `41 + 33·topics +
+    // data`) is at most its gas (`375 + 375·topics + 8·data`) over 8.
+    for topics in 0..=4u64 {
+        let (rlp, gas) = (41 + 33 * topics, 375 + 375 * topics);
+        assert!(8 * rlp <= gas);
+    }
+}
+
+proptest! {
+    /// The meter's total after an `Rlp` call's charge, `max(target, used)` (the charge is the
+    /// target less `used`, saturating at 0), is at least `used` (nothing is ever refunded), at
+    /// least `g × ratio`, and, for `g ≥ I` (the EVM always spends its intrinsic gas), at most
+    /// `g × ratio + (used − I × ratio)⁺`: the overhead above the intrinsic gas is all that is paid
+    /// on top (the logs' storage only lowers it).
+    #[test]
+    fn the_rlp_total_is_bounded_by_the_overhead_above_the_intrinsic_gas(
+        intrinsic in 21_000u64..1_000_000,
+        extra in 0u64..2_000_000,
+        used in proptest::array::uniform2(0u64..4_000_000),
+        logs in proptest::array::uniform2(0u64..500_000),
+    ) {
+        let gas_used = intrinsic + extra;
+        let target = rlp_target_total(gas_used, used, intrinsic, logs).unwrap();
+        let charge: [u64; 2] = std::array::from_fn(|d| target[d].saturating_sub(used[d]));
+        let total: [u64; 2] = std::array::from_fn(|d| used[d] + charge[d]);
+        let [evm, initial] = [gas_used, intrinsic].map(|gas| evm_gas_charge(gas, EVM_GAS_RATIO).unwrap());
+        for d in 0..2 {
+            prop_assert!(total[d] >= used[d]);
+            prop_assert!(total[d] >= evm[d]);
+            let above = i128::from(used[d]) - i128::from(initial[d]);
+            prop_assert!(i128::from(total[d]) - i128::from(evm[d]) <= above.max(0));
+            // The logs only ever lower the total.
+            let without = rlp_target_total(gas_used, used, intrinsic, [0; 2]).unwrap();
+            prop_assert!(target[d] <= without[d]);
+        }
+    }
+
+    /// If `u0 + R(gl) − cache_put_per_byte × ⌊gl / 8⌋ ≤ I × ratio` in every dimension, the effective
+    /// gas limit is the signed one: the worst case is `gl × ratio`, and the meter built on the
+    /// signed gas limit has exactly `gl × ratio − u0` left. Otherwise it is at most the signed one.
+    #[test]
+    fn the_effective_limit_is_the_signed_one_when_the_overhead_fits_the_intrinsic_gas(
+        gl in 21_000u64..=(1 << 24),
+        intrinsic in 21_000u64..120_000,
+        u0 in 0u64..200_000,
+        leaf_bound in 100u64..4_000,
+    ) {
+        prop_assume!(intrinsic <= gl && u0 <= gl);
+        let ratio = EVM_GAS_RATIO;
+        let reserve: [u64; 2] = executed_event_reserve::<TestSpec>()
+            .checked_combine(pending_cost::<TestSpec>(max_leaves_len(leaf_bound, gl)))
+            .unwrap()
+            .into();
+        let per_byte: [u64; 2] = TestSpec::GAS_SCHEDULE.state.cache_put_per_byte.into();
+        let premise = (0..2).all(|d| u0 + reserve[d] - per_byte[d] * (gl / 8) <= intrinsic * ratio[d]);
+        let limit = RlpLimit::<TestSpec> {
+            upper: gl,
+            intrinsic,
+            leaf_bound,
+            entry: GasUnit::from([u0; 2]),
+            remaining_gas: GasUnit::from([gl - u0; 2]),
+            remaining_funds: None,
+            gas_price: GasPrice::ZEROED,
+        };
+        let effective = rlp_effective_gas_limit::<TestSpec>(&limit);
+        prop_assert!(effective <= gl);
+        if premise {
+            prop_assert_eq!(effective, gl);
+        }
+    }
+}
+
+/// The effective limit, by hand. The schedule is the real one (`cache_put` 1, `cache_put_per_byte`
+/// 1, `event_base` 1, `event_per_byte` 1, ratio `[1, 1]`), the transaction leaf bound 500, the
+/// signed limit 60,000, `I` 27,000 and the gas used at entry `u0` 30,000:
+///
+/// ```text
+/// R(g) = event 1 + 1·128 = 129, plus pending_cost(500 + 280 + ⌊g/8⌋) = 344 + 780 + ⌊g/8⌋
+///      = 1,253 + ⌊g/8⌋
+/// Y(g) = u0 + R(g) − ⌊g/8⌋ = 30,000 + 1,253 = 31,253 (constant: one chunk)
+/// W(g) = g + (31,253 − 27,000) = g + 4,253
+/// fits(g) iff W(g) − u0 ≤ 60,000 − u0, i.e. g ≤ 55,747
+/// ```
+///
+/// With funds that pay for at most 50,000 gas at the price 1 + 1 (`[1, 1]`): `(W − u0) × 2 ≤
+/// funds` bounds `g` by `(funds / 2 + u0) − 4,253`; funds 50,000 give `25,000 + 30,000 − 4,253 =
+/// 50,747`.
+#[test]
+fn the_effective_limit_known_answers() {
+    let limit = |funds: Option<u128>| RlpLimit::<TestSpec> {
+        upper: 60_000,
+        intrinsic: 27_000,
+        leaf_bound: 500,
+        entry: GasUnit::from([30_000; 2]),
+        remaining_gas: GasUnit::from([30_000; 2]),
+        remaining_funds: funds.map(Amount::new),
+        gas_price: GasPrice::from([Amount::new(1), Amount::new(1)]),
+    };
+    assert_eq!(rlp_effective_gas_limit::<TestSpec>(&limit(None)), 55_747);
+    assert_eq!(
+        rlp_effective_gas_limit::<TestSpec>(&limit(Some(50_000))),
+        50_747
+    );
+    // An overhead inside the intrinsic gas: nothing is taken off the signed limit.
+    let roomy = RlpLimit::<TestSpec> {
+        intrinsic: 60_000,
+        ..limit(None)
+    };
+    assert_eq!(rlp_effective_gas_limit::<TestSpec>(&roomy), 60_000);
 }

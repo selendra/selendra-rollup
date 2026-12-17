@@ -3,14 +3,15 @@
 use borsh::{BorshDeserialize, BorshSerialize};
 use selendra_interface::common::{RollupHeight, SafeVec};
 use selendra_modules_api::{
-    Amount, ChainInfo, ConsensusType, Context, EventEmitter, Spec, TxState, required_option,
+    Amount, CallTarget, ChainInfo, ConsensusType, Context, EventEmitter, Spec, TxState,
+    required_option,
 };
 use selendra_primitives::EthereumAddress;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AccessListItem, CallData, CreationPolicy, Event, Evm, EvmError, EvmFork,
-    MAX_ACCESS_LIST_ADDRESSES, MAX_CODE_SIZE_LIMIT, MIN_CODE_SIZE_LIMIT, MIN_FORK_LEAD,
+    AccessListItem, CallData, CreationPolicy, EVM_MODULE_DISCRIMINANT, Event, Evm, EvmError,
+    EvmFork, MAX_ACCESS_LIST_ADDRESSES, MAX_CODE_SIZE_LIMIT, MIN_CODE_SIZE_LIMIT, MIN_FORK_LEAD,
     RlpTransaction,
 };
 
@@ -44,7 +45,10 @@ pub enum CallMessage {
     /// RLP authenticator (envelope tag `3`) authenticated: the sender is the recovered key's
     /// `0x…` account and the nonce is the transaction's. It runs as an `Execute` of the same
     /// recipient, value, data, gas limit and access list does (the crate documentation), and
-    /// is in the EVM block as its signed bytes, with a receipt of its type. Fees are S6's.
+    /// is in the EVM block as its signed bytes, with a receipt of its type. Its sender pays: the
+    /// gas is a top-up (the transaction pays exactly its EVM gas, its overhead being paid out of
+    /// it), and `GASPRICE` is the effective price (the crate documentation, "Fees for Ethereum
+    /// transactions").
     ///
     /// **Only the RLP authenticator makes this call** (M7): it has **no wire form to decode**.
     /// Its borsh and JSON decoders always fail, so a native transaction (tag 0 or 1), and an
@@ -57,7 +61,9 @@ pub enum CallMessage {
     /// contract creation if `to` is `None`. Not signed as an Ethereum transaction: the Selendra
     /// transaction that carries it is. The sender's nonce for the EVM is the transaction's
     /// uniqueness nonce (a creation needs one, D4, and must be signed by the sender's own
-    /// Ethereum key: [`EvmError::CreateNeedsOwnKey`]); fees are not charged (S6), only gas.
+    /// Ethereum key: [`EvmError::CreateNeedsOwnKey`]). The fees are the transaction's own (the fee
+    /// enforcer's, or a sponsorship it names); the call charges its gas, and its overhead (the
+    /// pending entries, the event) on top of it.
     ///
     /// An EVM revert or halt is **not** an error: the call returns `Ok` and the event says what
     /// happened. A transaction the EVM refuses (balance, gas limit, code size) is an error; the
@@ -128,6 +134,35 @@ pub enum CallMessage {
         /// The beneficiary.
         coinbase: EthereumAddress,
     } = 7,
+}
+
+impl CallMessage {
+    /// What a fee sponsorship must list to pay for this call (the transaction's [`CallTarget`]):
+    /// - a call to an address, an `Execute` with `to` or an `Rlp` call with a recipient, is
+    ///   [`CallTarget::Contract`] of that address;
+    /// - everything else (a creation, the administration) is [`CallTarget::Module`] of the EVM's
+    ///   discriminant, [`EVM_MODULE_DISCRIMINANT`] (15).
+    ///
+    /// **`Module(15)` is any EVM work, not a limit.** A sponsorship that lists it pays for
+    /// creations and administration calls directly, and, through a creation's init code, which
+    /// can `CALL` any contract, for **any** contract's code to run (`Execute { to: None }` named
+    /// with that sponsorship). A direct call to a contract needs `Contract(to)`. To limit a
+    /// sponsorship to contracts, list only `Contract(..)` targets and never `Module(15)`. A
+    /// plain transfer to an externally owned account is `Contract(to)` too: the name is the
+    /// variant's, and the address need not hold code. Phase 8's state transition function builds
+    /// a call's target with this where the module has it, else with
+    /// `Module(module_discriminant)`.
+    pub fn call_target(&self) -> CallTarget {
+        let to = match self {
+            Self::Execute { to, .. } => *to,
+            Self::Rlp(tx) => tx.to(),
+            _ => None,
+        };
+        to.map_or(
+            CallTarget::Module(EVM_MODULE_DISCRIMINANT),
+            CallTarget::Contract,
+        )
+    }
 }
 
 #[cfg(feature = "arbitrary")]

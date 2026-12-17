@@ -101,19 +101,22 @@ fn receipt_leaf(kind: Kind, success: bool, cumulative: u64, logs: &[Log]) -> Vec
     .encoded_2718()
 }
 
-/// What an `Rlp` call that ran for `gas` EVM gas charges: the gas, the pending entries of its
-/// leaves and the event.
+/// What an `Rlp` call that ran for `gas` EVM gas charges (S6, D1): the meter's total is
+/// `max(gas × ratio, overhead)` per dimension, where the overhead is what the call charges besides
+/// its EVM gas, the pending entries of its leaves and the event. The transaction pays its EVM
+/// gas, the overhead being paid out of it.
 fn expected_charge(
     raw: &[u8],
     receipt: &[u8],
     gas: u64,
     event: &selendra_evm::Event,
 ) -> selendra_modules_api::GasUnit<2> {
-    charged(gas)
-        .checked_combine(common::block::pending_charge(raw.len(), receipt.len()))
-        .unwrap()
+    let overhead: [u64; 2] = common::block::pending_charge(raw.len(), receipt.len())
         .checked_combine(event_cost(event))
         .unwrap()
+        .into();
+    let evm: [u64; 2] = charged(gas).into();
+    selendra_modules_api::GasUnit::from([evm[0].max(overhead[0]), evm[1].max(overhead[1])])
 }
 
 fn transfer(kind: Kind, nonce: u64, to: u8, value: u128) -> P {
@@ -153,6 +156,9 @@ fn a_transfer_of_each_type_runs() {
             expected_charge(&raw, &receipt, 21_000, &event),
             "{kind:?}"
         );
+        // The overhead (the pending entries and the event) is below 21,000 in each dimension, so
+        // the transaction pays exactly its 21,000 EVM gas: D1's promise.
+        assert_eq!(result.gas_used, charged(21_000), "{kind:?}");
         #[cfg(feature = "native")]
         assert_eq!(result.events_of::<selendra_evm::Event>(), [&event]);
         assert_eq!(balance(&mut runner, sender), RICH - 777);
@@ -423,8 +429,10 @@ fn a_creation_needs_the_senders_own_key() {
     common::assert_rejected(&result, EvmError::CreateNeedsOwnKey);
 }
 
-/// The signed gas limit is capped like any other (S6 makes it usable in full): a transaction
-/// signed with the cap runs, and the gas price GWEI is not charged (fees are S6's).
+/// A transaction signed with the largest gas limit it may sign, `MAX_EVM_TX_GAS` (2^24: EIP-7825,
+/// capped by design, S4 and D12), runs. This is the runner's plain call, with no gas enforcer:
+/// no fee is reserved or settled here, only the value moves (the fee tests are
+/// `tests/fees.rs`).
 #[test]
 fn the_signed_gas_limit_at_the_cap_runs_and_no_fee_is_charged() {
     let mut runner = runner();
@@ -439,6 +447,6 @@ fn the_signed_gas_limit_at_the_cap_runs_and_no_fee_is_charged() {
     let before = balance(&mut runner, sender);
     let result = run(&mut runner, &raw);
     assert!(result.is_committed(), "{:?}", result.outcome);
-    // Only the value left the sender: no EVM fee is paid in S5.
+    // Only the value left the sender: no gas enforcer is in this call.
     assert_eq!(balance(&mut runner, sender), before - 9);
 }

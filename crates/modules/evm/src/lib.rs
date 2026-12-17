@@ -5,7 +5,8 @@
 //! an Ethereum-shaped header chain, the 256-block hash window and the block environment. Step
 //! S4a adds the `Execute` call (tag `1`): a transaction running on revm. S4b adds the EVM block's
 //! transactions, receipts and logs. S5 adds the `Rlp` call (tag `0`) and the Ethereum RLP
-//! authenticator (envelope tag `3`, [`RlpAuthenticator`]).
+//! authenticator (envelope tag `3`, [`RlpAuthenticator`]). S6 adds the fees of Ethereum
+//! transactions (below).
 //!
 //! # Execution (S4a)
 //! - **Gas** (D1-B): revm counts Ethereum gas; the call charges `gas_used × EVM_GAS_RATIO[d]`
@@ -68,10 +69,9 @@
 //! The effective gas limit is the largest one that fits the meter with its own reserve (a
 //! binary search, [`largest_fitting`]).
 //!
-//! Not in the EVM block yet: accessory blocks, receipts and indexes (S9) and
-//! fees and tips (S6). **Note for S6:** the native overhead (the pending entries and the
-//! `Executed` event) is outside EVM gas, so D1's "a 21,000-gas transfer succeeds" for RLP
-//! transactions needs S6 to fit it into the intrinsic gas or the reservation.
+//! Not in the EVM block yet: accessory blocks, receipts and indexes (S9). The native overhead (the
+//! pending entries and the `Executed` event) is outside EVM gas for an `Execute`; an `Rlp` call
+//! absorbs it into its intrinsic gas and its logs' storage (S6, below).
 //!
 //! # Ethereum transactions (S5)
 //! [`RlpAuthenticator`] plugs into `SelendraAuthenticator` as the tag-3 authenticator. It charges
@@ -83,7 +83,46 @@
 //! and one nonce sequence (D4). The call it makes is `CallMessage::Rlp`, which has no wire form
 //! (the authenticator is the only way to make one). It runs through the `Execute` path: the
 //! EVM block's transaction leaf is the signed bytes and the receipt has the transaction's type.
-//! Fees, the base-fee check and the tip are S6's.
+//!
+//! # Fees for Ethereum transactions (S6)
+//! An Ethereum transaction is **always paid by its sender**, in SEL (`fee_sponsorship` and
+//! `fee_token` are `None`: no automatic sponsorship matching, D7). The authenticator sets the tip,
+//! `max_priority_fee_bips`, from the transaction's fee fields and the meter's price
+//! ([`priority_fee_bips`], D6), and `max_fee = gas_limit × max_fee_per_gas`. A `max_fee_per_gas`
+//! below the base fee is refused when the gas is reserved (the fee enforcer's gas limit check),
+//! and, as defence in depth, by [`EvmError::MaxFeePerGasBelowBaseFee`]. `GASPRICE` is the
+//! effective price ([`effective_gas_price`], Ethereum's `base + min(prio, max − base)`) for an
+//! `Rlp` call; an `Execute` sees the base fee (its
+//! call cannot see the transaction's tip: Phase 8 passes it through the context).
+//!
+//! **D1's promise: an Ethereum transaction pays its EVM gas, and its native overhead is absorbed
+//! only into its intrinsic gas and its logs' storage.** `I` is revm's initial gas for the
+//! transaction (not the EIP-7623 floor), computed before the run with revm's own validation
+//! function, and `L = cache_put_per_byte × (receipt_len − 280)⁺` the storage of the logs in its
+//! receipt ([`log_storage_gas`]). After the run (and after the commit, the pending puts and the
+//! event) the meter's total becomes `g_used × ratio + (used − (I × ratio + L))⁺` per dimension
+//! ([`rlp_target_total`]): a 21,000-gas transfer with gas limit 21,000 succeeds and pays `21,000 ×
+//! price`; a transaction whose native overhead (the authentication of its call data, the pending
+//! entries) exceeds its intrinsic gas pays its EVM gas plus the excess. **Lemma (`L`):**
+//! `receipt_len − 280` is at most the logs' RLP, at most the `LOG` gas over 8, so `L` is at most
+//! the `LOG` gas times the ratio whenever `cache_put_per_byte[d] ≤ 8 × EVM_GAS_RATIO[d]`: a Phase
+//! 12 calibration constraint. Every exit after the run is charged the same way with `L = 0`; a
+//! failure before it (validation) pays `max(min(effective, 21,000) × ratio, used)`, as no EVM work
+//! ran. The effective gas limit is the largest `g` whose worst case `W(g) = g × ratio + (u0 + R(g)
+//! − I × ratio − cache_put_per_byte × ⌊g / 8⌋)⁺` fits the meter ([`rlp_effective_gas_limit`]; `u0`
+//! the gas used at entry, `R(g)` the reserve for the event and the pending entries). **Lemma:** if
+//! `u0 + R(0) ≤ I × ratio` (ignoring the chunk step) the limit is the signed `gl`; otherwise the EVM
+//! runs with less gas than signed (Phase 12 calibrates the schedule so that the overhead is at most
+//! the intrinsic gas times the ratio). The tip needs no reserve: the settlement caps it by the
+//! funds left. The authenticator refuses a gas limit below the authentication's own gas
+//! ([`authentication_gas`], [`RlpTxError::GasLimitBelowAuthenticationGas`]). An `Execute` is
+//! unchanged: it charges its gas before any write and its overhead is on top.
+//!
+//! [`CallMessage::call_target`] is what a sponsorship must list to pay for an explicit call: the
+//! contract's address (`CallTarget::Contract`) for a call to an address, `Module(15)` for a
+//! creation or an administration call. **`Module(15)` is any EVM work, not a limit:** through a
+//! creation's init code it pays for any contract's code (list only `Contract(..)` targets to limit
+//! a sponsorship to contracts).
 //!
 //! # The networks
 //! The chain ID is 1961 on every network, devnets included: the user accepts the replay overlap
@@ -100,7 +139,8 @@
 //! run the same code.
 //!
 //! Encodings are in `docs/serialization.md`, "EVM types (Phase 7)" and "EVM module (Phase 7
-//! S3)", "`Execute` (Phase 7 S4a)" and "EVM block: transactions and receipts (Phase 7 S4b)".
+//! S3)", "`Execute` (Phase 7 S4a)", "EVM block: transactions and receipts (Phase 7 S4b)" and "Fees for EVM
+//! transactions (Phase 7 S6)".
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -117,6 +157,7 @@ mod error;
 mod event;
 mod execute;
 mod executor;
+mod fees;
 mod gas;
 mod genesis;
 mod handler;
@@ -128,14 +169,15 @@ pub mod test_utils;
 mod tests;
 mod types;
 
-pub use authenticate::{RlpAuthenticator, RlpTxError};
+pub use authenticate::{ENVELOPE_HEADER_BYTES, RlpAuthenticator, RlpTxError, authentication_gas};
 pub use call::{CallMessage, MAX_CREATOR_UPDATES};
 pub use error::EvmError;
 pub use event::Event;
 pub use execute::{EXECUTED_EVENT_UNITS, VALIDATION_FAILURE_GAS, executed_event_reserve};
+pub use fees::{effective_gas_price, priority_fee_bips, tip_per_gas};
 pub use gas::{
-    RECEIPT_BASE_BYTES, affordable_evm_gas, evm_gas_charge, largest_fitting, max_leaves_len,
-    pending_cost,
+    RECEIPT_BASE_BYTES, RlpLimit, affordable_evm_gas, evm_gas_charge, largest_fitting,
+    log_storage_gas, max_leaves_len, pending_cost, rlp_effective_gas_limit, rlp_target_total,
 };
 pub use genesis::{
     EvmGenesisConfig, GenesisAccount, GenesisStorage, MAX_CHAIN_ID, MAX_GENESIS_ACCOUNTS,
@@ -183,6 +225,11 @@ const _: () = assert!(MAX_CODE_SIZE_LIMIT as usize == MAX_CODE_BYTES);
 
 /// How many block hashes are kept: `BLOCKHASH` reaches the 256 blocks before the current one.
 pub const BLOCK_HASH_WINDOW: u64 = 256;
+
+/// The EVM module's discriminant (`15`, the `module_info` attribute of [`Evm`], which needs a
+/// literal): the module's [`CallTarget`](selendra_modules_api::CallTarget) for a call that is not a
+/// call to an address. A test pins that the two agree.
+pub const EVM_MODULE_DISCRIMINANT: u8 = 15;
 
 /// The EVM module: the chain ID, the fork schedule, the configuration and creators, the
 /// contracts' accounts, storage and code, the block hashes, the head header and the block

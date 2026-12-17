@@ -128,6 +128,13 @@ pub fn word_data(value: u8) -> Vec<u8> {
     data
 }
 
+/// A 32-byte call data word holding `value` (big-endian, in the last two bytes).
+pub fn word_data_u16(value: u16) -> Vec<u8> {
+    let mut data = vec![0; 32];
+    data[30..].copy_from_slice(&value.to_be_bytes());
+    data
+}
+
 /// `PUSHn bytes` (1 to 32 bytes).
 fn push(bytes: &[u8]) -> Vec<u8> {
     let len = u8::try_from(bytes.len()).expect("at most 32 bytes");

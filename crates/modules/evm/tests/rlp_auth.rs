@@ -19,7 +19,7 @@ use eth::*;
 use proptest::prelude::*;
 use selendra_evm::{
     CallMessage, EVM_GAS_RATIO, EthereumTxType, MAX_ACCESS_LIST_ADDRESSES, MAX_ACCESS_LIST_KEYS,
-    MAX_CALL_DATA_BYTES, MAX_EVM_TX_GAS, RlpTxError,
+    MAX_CALL_DATA_BYTES, MAX_EVM_TX_GAS, RlpTxError, authentication_gas,
 };
 use selendra_interface::common::HexHash;
 use selendra_modules_api::authenticator::{
@@ -420,6 +420,15 @@ fn gas_known_answer() {
     assert_eq!(run(&raw).used, [d0, d1]);
 }
 
+/// The gas the authentication of a transaction of `n` bytes with a signing payload of `m` uses at
+/// `DistinctCostSpec`'s primes, written out per dimension (the same sum as `gas_used_is_stage_1_r2_r4_r5`).
+fn distinct_authentication_gas(n: u64, m: u64) -> [u64; 2] {
+    [
+        (11 * (n + 5) + 5) + 47 * n + (5 + 11 * n) + (5 + 83 * m) + 11 * m + (127 + 2 * 103),
+        (13 * (n + 5) + 7) + 53 * n + (7 + 13 * n) + (7 + 89 * m) + 13 * m + (131 + 2 * 107),
+    ]
+}
+
 // -------------------------------------------------------------------------------------------
 // 2. Independent recovery, and the round trip
 
@@ -428,12 +437,14 @@ fn arb_p() -> impl Strategy<Value = P> {
 }
 
 /// Random parameters with up to `data` bytes of data and `addresses` access-list entries of up
-/// to `keys` keys each.
+/// to `keys` keys each. The gas limit is drawn from 2,000,000 up: a gas limit below the gas the
+/// authentication itself uses is refused at R3 (P7-53), and the largest transaction drawn needs
+/// under a million at this schedule.
 fn arb_p_sized(data: usize, addresses: usize, keys: usize) -> impl Strategy<Value = P> {
     (
         0..3usize,
         0..u64::MAX,
-        0..=MAX_EVM_TX_GAS,
+        2_000_000..=MAX_EVM_TX_GAS,
         1..u128::from(u64::MAX),
         0..=100u8,
         proptest::option::of(proptest::array::uniform20(any::<u8>())),
@@ -881,12 +892,27 @@ fn selendra_bounds() {
                 max: u64::MAX - 1,
             },
         );
-        // The data.
-        accepts(&P {
+        // The data: exactly the maximum is not refused for its length. (At this schedule, whose
+        // per-byte costs are large primes, even the largest gas limit cannot pay for its
+        // authentication, so the refusal is P7-53's; the real schedule accepts it, see
+        // `tests/fees.rs`.)
+        let at_max = P {
             data: vec![1; MAX_CALL_DATA_BYTES],
             gas_limit: MAX_EVM_TX_GAS,
             ..p.clone()
-        });
+        };
+        let built = build(&at_max, CHAIN_ID, key_1());
+        let (n, m) = (
+            u64::try_from(built.raw.len()).unwrap(),
+            u64::try_from(built.payload_len).unwrap(),
+        );
+        refused_at_r3(
+            &built.raw,
+            other(RlpTxError::GasLimitBelowAuthenticationGas {
+                gas_limit: MAX_EVM_TX_GAS,
+                needed: distinct_authentication_gas(n, m),
+            }),
+        );
         refuses(
             &P {
                 data: vec![1; MAX_CALL_DATA_BYTES + 1],
@@ -1648,5 +1674,255 @@ fn a_non_canonical_signature_encoding_is_refused() {
     assert_eq!(
         message(&typed_with_signature(vec![0x00], one.clone(), one.clone())),
         "Ethereum transaction: leading zero"
+    );
+}
+
+// -------------------------------------------------------------------------------------------
+// The D6 tip and the payer (Phase 7 S6)
+
+/// The details an authenticated transaction `p` gets at the gas price `price` (the meter's).
+fn details_at(p: &P, price: [u128; 2]) -> selendra_modules_api::TxDetails<S> {
+    let raw = build(p, CHAIN_ID, secret(1)).raw;
+    let mut state = state_priced(
+        [u64::MAX; 2],
+        selendra_modules_api::GasPrice::from(price.map(Amount::new)),
+    );
+    Auth::authenticate(&baked(&raw), CHAIN_ID, &mut state)
+        .unwrap()
+        .tx
+        .0
+}
+
+/// The tip is `priority_fee_bips` of the base fee at the meter's price (`price[0] + price[1]` with
+/// the ratio `[1, 1]`), computed by hand:
+/// - base 7, EIP-1559 max 100, priority 3: `⌊3 × 10,000 / 7⌋ = 4,285`;
+/// - base 7, legacy at 100: both fields are the price, `t = min(100, 93) = 93`,
+///   `⌊930,000 / 7⌋ = 132,857`;
+/// - EIP-2930 at exactly the base fee 7: no room, `0`;
+/// - below the base fee, 6: `0`, and the transaction is still authenticated (the reservation
+///   refuses it, not the sequencer's slashing);
+/// - a zero price: `0`; a price whose base fee overflows a `u64` (2^63 + 2^63): `0` (the reservation refuses).
+///
+/// Whatever the price: no fee token, no sponsorship (D7: an Ethereum transaction pays for
+/// itself), `max_fee = gas_limit × max_fee_per_gas`, the gas limit `gas_limit × ratio`.
+#[test]
+fn the_tip_follows_the_meters_price_and_no_sponsorship_is_ever_named() {
+    let at = |kind, price: u128, priority: u128| P {
+        price,
+        priority,
+        ..P::new(kind)
+    };
+    let cases = [
+        (at(Kind::Eip1559, 100, 3), [3, 4], 4_285),
+        (at(Kind::Legacy, 100, 100), [3, 4], 132_857),
+        (at(Kind::Eip2930, 7, 7), [3, 4], 0),
+        (at(Kind::Eip2930, 6, 6), [3, 4], 0),
+        (at(Kind::Eip1559, 6, 6), [3, 4], 0),
+        // A priority fee above the room under the max fee is capped by it: min(8, 10 − 7) = 3.
+        (at(Kind::Eip1559, 10, 8), [3, 4], 4_285),
+        (at(Kind::Eip1559, 100, 3), [0, 0], 0),
+        (at(Kind::Eip1559, 100, 3), [1 << 63, 1 << 63], 0),
+        // The two dimensions add up: 1 + 6 = 7 again.
+        (at(Kind::Eip1559, 100, 3), [1, 6], 4_285),
+    ];
+    for (p, price, bips) in cases {
+        let details = details_at(&p, price);
+        assert_eq!(
+            details.max_priority_fee_bips,
+            PriorityFeeBips(bips),
+            "{:?} {price:?}",
+            p.kind
+        );
+        assert_eq!(details.max_fee, Amount::new(21_000 * p.price));
+        assert_eq!(
+            details.gas_limit,
+            Some(GasUnit::from([
+                21_000 * EVM_GAS_RATIO[0],
+                21_000 * EVM_GAS_RATIO[1]
+            ]))
+        );
+        assert_eq!((details.fee_token, details.fee_sponsorship), (None, None));
+    }
+}
+
+// -------------------------------------------------------------------------------------------
+// P7-53: the gas limit must cover the authentication's own gas
+
+/// A transaction of `kind` with `data` bytes of data and gas limit `gas_limit` (in the three-byte
+/// range 65,536 to 2^24 − 1, so the gas limit's RLP length, and so `n`, does not depend on it).
+fn sized(kind: Kind, data: usize, gas_limit: u64) -> (Built, u64, u64) {
+    let p = P {
+        gas_limit,
+        data: vec![1; data],
+        ..P::new(kind)
+    };
+    let built = build(&p, CHAIN_ID, key_1());
+    let (n, m) = (
+        u64::try_from(built.raw.len()).unwrap(),
+        u64::try_from(built.payload_len).unwrap(),
+    );
+    (built, n, m)
+}
+
+/// `authentication_gas` (a static function of `n`, `m` and the schedule) is what a fresh
+/// pre-execution meter used after a successful authentication, for each type and several sizes,
+/// and is the hand sum of the primes (`distinct_authentication_gas`).
+///
+/// **Fails on the old code:** `authentication_gas` does not exist there.
+#[test]
+fn the_static_authentication_gas_is_what_a_meter_used() {
+    for kind in [Kind::Legacy, Kind::Eip2930, Kind::Eip1559] {
+        for data in [0, 1, 31, 500, 3_000] {
+            let (built, n, m) = sized(kind, data, 10_000_000);
+            let used = run(&built.raw).used;
+            let by_hand = distinct_authentication_gas(n, m);
+            assert_eq!(used, by_hand, "{kind:?} {data}");
+            let static_gas = authentication_gas::<S>(n, m).unwrap();
+            assert_eq!(arr(static_gas), used, "{kind:?} {data}");
+        }
+    }
+}
+
+/// A gas limit (times the ratio `[1, 1]`) one below the authentication's gas in one dimension is
+/// refused at R3 with `GasLimitBelowAuthenticationGas` (a `FatalError::Other` with the error's
+/// `Display`), and exactly at it, it is accepted. The dimensions differ (`DistinctCostSpec`), so
+/// the larger one decides, and a limit between them is refused too. R4 and R5 are not charged.
+///
+/// **Fails on the old code:** the transaction is authenticated there.
+#[test]
+fn a_gas_limit_below_the_authentication_gas_is_refused_at_r3() {
+    assert_eq!(EVM_GAS_RATIO, [1, 1]);
+    for kind in [Kind::Legacy, Kind::Eip2930, Kind::Eip1559] {
+        // Data makes the needed gas fall in the three-byte range of gas limits.
+        let (_, n, m) = sized(kind, 500, 100_000);
+        let needed = distinct_authentication_gas(n, m);
+        assert!(needed[0] < needed[1]);
+        assert!(
+            needed[0] >= 65_536,
+            "the needed gas is in the gas limit's 3-byte range"
+        );
+        for (gas_limit, accepted) in [
+            (needed[0] - 1, false),
+            (needed[1] - 1, false),
+            (needed[1], true),
+            (needed[1] + 1, true),
+        ] {
+            let (built, same_n, same_m) = sized(kind, 500, gas_limit);
+            assert_eq!(
+                (same_n, same_m),
+                (n, m),
+                "the lengths do not depend on the limit"
+            );
+            if accepted {
+                assert!(run(&built.raw).result.is_ok(), "{kind:?} {gas_limit}");
+            } else {
+                refused_at_r3(
+                    &built.raw,
+                    other(RlpTxError::GasLimitBelowAuthenticationGas { gas_limit, needed }),
+                );
+            }
+        }
+    }
+}
+
+/// The error's `Display`, as the sequencer sees it.
+#[test]
+fn the_authentication_gas_error_displays_its_numbers() {
+    let error = RlpTxError::GasLimitBelowAuthenticationGas {
+        gas_limit: 70_000,
+        needed: [90_001, 99_002],
+    };
+    assert_eq!(
+        error.to_string(),
+        "the gas limit 70000 is below the gas the authentication needs, [90001, 99002] per \
+         dimension at the EVM gas ratio"
+    );
+}
+
+/// The check is the last of R3: every other bound is refused first, even when the gas limit is
+/// also too low. Here the product overflows (`gas_limit × max_fee_per_gas`), the priority fee is
+/// above the max fee, and the nonce is too high, each with a tiny gas limit; each is refused with
+/// its own error.
+///
+/// **Fails on the old code:** it has no such check to order (the gas-only case below fails there).
+#[test]
+fn the_authentication_gas_check_is_the_last_of_r3() {
+    let tiny = P {
+        gas_limit: 21_000,
+        data: vec![1; 500],
+        ..P::new(Kind::Eip1559)
+    };
+    // The nonce.
+    let raw = build(
+        &P {
+            nonce: u64::MAX,
+            ..tiny.clone()
+        },
+        CHAIN_ID,
+        key_1(),
+    )
+    .raw;
+    refused_at_r3(
+        &raw,
+        other(RlpTxError::NonceTooHigh {
+            nonce: u64::MAX,
+            max: u64::MAX - 1,
+        }),
+    );
+    // The priority fee above the max fee.
+    refuses_priority(&P {
+        price: 10,
+        priority: 11,
+        ..tiny.clone()
+    });
+    // The product.
+    let fits = u128::MAX / 21_000;
+    let raw = build(
+        &P {
+            price: fits + 1,
+            priority: fits + 1,
+            ..tiny.clone()
+        },
+        CHAIN_ID,
+        key_1(),
+    )
+    .raw;
+    refused_at_r3(
+        &raw,
+        other(RlpTxError::MaxFeeOverflow {
+            gas_limit: 21_000,
+            max_fee_per_gas: fits + 1,
+        }),
+    );
+    // Only the gas limit is too low.
+    let built = build(&tiny, CHAIN_ID, key_1());
+    let (n, m) = (
+        u64::try_from(built.raw.len()).unwrap(),
+        u64::try_from(built.payload_len).unwrap(),
+    );
+    refused_at_r3(
+        &built.raw,
+        other(RlpTxError::GasLimitBelowAuthenticationGas {
+            gas_limit: 21_000,
+            needed: distinct_authentication_gas(n, m),
+        }),
+    );
+}
+
+/// `decode_rlp` (the node's stateless decode, which the sequencer runs) refuses it too.
+#[cfg(feature = "native")]
+#[test]
+fn decode_rlp_refuses_a_gas_limit_below_the_authentication_gas() {
+    type Rlp = selendra_evm::RlpAuthenticator;
+    let (built, n, m) = sized(Kind::Eip1559, 500, 10_000_000);
+    let needed = distinct_authentication_gas(n, m);
+    assert!(<Rlp as EthereumAuthenticator<S, TestCall>>::decode_rlp(&built.raw).is_ok());
+    let (low, ..) = sized(Kind::Eip1559, 500, needed[1] - 1);
+    assert_eq!(
+        <Rlp as EthereumAuthenticator<S, TestCall>>::decode_rlp(&low.raw).unwrap_err(),
+        other(RlpTxError::GasLimitBelowAuthenticationGas {
+            gas_limit: needed[1] - 1,
+            needed
+        })
     );
 }

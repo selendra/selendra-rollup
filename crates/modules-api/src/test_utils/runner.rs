@@ -18,9 +18,9 @@ use crate::capabilities::{GasEnforcer, SettleOutcome, TipTo};
 use crate::transaction::{AuthenticatedTransactionData, TransactionConsumption};
 use crate::{
     Amount, BasicGasMeter, BlockHooks, BlockState, CallTarget, Context, Credential, DispatchCall,
-    EncodeCall, GAS_DIMENSIONS, Gas, Genesis, GenesisStateAccessor, Module, ModuleError,
-    OperatingMode, PreExecWorkingSet, PriorityFeeBips, SequencerType, Spec, TxDetails, TxHooks,
-    TxOutcome, TypeErasedEvent, WorkingSet,
+    EncodeCall, GAS_DIMENSIONS, Gas, GasArray, GasMeter, Genesis, GenesisStateAccessor, Module,
+    ModuleError, OperatingMode, PreExecWorkingSet, PriorityFeeBips, SequencerType, Spec, TxDetails,
+    TxHooks, TxOutcome, TypeErasedEvent, WorkingSet,
 };
 
 /// What [`TestRunner`] runs: a runtime (its derives: `DispatchCall`, `Genesis`, `Hooks`) over a
@@ -47,8 +47,10 @@ impl<S: Spec, R> TestRuntime<S> for R where
 ///   the storage (a new root), advances the rollup height and the visible slot number by one
 ///   ([`MockKernel`]) and starts the next (`begin_rollup_block_hook`, with the new root);
 /// - [`call_with_fees`](Self::call_with_fees) is [`call`](Self::call) paid through the runtime's
-///   gas enforcer; [`with_block_state`](Self::with_block_state) runs a closure on the block's
-///   unmetered state (the escrow's return, or a settlement on its own);
+///   gas enforcer, and [`call_with_fees_after_pre_exec`](Self::call_with_fees_after_pre_exec) is
+///   the same after a pre-execution gas was charged to the call's meter;
+///   [`with_block_state`](Self::with_block_state) runs a closure on the block's unmetered state
+///   (the escrow's return, or a settlement on its own);
 /// - [`query`](Self::query) reads state through the runtime, on a working set whose writes are
 ///   dropped; [`transact`](Self::transact) is the same but keeps the writes if the closure
 ///   returns `Ok`.
@@ -291,6 +293,45 @@ where
     where
         R: HasGasEnforcer<S>,
     {
+        self.call_with_fees_after_pre_exec(
+            details,
+            target,
+            call,
+            context,
+            tip_to,
+            operating_mode,
+            S::Gas::ZEROED,
+        )
+    }
+
+    /// [`call_with_fees`](Self::call_with_fees) for a transaction that already used gas before its
+    /// call: `pre_exec_gas` is charged to the call's meter right after it is built, before the
+    /// pre-dispatch hook. This is what Phase 8's state transition function does with the gas of
+    /// the pre-execution checks (the authenticator's, the authorizer's: the docs of
+    /// [`GasEnforcer::try_reserve_gas`] say the gas is "charged to the meter built on the
+    /// reservation"), so the hooks and the call see a meter that is not fresh. A test passes the
+    /// gas its authenticator used.
+    ///
+    /// A refused charge (more than the meter can pay) ends the call's phase as a failure, like
+    /// any refused charge: the call and the hooks do not run, the phase is reverted, and the
+    /// reservation is settled as usual on the gas the meter did use.
+    ///
+    /// # Errors
+    /// As [`call_with_fees`](Self::call_with_fees).
+    #[allow(clippy::too_many_arguments)]
+    pub fn call_with_fees_after_pre_exec(
+        &mut self,
+        details: TxDetails<S>,
+        target: CallTarget,
+        call: R::Decodable,
+        context: &Context<S>,
+        tip_to: TipTo<'_, S>,
+        operating_mode: OperatingMode,
+        pre_exec_gas: S::Gas,
+    ) -> anyhow::Result<FeeCallResult<S>>
+    where
+        R: HasGasEnforcer<S>,
+    {
         let tx = AuthenticatedTransactionData(details);
         let scratchpad = TxScratchpad::new(self.take_checkpoint());
         let meter = BasicGasMeter::<S>::new_with_gas(self.gas_limit, self.gas_price);
@@ -317,9 +358,17 @@ where
 
         let meter = tx.gas_meter(&reservation, self.gas_limit);
         let mut state = WorkingSet::new(scratchpad, meter);
-        let result = self
-            .runtime
-            .pre_dispatch_tx_hook(&tx, &mut state)
+        // Nothing to charge when there is no pre-execution gas: a charge of zero is skipped, so
+        // `call_with_fees` behaves as it always did.
+        let pre_exec_charged = if pre_exec_gas == S::Gas::ZEROED {
+            Ok(())
+        } else {
+            state.charge_gas(pre_exec_gas).map_err(|error| {
+                ModuleError::from(anyhow::anyhow!("the pre-execution gas: {error}"))
+            })
+        };
+        let result = pre_exec_charged
+            .and_then(|()| self.runtime.pre_dispatch_tx_hook(&tx, &mut state))
             .and_then(|()| self.runtime.dispatch_call(call, &mut state, context))
             .and_then(|()| self.runtime.post_dispatch_tx_hook(&tx, context, &mut state));
         let finalized = state.finalize(result);

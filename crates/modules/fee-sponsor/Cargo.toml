@@ -31,6 +31,8 @@ selendra-fee-sponsor = { path = ".", features = ["test-utils"] }
 # The test runtime's governance and price oracle (held by the fee-tokens module).
 selendra-governance = { workspace = true }
 selendra-price-oracle = { workspace = true }
+# `EthereumAddress`, for the contract targets' tests (Phase 7 S6).
+selendra-primitives = { workspace = true }
 proptest = { workspace = true }
 # A binary serde format, for the enums' non-human-readable decoding.
 postcard = { workspace = true }

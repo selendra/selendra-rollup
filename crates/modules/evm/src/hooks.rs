@@ -40,8 +40,8 @@ const _: () = {
 /// `Some`).
 ///
 /// The `None` is unreachable with sane fee parameters. The block environment answers it with a
-/// zero gas limit (nothing fits); S6, which charges transactions, must validate and charge
-/// against the native per-dimension price (D1-B), not only this derived number. Upstream's
+/// zero gas limit (nothing fits); the fee enforcer validates and charges against the native
+/// per-dimension price (D1-B), not only this derived number (S6). Upstream's
 /// `expect` on a value above `u64` is gone (U8).
 pub fn evm_base_fee(price: [Amount; GAS_DIMENSIONS], ratio: [u64; GAS_DIMENSIONS]) -> Option<u64> {
     let mut sum: u128 = 0;

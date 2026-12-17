@@ -49,6 +49,19 @@ selendra-evm = { path = ".", features = ["test-utils"] }
 selendra-accounts = { workspace = true }
 selendra-capabilities = { workspace = true }
 selendra-uniqueness = { workspace = true }
+# The fee tests (Phase 7 S6) run the real `FeeEnforcer` over a runtime of the modules it
+# touches. Sponsorships (explicit sponsorship of an `Execute`, and the contract targets):
+selendra-fee-sponsor = { workspace = true }
+# The enforcer reads the fee token's rate (SEL is implicit, but the module is its dependency):
+selendra-fee-tokens = { workspace = true }
+# The operator's reward address: where the base share goes in Operator mode.
+selendra-operator-incentives = { workspace = true }
+# The fee tokens' price feeds.
+selendra-price-oracle = { workspace = true }
+# The prover module's account (Zk mode; the enforcer's constructor takes it).
+selendra-prover-incentives = { workspace = true }
+# The sequencer's stake, which the tip's escrow returns to.
+selendra-sequencer-registry = { workspace = true }
 # Signing Ethereum transactions in the tests (recoverable ECDSA).
 k256 = { workspace = true }
 proptest = { workspace = true }

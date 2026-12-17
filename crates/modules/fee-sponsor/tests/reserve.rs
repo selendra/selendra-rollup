@@ -221,6 +221,84 @@ fn payees_and_targets() {
     );
 }
 
+/// A contract target (Phase 7 S6) is listed and unlisted like a module target, is its own entry
+/// (`Contract(a)` does not cover `Contract(b)` or a module), and a reservation is checked against
+/// it.
+#[test]
+fn contract_targets_are_listed_unlisted_and_reserved_against() {
+    let mut runner = runner();
+    let id = sponsorship_with(&mut runner, 1_000, |_| {});
+    let a = CallTarget::Contract(selendra_primitives::EthereumAddress::new([0xaa; 20]));
+    let b = CallTarget::Contract(selendra_primitives::EthereumAddress::new([0xbb; 20]));
+    let try_target = |runner: &mut Runner, target: CallTarget| {
+        runner.query(|rt, state| {
+            reserve_full(
+                rt,
+                state,
+                id,
+                P,
+                target,
+                &details(id, 1, 0),
+                gas_price(1),
+                5,
+            )
+        })
+    };
+    let is_target = |runner: &mut Runner, target: CallTarget| {
+        runner.query(|rt, state| rt.fee_sponsor.is_target(&id, target, state).unwrap())
+    };
+    assert!(!is_target(&mut runner, a));
+    assert_eq!(
+        try_target(&mut runner, a),
+        Err(FeeSponsorError::TargetNotAllowed)
+    );
+    call(
+        &mut runner,
+        O,
+        CallMessage::AddTargets {
+            sponsorship_id: id,
+            targets: safe(&[a]),
+        },
+    )
+    .expect_committed();
+    assert!(is_target(&mut runner, a) && !is_target(&mut runner, b));
+    assert_eq!(try_target(&mut runner, a), Ok(()));
+    assert_eq!(
+        try_target(&mut runner, b),
+        Err(FeeSponsorError::TargetNotAllowed)
+    );
+    // A listed module target does not pay for a contract call, nor the other way round.
+    assert_eq!(try_target(&mut runner, TARGET), Ok(()));
+    call(
+        &mut runner,
+        O,
+        CallMessage::RemoveTargets {
+            sponsorship_id: id,
+            targets: safe(&[TARGET]),
+        },
+    )
+    .expect_committed();
+    assert_eq!(try_target(&mut runner, a), Ok(()));
+    assert_eq!(
+        try_target(&mut runner, TARGET),
+        Err(FeeSponsorError::TargetNotAllowed)
+    );
+    call(
+        &mut runner,
+        O,
+        CallMessage::RemoveTargets {
+            sponsorship_id: id,
+            targets: safe(&[a]),
+        },
+    )
+    .expect_committed();
+    assert!(!is_target(&mut runner, a));
+    assert_eq!(
+        try_target(&mut runner, a),
+        Err(FeeSponsorError::TargetNotAllowed)
+    );
+}
+
 #[test]
 fn token_must_match() {
     let mut runner = runner();

@@ -78,7 +78,7 @@ impl<DB: Database> Handler for SelendraHandler<DB> {
         Ok(())
     }
 
-    /// Nobody is paid: fees are the fee enforcer's (S6).
+    /// Nobody is paid: fees are the fee enforcer's.
     fn reward_beneficiary(
         &self,
         _evm: &mut Self::Evm,

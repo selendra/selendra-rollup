@@ -1,8 +1,10 @@
 //! The pure arithmetic of EVM gas (Phase 7, D1-B): how much EVM gas a transaction may run with,
 //! and what an amount of EVM gas costs in Selendra's gas dimensions.
 
-use selendra_modules_api::{Amount, GAS_DIMENSIONS, GasArray, Spec};
+use selendra_modules_api::{Amount, GAS_DIMENSIONS, Gas, GasArray, Spec};
 
+use crate::EVM_GAS_RATIO;
+use crate::execute::call_reserve;
 use crate::pending::{
     BLOCK_KEY_BYTES, CHUNK_BYTES, CHUNK_KEY_BYTES, ENTRY_KEY_BYTES, PENDING_BLOCK_SIZE,
     PENDING_ENTRY_SIZE,
@@ -149,4 +151,150 @@ pub fn evm_gas_charge(
         *charge = gas_used.checked_mul(ratio)?;
     }
     Some(charge)
+}
+
+/// The gas the logs' storage costs an `Rlp` call, `L`: `cache_put_per_byte × (receipt_len −`
+/// [`RECEIPT_BASE_BYTES`]`)⁺` per dimension, from the actual receipt leaf (`0` where none was
+/// built). The overflow of the checked product (never, at the bounds of a block) gives `0`, the
+/// value that charges the most.
+///
+/// **Lemma (why an `Rlp` call may absorb `L`).** The receipt's length without its logs is at most
+/// [`RECEIPT_BASE_BYTES`], so `receipt_len − 280` is at most the logs' RLP, which is at most the
+/// gas the `LOG` opcodes spent over 8 (the lemma of [`max_leaves_len`]). So
+/// `L ≤ cache_put_per_byte × LOG gas / 8`, and that is at most `LOG gas × EVM_GAS_RATIO` in every
+/// dimension whenever `cache_put_per_byte[d] ≤ 8 × EVM_GAS_RATIO[d]`: the gas the transaction
+/// paid for its logs, in the EVM's gas, covers the cost of storing them. **Phase 12 calibration
+/// constraint:** the schedule must keep `cache_put_per_byte[d] ≤ 8 × EVM_GAS_RATIO[d]` (a test
+/// pins it).
+pub fn log_storage_gas<S: Spec>(receipt_len: u64) -> S::Gas {
+    S::GAS_SCHEDULE
+        .state
+        .cache_put_per_byte
+        .checked_scalar_product(receipt_len.saturating_sub(RECEIPT_BASE_BYTES))
+        .unwrap_or(S::Gas::ZEROED)
+}
+
+/// The meter's total after an `Rlp` call's EVM gas is charged, per dimension (D1's promise): with
+/// `used` the gas the meter has used just before it (everything the call and the pre-execution
+/// work charged), `intrinsic` the transaction's initial gas `I` (revm's, not the floor) and
+/// `logs` the log storage gas `L` ([`log_storage_gas`]):
+///
+/// `gas_used × ratio + (used − (intrinsic × ratio + logs))⁺`.
+///
+/// The native overhead is absorbed only into the intrinsic gas and the log storage the `LOG`
+/// opcodes paid for; the overhead above them is paid on top of the EVM gas. The charge is
+/// `total − used`, saturating at `0`. `None` on an overflow of a checked product or sum.
+pub fn rlp_target_total(
+    gas_used: u64,
+    used: [u64; GAS_DIMENSIONS],
+    intrinsic: u64,
+    logs: [u64; GAS_DIMENSIONS],
+) -> Option<[u64; GAS_DIMENSIONS]> {
+    let evm = evm_gas_charge(gas_used, EVM_GAS_RATIO)?;
+    let initial = evm_gas_charge(intrinsic, EVM_GAS_RATIO)?;
+    let mut total = [0u64; GAS_DIMENSIONS];
+    for (((total, evm), initial), (used, logs)) in total
+        .iter_mut()
+        .zip(evm)
+        .zip(initial)
+        .zip(used.into_iter().zip(logs))
+    {
+        let absorbed = initial.checked_add(logs)?;
+        *total = evm.checked_add(used.saturating_sub(absorbed))?;
+    }
+    Some(total)
+}
+
+/// What an `Rlp` call's effective gas limit is computed from ([`rlp_effective_gas_limit`]).
+pub struct RlpLimit<S: Spec> {
+    /// The most the limit can be: the least of the signed gas limit, the block's and the
+    /// transaction cap.
+    pub upper: u64,
+    /// The transaction's initial gas `I` (revm's, not the floor).
+    pub intrinsic: u64,
+    /// The transaction leaf's length bound (see [`max_leaves_len`]).
+    pub leaf_bound: u64,
+    /// The gas the meter has used at the call's entry, `u0`.
+    pub entry: S::Gas,
+    /// The gas the meter has left.
+    pub remaining_gas: S::Gas,
+    /// The funds the meter has left (`None`: no budget).
+    pub remaining_funds: Option<Amount>,
+    /// The meter's gas price.
+    pub gas_price: <S::Gas as Gas>::Price,
+}
+
+/// The worst-case total gas of an `Rlp` call run with the gas limit `g`, `W(g)`:
+/// `g × ratio + (u0 + R(g) − I × ratio − cache_put_per_byte × ⌊g / 8⌋)⁺` per dimension (`u0` the
+/// gas used at entry, `R(g)` the reserve, `I` the intrinsic gas). `None` on an overflow.
+fn rlp_worst_case_total<S: Spec>(limit: &RlpLimit<S>, g: u64) -> Option<[u64; GAS_DIMENSIONS]> {
+    let evm = evm_gas_charge(g, EVM_GAS_RATIO)?;
+    let initial = S::Gas::from(evm_gas_charge(limit.intrinsic, EVM_GAS_RATIO)?);
+    let log_room = S::GAS_SCHEDULE
+        .state
+        .cache_put_per_byte
+        .checked_scalar_product(g / 8)?;
+    let absorbed: [u64; GAS_DIMENSIONS] = initial.checked_combine(log_room)?.into();
+    let base: [u64; GAS_DIMENSIONS] = limit
+        .entry
+        .checked_combine(call_reserve::<S>(limit.leaf_bound, g))?
+        .into();
+    let mut total = [0u64; GAS_DIMENSIONS];
+    for ((total, evm), (base, absorbed)) in total
+        .iter_mut()
+        .zip(evm)
+        .zip(base.into_iter().zip(absorbed))
+    {
+        *total = evm.checked_add(base.saturating_sub(absorbed))?;
+    }
+    Some(total)
+}
+
+/// The effective gas limit of an `Rlp` call: the largest `g` in `[0, upper]` such that the worst
+/// case of running with it, from the call's entry, fits the meter: `fits(g)` iff
+/// `cost(g) = (W(g) − u0)⁺` is at most the meter's remaining gas in every dimension and its value
+/// at the gas price at most the remaining funds (`rlp_worst_case_total`, private, is `W`).
+///
+/// **Why every outcome pays at most `W(effective)`.** Let `Y(g) = u0 + R(g) − cache_put_per_byte ×
+/// ⌊g / 8⌋`, so `W(g) = g × ratio + (Y(g) − I × ratio)⁺`.
+/// - `R(g) − cache_put_per_byte × ⌊g / 8⌋` is non-decreasing in `g`: `R` is the event's reserve
+///   plus [`pending_cost`] of `bound + 280 + ⌊g / 8⌋` bytes, which grows by `cache_put_per_byte`
+///   per byte and by a whole chunk's cost when the chunk count grows, so subtracting the per-byte
+///   part leaves only the chunk steps, which only add. `W` is therefore monotone in `g`, and so is
+///   `cost` and `fits` (a larger value fits no better; an overflow is "does not fit"), as
+///   [`largest_fitting`] requires.
+/// - `Y(g)` bounds `used_end − L`: the actual pending entries cost `pending_cost(tx_len +
+///   receipt_len)` and the event at most its reserve, and `tx_len ≤ bound`, `receipt_len ≤ 280 +
+///   ⌊g / 8⌋` (the lemma of [`max_leaves_len`]), so with `L = cache_put_per_byte ×
+///   (receipt_len − 280)⁺` the quantity `pending + event − L` is at most `R(g) − cache_put_per_byte ×
+///   ⌊g / 8⌋` (by the monotonicity above, and `L = 0` when `receipt_len ≤ 280`).
+/// - So on the success path the total `max(g_used × ratio + (used_end − I × ratio − L)⁺, used_end)`
+///   is at most `W(effective)`: the first term because `g_used ≤ effective` and `used_end − L ≤
+///   Y`; the second because `used_end ≤ Y + L`, `L ≤ ratio × LOG gas` (the calibration constraint
+///   of [`log_storage_gas`]) and `I + LOG gas ≤ effective` (the intrinsic and the logs' gas are
+///   both spent from the limit). A failure after the run has `L = 0`, `used_end = u0` (nothing
+///   was charged yet) and `g ≤ effective`, so its total is at most `W` too; a validation failure
+///   pays `max(min(effective, 21,000) × ratio, u0)`, at most `max(W(effective), u0)`.
+///
+/// **Lemma.** If `Y(g) ≤ I × ratio` for `g` the signed limit (about: `u0 + R(0) ≤ I × ratio`,
+/// ignoring the chunk steps), then `W(g) = g × ratio`, the cost from entry is `g × ratio − u0`,
+/// and the meter built on the signed gas limit has exactly that left, so the effective limit is
+/// the signed one. Otherwise the EVM runs with less gas than signed: a Phase 12 calibration item
+/// (the overhead should stay below the intrinsic gas times the ratio).
+pub fn rlp_effective_gas_limit<S: Spec>(limit: &RlpLimit<S>) -> u64 {
+    largest_fitting(limit.upper, |g| {
+        let Some(worst) = rlp_worst_case_total::<S>(limit, g) else {
+            return false;
+        };
+        let entry: [u64; GAS_DIMENSIONS] = limit.entry.into();
+        let mut cost = [0u64; GAS_DIMENSIONS];
+        for ((cost, worst), entry) in cost.iter_mut().zip(worst).zip(entry) {
+            *cost = worst.saturating_sub(entry);
+        }
+        let cost = S::Gas::from(cost);
+        limit.remaining_gas.checked_sub(cost).is_some()
+            && cost
+                .checked_value(limit.gas_price)
+                .is_some_and(|value| limit.remaining_funds.is_none_or(|funds| value <= funds))
+    })
 }

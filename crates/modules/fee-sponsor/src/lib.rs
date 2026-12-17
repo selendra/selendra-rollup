@@ -40,6 +40,13 @@
 //! Things to know when using it:
 //! - [`CallTarget::Module`](selendra_modules_api::CallTarget) is module-wide: a module that
 //!   dispatches nested calls (governance, a future batch module) must not be listed.
+//! - [`CallTarget::Contract`](selendra_modules_api::CallTarget) (Phase 7 S6) is one EVM
+//!   contract's address: a sponsorship pays for calls to the contracts it lists, and for no other
+//!   direct call. **`Module(15)` (the EVM) is any EVM work, not a limit:** it covers creations and
+//!   the administration directly and, through a creation's init code (which can `CALL` any
+//!   contract), any contract's code. A dApp that wants to pay only for its own contracts lists
+//!   only `Contract(..)` targets and never `Module(15)`. A plain transfer to an address is a
+//!   `Contract` call too.
 //! - With [`PayeeRule::All`] an attacker can use many accounts, so the budget is the only real
 //!   bound.
 //! - The tip is capped by the policy (`max_priority_fee_bips`, at most

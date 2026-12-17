@@ -332,7 +332,9 @@ impl<S: Spec> fmt::Display for SponsorshipAccountKey<S> {
 
 /// A string that is not a key's string form.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("not a sponsorship key (`id/address` or `id/module:n`): {0}")]
+#[error(
+    "not a sponsorship key (`id/address`, `id/module:n` or `id/contract:0x…` with 40 hex digits): {0}"
+)]
 pub struct ParseSponsorshipKeyError(String);
 
 /// Parses `{sponsorship id}/{address}`, split at the last `/` (neither part has one).
@@ -374,16 +376,28 @@ impl SponsorshipTargetKey {
     }
 }
 
-/// `{sponsorship id}/module:{n}`.
+/// `{sponsorship id}/module:{n}` or `{sponsorship id}/contract:0x{40 lowercase hex digits}`.
 impl fmt::Display for SponsorshipTargetKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.target {
             CallTarget::Module(module) => write!(f, "{}/module:{module}", self.sponsorship),
+            CallTarget::Contract(address) => {
+                write!(f, "{}/contract:0x", self.sponsorship)?;
+                address
+                    .as_ref()
+                    .iter()
+                    .try_for_each(|byte| write!(f, "{byte:02x}"))
+            }
         }
     }
 }
 
-/// Parses `{sponsorship id}/module:{n}`.
+/// Parses `{sponsorship id}/module:{n}` (`n` a `u8` in decimal) and
+/// `{sponsorship id}/contract:0x{40 hex digits}`.
+///
+/// The address is parsed as an Ethereum address is everywhere else: `0x`, then 40 hex digits, all
+/// lowercase (what the writer produces) or all uppercase, or mixed case with a valid EIP-55
+/// checksum. A checksum is not required. Anything else is an error.
 impl FromStr for SponsorshipTargetKey {
     type Err = ParseSponsorshipKeyError;
 
@@ -391,18 +405,29 @@ impl FromStr for SponsorshipTargetKey {
         let (sponsorship, target) = s
             .rsplit_once('/')
             .ok_or_else(|| ParseSponsorshipKeyError("no `/`".to_owned()))?;
-        let module = target
-            .strip_prefix("module:")
-            .ok_or_else(|| ParseSponsorshipKeyError("no `module:`".to_owned()))?;
-        Ok(Self {
-            sponsorship: sponsorship
-                .parse()
-                .map_err(|error| ParseSponsorshipKeyError(format!("{error}")))?,
-            target: CallTarget::Module(
+        let sponsorship = sponsorship
+            .parse()
+            .map_err(|error| ParseSponsorshipKeyError(format!("{error}")))?;
+        let target = if let Some(module) = target.strip_prefix("module:") {
+            CallTarget::Module(
                 module
                     .parse()
                     .map_err(|error| ParseSponsorshipKeyError(format!("{error}")))?,
-            ),
+            )
+        } else if let Some(address) = target.strip_prefix("contract:") {
+            CallTarget::Contract(
+                address
+                    .parse()
+                    .map_err(|error| ParseSponsorshipKeyError(format!("{error}")))?,
+            )
+        } else {
+            return Err(ParseSponsorshipKeyError(
+                "no `module:` or `contract:`".to_owned(),
+            ));
+        };
+        Ok(Self {
+            sponsorship,
+            target,
         })
     }
 }

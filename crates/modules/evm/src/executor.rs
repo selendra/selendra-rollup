@@ -10,9 +10,11 @@ use std::collections::BTreeMap;
 
 use revm::context::result::{EVMError, ExecutionResult, HaltReason};
 use revm::context::{BlockEnv, CfgEnv, Context, Journal, TxEnv};
+use revm::context_interface::Cfg as _;
 use revm::context_interface::block::BlobExcessGasAndPrice;
 use revm::context_interface::transaction::{AccessList, AccessListItem as RevmAccessListItem};
 use revm::handler::Handler;
+use revm::handler::validation::validate_initial_tx_gas_with_gas_params;
 use revm::primitives::hardfork::SpecId;
 use revm::primitives::{Address, B256, Bytes, TxKind, U256};
 use revm::state::Account;
@@ -118,13 +120,13 @@ fn block(env: &EvmBlockEnv) -> BlockEnv {
 /// sender is the call's.
 // revm's environments are `#[non_exhaustive]`: fields are set after construction.
 #[allow(clippy::field_reassign_with_default)]
-fn tx(tx: Tx) -> TxEnv {
+fn tx(tx: &Tx) -> TxEnv {
     let mut env = TxEnv::default();
     env.tx_type = 1;
     env.caller = tx.caller;
     env.kind = tx.to.map_or(TxKind::Create, TxKind::Call);
     env.value = tx.value;
-    env.data = tx.data;
+    env.data = tx.data.clone();
     env.nonce = tx.nonce;
     env.gas_limit = tx.gas_limit;
     env.gas_price = tx.gas_price;
@@ -143,6 +145,32 @@ fn tx(tx: Tx) -> TxEnv {
             .collect(),
     );
     env
+}
+
+/// The transaction's initial gas, `I`: revm's intrinsic gas for it (`InitialAndFloorGas`'s initial
+/// gas, **not** the EIP-7623 floor), computed with revm's own validation function and the
+/// configuration the run uses (the block's fork, its gas parameters, the same flags). A
+/// transaction whose gas limit is `I` passes revm's validation, and one whose limit is `I - 1`
+/// does not (a test pins it). The gas limit is taken as `u64::MAX` here, so that only the amount
+/// is computed.
+///
+/// `None` if revm refuses even that: it cannot happen (the initial gas is far below `u64::MAX`),
+/// and a caller treats it as `0`, the value that charges the most.
+pub(crate) fn initial_gas(env: &EvmBlockEnv, chain_id: u64, transaction: &Tx) -> Option<u64> {
+    let cfg = cfg(env, chain_id);
+    let mut tx_env = tx(transaction);
+    tx_env.gas_limit = u64::MAX;
+    validate_initial_tx_gas_with_gas_params(
+        &tx_env,
+        cfg.spec,
+        cfg.gas_params(),
+        cfg.is_eip7623_disabled(),
+        cfg.is_amsterdam_eip8037_enabled(),
+        cfg.tx_gas_limit_cap(),
+        None,
+    )
+    .ok()
+    .map(|gas| gas.initial_total_gas())
 }
 
 /// Runs `transaction` on `db` in `env`'s block, on the chain `chain_id` (the state's; the
@@ -164,7 +192,7 @@ where
     let context = Context::<BlockEnv, TxEnv, CfgEnv, _, Journal<_>, ()>::new(db, spec_of(env.fork))
         .with_cfg(cfg(env, chain_id))
         .with_block(block(env))
-        .with_tx(tx(transaction));
+        .with_tx(tx(&transaction));
     let mut evm = context.build_mainnet();
     let mut handler = SelendraHandler::new();
     match handler.run(&mut evm) {

@@ -1068,3 +1068,133 @@ mod block {
         runner.query(|rt, state| rt.evm.head(state)).unwrap()
     }
 }
+
+/// The error code and the `reason` of a call refused with `invalid_transaction`.
+fn invalid_reason(result: &selendra_modules_api::test_utils::CallResult<S>) -> (String, String) {
+    let PhaseOutcome::Reverted(RevertReason::Module(error)) = &result.outcome else {
+        panic!("not reverted by the module: {:?}", result.outcome)
+    };
+    let detail = error.error_detail().unwrap();
+    (
+        detail["error_code"].as_str().unwrap().to_string(),
+        detail["reason"].as_str().unwrap_or_default().to_string(),
+    )
+}
+
+/// P7-51: `executor::initial_gas` is revm's own initial gas `I` for the transaction at the block's
+/// fork: a transaction whose gas limit is `I` passes revm's initial gas check (it runs: here a halt or a
+/// success; a transaction with data may be refused for EIP-7623's floor instead, never for its
+/// initial gas), and one whose gas limit is `I - 1` is refused for its initial gas. Each `I` is
+/// also written out by hand (21,000, 4 per zero and 16 per non-zero data byte, 2,400 per access
+/// list address and 1,900 per key, 32,000 and 2 per initcode word for a creation), under both
+/// forks the module supports.
+#[test]
+fn the_initial_gas_is_the_gas_limit_revms_validation_accepts() {
+    use crate::executor::{self, Tx};
+    use crate::{AccessListItem, CallData, Word};
+    use revm::primitives::{Bytes, U256};
+    use selendra_primitives::crypto::EthereumPublicKey;
+
+    let sender_key: EthereumPublicKey =
+        "0x0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            .parse()
+            .unwrap();
+    let sender = sender_key.ethereum_address();
+    let item = AccessListItem {
+        address: eth(0x66),
+        storage_keys: selendra_interface::common::SafeVec::try_from(vec![
+            Word::from_be_bytes([1; 32]),
+            Word::from_be_bytes([2; 32]),
+        ])
+        .unwrap(),
+    };
+    // (to, data, access list, I by hand)
+    type Case = (Option<EthereumAddress>, Vec<u8>, Vec<AccessListItem>, u64);
+    let cases: Vec<Case> = vec![
+        (Some(eth(0x55)), vec![], vec![], 21_000),
+        // 3 zero bytes and 2 non-zero: 3 × 4 + 2 × 16.
+        (
+            Some(eth(0x55)),
+            vec![0, 0, 0, 1, 2],
+            vec![],
+            21_000 + 12 + 32,
+        ),
+        // One address with two keys: 2,400 + 2 × 1,900.
+        (Some(eth(0x55)), vec![], vec![item], 21_000 + 2_400 + 3_800),
+        // A creation with 40 zero bytes of init code: 32,000, 40 × 4, 2 words × 2.
+        (None, vec![0; 40], vec![], 21_000 + 32_000 + 160 + 4),
+    ];
+    for fork in [EvmFork::Prague, EvmFork::Osaka] {
+        for (to, data, access, by_hand) in &cases {
+            let mut config = evm_genesis();
+            config.creation_policy = CreationPolicy::Everyone;
+            config.fork = fork;
+            let mut runner = TestRunner::new(Rt::default(), &rt_config(config)).unwrap();
+            runner.set_gas(GasUnit::from([1_000_000_000; 2]), price(3, 5));
+            let env = env(&mut runner);
+            let transaction = Tx {
+                caller: sender.into(),
+                to: to.map(Into::into),
+                value: U256::ZERO,
+                data: Bytes::copy_from_slice(data),
+                nonce: 0,
+                gas_limit: 0,
+                gas_price: 8,
+                chain_id: 1961,
+                access_list: access.clone(),
+            };
+            let initial = executor::initial_gas(&env, 1961, &transaction).unwrap();
+            assert_eq!(initial, *by_hand, "{fork:?} {to:?} {data:?}");
+
+            let run = |runner: &mut TestRunner<S, Rt<S>>, gas_limit: u64| {
+                let context = context_with::<S>(
+                    <S as Spec>::Address::try_from(&sender.as_bytes()[..]).unwrap(),
+                    Credential::Secp256k1(sender_key),
+                    evm_address::<S>(9),
+                )
+                .with_uniqueness(UniquenessData::Nonce(0))
+                .with_tx_hash(selendra_interface::TxHash::new([0x77; 32]));
+                runner.call_module::<Evm<S, TestChainInfo<S>>>(
+                    CallMessage::Execute {
+                        to: *to,
+                        value: Amount::new(0),
+                        data: CallData::new(data.clone()).unwrap(),
+                        gas_limit,
+                        access_list: selendra_interface::common::SafeVec::try_from(access.clone())
+                            .unwrap(),
+                    },
+                    &context,
+                )
+            };
+            // At `I` revm's initial gas check passes: the transaction runs (a halt or a success),
+            // or, when it carries data and EIP-7623's floor is above `I`, it is refused for the
+            // floor, never for the initial gas.
+            let at = run(&mut runner, initial);
+            if at.is_committed() {
+                // (A creation has no floor in revm's initial gas.)
+                assert!(data.is_empty() || to.is_none(), "{fork:?} {to:?}");
+            } else {
+                let (code, message) = invalid_reason(&at);
+                assert_eq!(code, "invalid_transaction");
+                assert!(message.contains("gas floor"), "{fork:?} {to:?}: {message}");
+                assert!(!data.is_empty());
+            }
+            // One below, revm refuses it for its initial gas, which is `I`.
+            let below = run(&mut runner, initial - 1);
+            assert!(
+                !below.is_committed(),
+                "{fork:?} {to:?}: {:?}",
+                below.outcome
+            );
+            let (code, message) = invalid_reason(&below);
+            assert_eq!(code, "invalid_transaction");
+            assert!(
+                message.contains(&format!(
+                    "call gas cost ({initial}) exceeds the gas limit ({})",
+                    initial - 1
+                )),
+                "{fork:?} {to:?}: {message}"
+            );
+        }
+    }
+}
