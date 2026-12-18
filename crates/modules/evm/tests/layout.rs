@@ -8,7 +8,7 @@ use selendra_evm::test_utils::{TestChainInfo, TestChainInfoCall};
 use selendra_evm::{
     AccessListItem, CallData, CallMessage, CreationPolicy, EMPTY_REQUESTS_HASH, EMPTY_TRIE_ROOT,
     Event, EvmAccount, EvmBlockEnv, EvmConfig, EvmFork, EvmHash, EvmHeader, ExecutionStatus,
-    KECCAK_EMPTY, LOGS_BLOOM_BYTES, MAX_CALL_DATA_BYTES,
+    KECCAK_EMPTY, LOGS_BLOOM_BYTES, MAX_CALL_DATA_BYTES, PrecompileSet, SelendraPrecompile,
 };
 use selendra_governance::Activation;
 use selendra_interface::common::SafeVec;
@@ -91,7 +91,7 @@ fn list(addresses: &[u8]) -> SafeVec<selendra_primitives::EthereumAddress, 32> {
     SafeVec::try_from(addresses.iter().map(|b| eth(*b)).collect::<Vec<_>>()).unwrap()
 }
 
-/// Tags 1–7 are the calls; 0 is reserved for S5's `Rlp`, so it does not decode.
+/// Tags 1–8 are the calls; 0 is reserved for S5's `Rlp`, so it does not decode.
 #[test]
 fn call_tags_known_answer() {
     assert_call_tags(&[
@@ -116,8 +116,15 @@ fn call_tags_known_answer() {
         ),
         (6, CallMessage::SetMaxCodeSize { bytes: 30_000 }),
         (7, CallMessage::SetCoinbase { coinbase: eth(9) }),
+        (
+            8,
+            CallMessage::SetPrecompile {
+                precompile: SelendraPrecompile::BankBalance,
+                enabled: true,
+            },
+        ),
     ]);
-    for tag in [0u8, 8, 255] {
+    for tag in [0u8, 9, 255] {
         assert!(
             borsh::from_slice::<CallMessage>(&[tag]).is_err(),
             "tag {tag} must not decode"
@@ -145,11 +152,16 @@ fn call_tags_known_answer() {
     );
 }
 
+fn bank_balance_on() -> PrecompileSet {
+    PrecompileSet::EMPTY.with(SelendraPrecompile::BankBalance, true)
+}
+
 fn config() -> EvmConfig {
     EvmConfig {
         coinbase: eth(0xaa),
         max_code_size: 30_000,
         creation_policy: CreationPolicy::Allowlist,
+        precompiles: bank_balance_on(),
     }
 }
 
@@ -181,9 +193,10 @@ fn evm_config_encodings_known_answer() {
     let mut expected = vec![0xaa; 20];
     expected.extend(30_000u32.to_le_bytes());
     expected.push(1);
+    expected.extend(1u32.to_le_bytes());
     assert_eq!(borsh::to_vec(&config()).unwrap(), expected);
     // Addresses are written in the EIP-55 mixed-case form.
-    let json = r#"{"coinbase":"0xaAaAaAaaAaAaAaaAaAAAAAAAAaaaAaAaAaaAaaAa","max_code_size":30000,"creation_policy":"allowlist"}"#;
+    let json = r#"{"coinbase":"0xaAaAaAaaAaAaAaaAaAAAAAAAAaaaAaAaAaaAaaAa","max_code_size":30000,"creation_policy":"allowlist","precompiles":["bank_balance"]}"#;
     assert_eq!(serde_json::to_string(&config()).unwrap(), json);
     // The lowercase form is accepted too.
     let lower = json.replace("aAaAaAaaAaAaAaaAaAAAAAAAAaaaAaAaAaaAaaAa", &"aa".repeat(20));
@@ -232,6 +245,7 @@ fn env_value() -> EvmBlockEnv {
         fork: EvmFork::Osaka,
         max_code_size: 24_576,
         creation_policy: CreationPolicy::Allowlist,
+        precompiles: bank_balance_on(),
         parent_hash: EvmHash::from_bytes([3; 32]),
     }
 }
@@ -249,6 +263,7 @@ fn block_env_encodings_known_answer() {
     expected.push(1);
     expected.extend(24_576u32.to_le_bytes());
     expected.push(1);
+    expected.extend(1u32.to_le_bytes());
     expected.extend([3u8; 32]);
     assert_eq!(borsh::to_vec(&env_value()).unwrap(), expected);
     assert_eq!(
@@ -342,6 +357,10 @@ fn events_encodings() {
             added: list(&[1]),
             removed: list(&[]),
         },
+        Event::PrecompileSet {
+            precompile: SelendraPrecompile::BankBalance,
+            enabled: true,
+        },
     ];
     for event in events {
         let json = serde_json::to_string(&event).unwrap();
@@ -387,6 +406,29 @@ fn executed_event_encodings() {
             .is_err()
     );
     assert!(serde_json::from_str::<Event>(&json.replace("revert", "Revert")).is_err());
+}
+
+/// `PrecompileSet` is appended after `Executed`: its tag is 7 and the existing tags are unchanged.
+#[test]
+fn precompile_set_event_encodings() {
+    let event = Event::PrecompileSet {
+        precompile: SelendraPrecompile::BankBalance,
+        enabled: false,
+    };
+    // The tag (7), the precompile's tag (0), the flag (0).
+    assert_eq!(borsh::to_vec(&event).unwrap(), [7, 0, 0]);
+    assert_eq!(borsh::from_slice::<Event>(&[7, 0, 1]).unwrap(), {
+        Event::PrecompileSet {
+            precompile: SelendraPrecompile::BankBalance,
+            enabled: true,
+        }
+    });
+    assert_eq!(
+        serde_json::to_string(&event).unwrap(),
+        r#"{"precompile_set":{"precompile":"bank_balance","enabled":false}}"#
+    );
+    assert!(borsh::from_slice::<Event>(&[7, 1, 0]).is_err());
+    assert!(borsh::from_slice::<Event>(&[8]).is_err());
 }
 
 /// The statuses are one byte (0, 1, 2) and JSON strings only.
@@ -477,6 +519,8 @@ selendra_modules_api::consensus_roundtrip_tests! {
     evm_account_round_trips: EvmAccount,
     evm_config_round_trips: EvmConfig,
     creation_policy_round_trips: CreationPolicy,
+    selendra_precompile_round_trips: SelendraPrecompile,
+    precompile_set_round_trips: PrecompileSet,
     evm_block_env_round_trips: EvmBlockEnv,
     evm_header_round_trips: EvmHeader,
     evm_call_message_round_trips: CallMessage,

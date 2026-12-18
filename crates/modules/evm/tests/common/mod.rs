@@ -14,7 +14,7 @@ use selendra_evm::test_utils::{TestChainInfo, TestChainInfoCall, TestChainInfoCo
 use selendra_evm::{
     AccessListItem, CallData, CallMessage, Code, CreationPolicy, EVM_GAS_RATIO, Event, Evm,
     EvmAccount, EvmBlockEnv, EvmError, EvmFork, EvmGenesisConfig, EvmHash, EvmHeader,
-    GenesisAccount, GenesisStorage, Word, evm_gas_charge,
+    GenesisAccount, GenesisStorage, PrecompileSet, Word, evm_gas_charge,
 };
 use selendra_fee_params::{FeeParams, FeeParamsConfig, FeeParamsModule};
 use selendra_governance::{Activation, Governance, GovernanceConfig};
@@ -119,6 +119,7 @@ pub fn evm_config() -> EvmGenesisConfig {
         coinbase: EthereumAddress::new([0; 20]),
         max_code_size: 24_576,
         creation_policy: CreationPolicy::Everyone,
+        precompiles: PrecompileSet::EMPTY,
         creators: Vec::new(),
         accounts: Vec::new(),
     }

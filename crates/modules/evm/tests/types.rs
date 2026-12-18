@@ -3,7 +3,10 @@
 
 use alloy_primitives::{B256, U256};
 use proptest::prelude::*;
-use selendra_evm::{Code, CodeError, EvmFork, EvmHash, MAX_CODE_BYTES, StorageKey, Word};
+use selendra_evm::{
+    BANK_BALANCE_GAS, BANK_BALANCE_INPUT_BYTES, BANK_BALANCE_PRECOMPILE, Code, CodeError, EvmFork,
+    EvmHash, MAX_CODE_BYTES, PrecompileSet, SelendraPrecompile, StorageKey, Word,
+};
 use selendra_primitives::EthereumAddress;
 use selendra_state::{BorshCodec, EncodeLike};
 
@@ -402,4 +405,169 @@ mod roundtrips {
             json_roundtrip::<EvmFork>(&bytes);
         }
     }
+}
+
+// ---- Selendra's precompiles (S8) ----
+
+#[test]
+fn selendra_precompile_encodings() {
+    let bank = SelendraPrecompile::BankBalance;
+    assert_eq!(borsh_of(&bank), [0]);
+    assert_eq!(bank.tag(), 0);
+    assert_eq!(json_of(&bank), r#""bank_balance""#);
+    assert_eq!(borsh::from_slice::<SelendraPrecompile>(&[0]).unwrap(), bank);
+    assert!(borsh::from_slice::<SelendraPrecompile>(&[1]).is_err());
+    assert_eq!(
+        serde_json::from_str::<SelendraPrecompile>(r#""bank_balance""#).unwrap(),
+        bank
+    );
+    // The map form serde derives is refused, and so are other spellings and types.
+    for bad in [
+        r#"{"bank_balance":null}"#,
+        r#""BankBalance""#,
+        r#""Bank_balance""#,
+        r#""other""#,
+        "0",
+        "null",
+        "[]",
+    ] {
+        assert!(
+            serde_json::from_str::<SelendraPrecompile>(bad).is_err(),
+            "{bad}"
+        );
+    }
+    assert_eq!(SelendraPrecompile::ALL, [bank]);
+}
+
+/// The constants: the address `0x…010000` (M1), 2,100 gas (M3), 52 input bytes (M2).
+#[test]
+fn bank_balance_constants() {
+    assert_eq!(
+        BANK_BALANCE_PRECOMPILE.to_string().to_lowercase(),
+        "0x0000000000000000000000000000000000010000"
+    );
+    assert_eq!(
+        SelendraPrecompile::BankBalance.address(),
+        BANK_BALANCE_PRECOMPILE
+    );
+    assert_eq!(BANK_BALANCE_GAS, 2_100);
+    assert_eq!(BANK_BALANCE_INPUT_BYTES, 52);
+}
+
+#[test]
+fn precompile_set_borsh_known_answers() {
+    let bank = SelendraPrecompile::BankBalance;
+    assert_eq!(borsh_of(&PrecompileSet::EMPTY), [0, 0, 0, 0]);
+    assert_eq!(borsh_of(&PrecompileSet::default()), [0, 0, 0, 0]);
+    assert_eq!(
+        borsh_of(&PrecompileSet::EMPTY.with(bank, true)),
+        [1, 0, 0, 0]
+    );
+    assert_eq!(
+        borsh::from_slice::<PrecompileSet>(&[1, 0, 0, 0]).unwrap(),
+        PrecompileSet::EMPTY.with(bank, true)
+    );
+    assert_eq!(
+        borsh::from_slice::<PrecompileSet>(&[0, 0, 0, 0]).unwrap(),
+        PrecompileSet::EMPTY
+    );
+    // A bit that names no precompile is refused (one encoding per value), and so are a short
+    // and a long input.
+    for bits in [2u32, 3, 0x8000_0000, u32::MAX] {
+        assert!(
+            borsh::from_slice::<PrecompileSet>(&bits.to_le_bytes()).is_err(),
+            "{bits:#x}"
+        );
+    }
+    assert!(borsh::from_slice::<PrecompileSet>(&[1, 0, 0]).is_err());
+    assert!(borsh::from_slice::<PrecompileSet>(&[1, 0, 0, 0, 0]).is_err());
+}
+
+#[test]
+fn precompile_set_operations() {
+    let bank = SelendraPrecompile::BankBalance;
+    let on = PrecompileSet::EMPTY.with(bank, true);
+    assert!(PrecompileSet::EMPTY.is_empty());
+    assert!(!PrecompileSet::EMPTY.contains(bank));
+    assert!(on.contains(bank) && !on.is_empty());
+    assert_eq!(on.with(bank, true), on);
+    assert_eq!(on.with(bank, false), PrecompileSet::EMPTY);
+    assert_eq!(PrecompileSet::EMPTY.with(bank, false), PrecompileSet::EMPTY);
+    assert_eq!(on.iter().collect::<Vec<_>>(), vec![bank]);
+    assert_eq!(PrecompileSet::EMPTY.iter().count(), 0);
+    assert_eq!(PrecompileSet::from_iter([bank, bank]), on);
+    assert_eq!(PrecompileSet::from_iter([]), PrecompileSet::EMPTY);
+}
+
+#[test]
+fn precompile_set_json() {
+    let on = PrecompileSet::EMPTY.with(SelendraPrecompile::BankBalance, true);
+    assert_eq!(json_of(&PrecompileSet::EMPTY), "[]");
+    assert_eq!(json_of(&on), r#"["bank_balance"]"#);
+    assert_eq!(
+        serde_json::from_str::<PrecompileSet>("[]").unwrap(),
+        PrecompileSet::EMPTY
+    );
+    assert_eq!(
+        serde_json::from_str::<PrecompileSet>(r#"["bank_balance"]"#).unwrap(),
+        on
+    );
+    // Whitespace is JSON's, not the value's.
+    assert_eq!(
+        serde_json::from_str::<PrecompileSet>(r#" [ "bank_balance" ] "#).unwrap(),
+        on
+    );
+    // A duplicate, an unknown name, an element that is not a string, the map form of an
+    // element, and a value that is not an array are refused.
+    for bad in [
+        r#"["bank_balance","bank_balance"]"#,
+        r#"["other"]"#,
+        r#"["bank_balance","other"]"#,
+        r#"[0]"#,
+        r#"[null]"#,
+        r#"[["bank_balance"]]"#,
+        r#"[{"bank_balance":null}]"#,
+        r#""bank_balance""#,
+        r#"{"bank_balance":true}"#,
+        "1",
+        "null",
+        "true",
+    ] {
+        assert!(serde_json::from_str::<PrecompileSet>(bad).is_err(), "{bad}");
+    }
+    let error = serde_json::from_str::<PrecompileSet>(r#"["bank_balance","bank_balance"]"#)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("increasing tag order"), "{error}");
+}
+
+#[test_strategy::proptest]
+fn precompile_set_borsh_round_trips_known_bits_only(bits: u32) {
+    let decoded = borsh::from_slice::<PrecompileSet>(&bits.to_le_bytes());
+    match bits {
+        0 | 1 => {
+            let set = decoded.unwrap();
+            prop_assert_eq!(borsh_of(&set), bits.to_le_bytes().to_vec());
+            prop_assert_eq!(
+                serde_json::from_str::<PrecompileSet>(&json_of(&set)).unwrap(),
+                set
+            );
+        }
+        _ => prop_assert!(decoded.is_err()),
+    }
+}
+
+/// With one precompile, "any other order" cannot be reached through JSON; the rule is the
+/// decoder's (strictly increasing tags), pinned by the duplicate above and by the error text.
+/// This test pins the iteration order the encoder writes: increasing tags.
+#[test_strategy::proptest]
+fn precompile_set_iterates_in_tag_order(enabled: Vec<bool>) {
+    let set = SelendraPrecompile::ALL
+        .into_iter()
+        .zip(enabled)
+        .filter(|(_, on)| *on)
+        .map(|(precompile, _)| precompile)
+        .collect::<PrecompileSet>();
+    let tags: Vec<u8> = set.iter().map(SelendraPrecompile::tag).collect();
+    prop_assert!(tags.windows(2).all(|pair| pair[0] < pair[1]));
 }

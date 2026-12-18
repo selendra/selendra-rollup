@@ -15,7 +15,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::hooks::{EVM_GAS_RATIO, evm_base_fee, evm_gas_limit};
 use crate::{
     Code, CreationPolicy, EMPTY_TRIE_ROOT, Evm, EvmAccount, EvmConfig, EvmFork, EvmHash, EvmHeader,
-    LOGS_BLOOM_BYTES, MAX_CODE_SIZE_LIMIT, MIN_CODE_SIZE_LIMIT, StorageKey, Word,
+    LOGS_BLOOM_BYTES, MAX_CODE_SIZE_LIMIT, MIN_CODE_SIZE_LIMIT, PrecompileSet, StorageKey, Word,
 };
 
 /// The largest chain ID genesis accepts: 4,503,599,627,370,476 = ⌊(2^53 − 39) / 2⌋, the largest
@@ -101,8 +101,8 @@ impl schemars::JsonSchema for GenesisStorage {
 #[serde(deny_unknown_fields)]
 #[schemars(rename = "EvmGenesisAccount")]
 pub struct GenesisAccount {
-    /// The contract's address: not in the reserved range (the first 18 bytes zero: precompiles,
-    /// present and future, and Selendra's own precompile).
+    /// The contract's address: not in the reserved range `0x…000000`-`0x…ffffff` (the first 17
+    /// bytes zero: Ethereum's precompiles and Selendra's, present and future).
     pub address: EthereumAddress,
     /// The contract's nonce, below `u64::MAX` (EIP-2681).
     pub nonce: u64,
@@ -136,6 +136,11 @@ pub struct EvmGenesisConfig {
     pub max_code_size: u32,
     /// Who may deploy contracts.
     pub creation_policy: CreationPolicy,
+    /// The Selendra precompiles switched on from the first block: a JSON array of names in
+    /// increasing tag order, required (`[]` for none). The devnet and the testnet enable
+    /// `bank_balance` (`["bank_balance"]`); the governance admin can switch it off later
+    /// (`SetPrecompile`), a kill switch.
+    pub precompiles: PrecompileSet,
     /// The creators list, at most [`MAX_GENESIS_CREATORS`], no duplicates. Allowed with either
     /// policy (kept for a later switch to `allowlist`).
     pub creators: Vec<EthereumAddress>,
@@ -144,12 +149,13 @@ pub struct EvmGenesisConfig {
     pub accounts: Vec<GenesisAccount>,
 }
 
-/// Whether `address` is in the reserved range: its first 18 bytes are zero (`0x…0000` to
-/// `0x…ffff`).
+/// Whether `address` is in the reserved range: its first 17 bytes are zero (`0x…000000` to
+/// `0x…ffffff`): Ethereum's precompiles (`0x0000`-`0xffff`, EIP-1352) and Selendra's
+/// (`0x01_0000`-`0xff_ffff`), present and future (S8, M1).
 fn is_reserved(address: &EthereumAddress) -> bool {
     address
         .as_ref()
-        .get(..EthereumAddress::LENGTH.saturating_sub(2))
+        .get(..EthereumAddress::LENGTH.saturating_sub(3))
         .is_some_and(|prefix| prefix.iter().all(|byte| *byte == 0))
 }
 
@@ -199,7 +205,8 @@ impl EvmGenesisConfig {
             }
             if is_reserved(&address) {
                 anyhow::bail!(
-                    "predeployed address {address} is in the reserved range (first 18 bytes zero)"
+                    "predeployed address {address} is in the reserved range 0x…000000 to \
+                     0x…ffffff (first 17 bytes zero: Ethereum's and Selendra's precompiles)"
                 );
             }
             if account.nonce == u64::MAX {
@@ -284,6 +291,7 @@ impl<S: Spec, C: ChainInfo<S>> Evm<S, C> {
                 coinbase: config.coinbase,
                 max_code_size: config.max_code_size,
                 creation_policy: config.creation_policy,
+                precompiles: config.precompiles,
             },
             state,
         )?;

@@ -11,7 +11,7 @@ use common::*;
 use selendra_evm::{
     CreationPolicy, EMPTY_TRIE_ROOT, EvmAccount, EvmConfig, EvmFork, EvmGenesisConfig, EvmHash,
     GenesisStorage, KECCAK_EMPTY, MAX_CHAIN_ID, MAX_CODE_BYTES, MAX_GENESIS_ACCOUNTS,
-    MAX_GENESIS_CREATORS, MAX_GENESIS_STORAGE_SLOTS, Word,
+    MAX_GENESIS_CREATORS, MAX_GENESIS_STORAGE_SLOTS, PrecompileSet, SelendraPrecompile, Word,
 };
 use selendra_modules_api::test_utils::TestRunner;
 use selendra_primitives::EthereumAddress;
@@ -51,6 +51,7 @@ fn genesis_writes_every_item_as_configured() {
                 coinbase: eth(0xcc),
                 max_code_size: 30_000,
                 creation_policy: CreationPolicy::Allowlist,
+                precompiles: PrecompileSet::EMPTY,
             }
         );
         assert!(rt.evm.is_creator(&eth(0x11), state).unwrap());
@@ -284,9 +285,23 @@ fn reserved_addresses_are_refused() {
         config.accounts = vec![predeploy(low_eth(n), code(1))];
         rejects(config, "reserved range");
     }
-    // `0x…01_0000` is the first address outside the range.
+    // Selendra's precompile range `0x…01_0000` to `0x…ff_ffff` is reserved too (S8, M1): the
+    // first 17 bytes zero.
+    for tail in [
+        [1u8, 0, 0],
+        [0, 0xff, 0xff],
+        [0xff, 0xff, 0xff],
+        [0x7f, 0, 1],
+    ] {
+        let mut bytes = [0u8; 20];
+        bytes[17..].copy_from_slice(&tail);
+        let mut config = evm_config();
+        config.accounts = vec![predeploy(EthereumAddress::new(bytes), code(1))];
+        rejects(config, "reserved range");
+    }
+    // `0x…01_00_0000` is the first address outside the range.
     let mut bytes = [0u8; 20];
-    bytes[17] = 1;
+    bytes[16] = 1;
     let mut config = evm_config();
     config.accounts = vec![predeploy(EthereumAddress::new(bytes), code(1))];
     runner_with(config);
@@ -324,7 +339,7 @@ fn validate_runs_in_memory() {
 #[test]
 fn genesis_json() {
     let json = format!(
-        r#"{{"chain_id":1961,"fork":"prague","coinbase":"0x{z}","max_code_size":24576,"creation_policy":"everyone","creators":[],"accounts":[{{"address":"0x{a}","nonce":1,"code":"0x600060005ff3","storage":{{"0x{s1}":"0x{s2}"}}}}]}}"#,
+        r#"{{"chain_id":1961,"fork":"prague","coinbase":"0x{z}","max_code_size":24576,"creation_policy":"everyone","precompiles":["bank_balance"],"creators":[],"accounts":[{{"address":"0x{a}","nonce":1,"code":"0x600060005ff3","storage":{{"0x{s1}":"0x{s2}"}}}}]}}"#,
         z = "00".repeat(20),
         a = "a1".repeat(20),
         s1 = "00".repeat(32),
@@ -337,6 +352,34 @@ fn genesis_json() {
         serde_json::from_str::<EvmGenesisConfig>(&again).unwrap(),
         config
     );
+    assert_eq!(
+        config.precompiles,
+        PrecompileSet::EMPTY.with(SelendraPrecompile::BankBalance, true)
+    );
+    // `precompiles` is required (`[]` for none); an unknown name, a duplicate and the map form
+    // are refused.
+    let without = json.replace(r#""precompiles":["bank_balance"],"#, "");
+    assert!(serde_json::from_str::<EvmGenesisConfig>(&without).is_err());
+    let none = json.replace(r#"["bank_balance"]"#, "[]");
+    assert!(
+        serde_json::from_str::<EvmGenesisConfig>(&none)
+            .unwrap()
+            .precompiles
+            .is_empty()
+    );
+    for bad in [
+        r#"["other"]"#,
+        r#"["bank_balance","bank_balance"]"#,
+        r#"[{"bank_balance":null}]"#,
+        r#""bank_balance""#,
+        "null",
+    ] {
+        let json = json.replace(r#"["bank_balance"]"#, bad);
+        assert!(
+            serde_json::from_str::<EvmGenesisConfig>(&json).is_err(),
+            "{bad}"
+        );
+    }
     // Unknown fields, a missing field, and a duplicate storage key are refused.
     assert!(
         serde_json::from_str::<EvmGenesisConfig>(

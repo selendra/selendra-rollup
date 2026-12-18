@@ -6,7 +6,7 @@
 //! S4a adds the `Execute` call (tag `1`): a transaction running on revm. S4b adds the EVM block's
 //! transactions, receipts and logs. S5 adds the `Rlp` call (tag `0`) and the Ethereum RLP
 //! authenticator (envelope tag `3`, [`RlpAuthenticator`]). S6 adds the fees of Ethereum
-//! transactions (below).
+//! transactions (below). S8 adds the precompiles (below).
 //!
 //! # Execution (S4a)
 //! - **Gas** (D1-B): revm counts Ethereum gas; the call charges `gas_used × EVM_GAS_RATIO[d]`
@@ -44,9 +44,9 @@
 //!   time and base fee, the fee parameters' gas limit) for block 0's header.
 //! - **Calls** ([`CallMessage`]): the governance admin's only (`governance.ensure_admin`, D9):
 //!   scheduling and cancelling a fork, the creation policy, the creators list, the code size
-//!   limit and the coinbase. Each validates before it writes; changes apply from the next block,
-//!   except the creators list, which is live: `UpdateCreators` applies immediately (a map cannot
-//!   be snapshotted in O(1)), the one exception.
+//!   limit, the coinbase and the precompile switches. Each validates before it writes; changes
+//!   apply from the next block, except the creators list, which is live: `UpdateCreators` applies
+//!   immediately (a map cannot be snapshotted in O(1)), the one exception.
 //! - **Hooks**: the begin hook seals the parent's header (state root, hash, the 256-block
 //!   window) and writes the block's environment; the end hook writes the head header. See
 //!   [`hooks`] for the fallbacks: corrupt state stops the EVM, never the chain.
@@ -124,11 +124,51 @@
 //! creation's init code it pays for any contract's code (list only `Contract(..)` targets to limit
 //! a sponsorship to contracts).
 //!
+//! # Precompiles (S8)
+//! The EVM's precompile provider (`precompiles`, crate-private) is Ethereum's set of the block's
+//! fork, unchanged (revm's `EthPrecompiles`: Prague `0x01`-`0x11`, so `ecrecover`, SHA-256,
+//! RIPEMD-160, identity, modexp, the BN254 trio, Blake2f, the KZG point evaluation and EIP-2537's
+//! BLS12-381 set; Osaka adds P256VERIFY at `0x100` (EIP-7951) and modexp's EIP-7883 pricing and
+//! EIP-7823 size limits), plus Selendra's own, **read only**, each behind a switch
+//! ([`PrecompileSet`], a bit set the governance admin changes with `SetPrecompile`, snapshotted
+//! in the block environment: a change applies from the next block). Ethereum's precompiles keep
+//! their gas (M6; their proving cost is Phase 12's to measure).
+//!
+//! - **Bank balance** ([`SelendraPrecompile::BankBalance`], [`BANK_BALANCE_PRECOMPILE`]
+//!   `0x…010000`): the bank balance of an account in a token that is not SEL. Input exactly 52
+//!   bytes, `account (20) ‖ token_id (32)`; output the amount as a 32-byte big-endian word (zero
+//!   for no balance); gas a fixed [`BANK_BALANCE_GAS`] (2,100, the cold `SLOAD`: the read goes
+//!   through the uncharged accessor, so the EVM gas prices it). Any other length, SEL's token ID
+//!   (M2: SEL balances move in revm's journal during a transaction and reach the bank at the
+//!   commit, so a bank read of SEL would disagree with `BALANCE`; use `BALANCE`) and too little
+//!   gas are halts that spend all the call's gas. It reads one key, and only after the gas,
+//!   length and token checks. No logs, no writes. A failed state read is a database error
+//!   (M5: `RunError::Database`, the transaction fails as any failed read does), never a halt.
+//!   For a fee token other than SEL the fee enforcer reserves the maximum fee before the run and
+//!   refunds at settlement, so the payer's balance read here is net of that reserved fee
+//!   (deterministic, not a divergence).
+//! - **Warm precompile accounts (P7-59)**: an enabled precompile's address is warm (EIP-2929), so
+//!   the first call to it in a transaction loads its account through `EvmDb::basic` (two
+//!   uncharged reads: the SEL balance and the EVM account record) for 100 gas, not 2,600.
+//!   Bounded: once per address per transaction, about 20 addresses; Ethereum's too. Phase 12.
+//! - **The switch**: a disabled Selendra precompile is not a precompile (not warm; a call
+//!   reaches an ordinary, empty account). Genesis sets the initial set (`precompiles`, required;
+//!   the devnet and the testnet enable `bank_balance`). Selendra's precompiles live in
+//!   `0x01_0000`-`0xff_ffff`; genesis refuses a predeployed contract in `0x…000000`-`0x…ffffff`.
+//! - **No `Err`**: the provider never returns `Err` (that aborts the whole transaction as
+//!   `EVMError::Custom`); revm 43's precompiles produce no `Fatal` error.
+//! - **Not ported**: upstream's `sequencing_timestamp` (block `TIMESTAMP` is the chain's time),
+//!   and write precompiles (later, each its own review: D11).
+//!
+//! `test_utils::run_precompile` runs one call through the provider (the vectors' tests use it).
+//! Every other builder of an EVM over the state (the RPC's `eth_call`, Phase 13) must build the
+//! same provider from the block environment.
+//!
 //! # The networks
 //! The chain ID is 1961 on every network, devnets included: the user accepts the replay overlap
 //! with the old Selendra mainnet (Phase 7 plan, §8). It is still a genesis value, not a
 //! constant. The devnet's creation policy is `everyone`; the testnet's is `allowlist` until
-//! Phase 12 measures proving cost per EVM gas.
+//! Phase 12 measures proving cost per EVM gas. Both enable the `bank_balance` precompile.
 //!
 //! # Base types and revm
 //! The base types ([`Word`], [`EvmHash`], [`StorageKey`], [`Code`], [`EvmFork`]) come from step
@@ -139,8 +179,8 @@
 //! run the same code.
 //!
 //! Encodings are in `docs/serialization.md`, "EVM types (Phase 7)" and "EVM module (Phase 7
-//! S3)", "`Execute` (Phase 7 S4a)", "EVM block: transactions and receipts (Phase 7 S4b)" and "Fees for EVM
-//! transactions (Phase 7 S6)".
+//! S3)", "`Execute` (Phase 7 S4a)", "EVM block: transactions and receipts (Phase 7 S4b)", "Fees for
+//! EVM transactions (Phase 7 S6)" and "Precompiles (Phase 7 S8)".
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -163,6 +203,7 @@ mod genesis;
 mod handler;
 pub mod hooks;
 mod pending;
+mod precompiles;
 #[cfg(feature = "test-utils")]
 pub mod test_utils;
 #[cfg(test)]
@@ -196,10 +237,11 @@ use selendra_modules_api::{
 use selendra_primitives::EthereumAddress;
 use selendra_state::{StateMap, StateReader, StateValue, User};
 pub use types::{
-    AccessListItem, CallData, CallDataTooLong, Code, CodeError, CreationPolicy,
-    EMPTY_REQUESTS_HASH, EMPTY_TRIE_ROOT, EvmAccount, EvmBlockEnv, EvmConfig, EvmFork, EvmHash,
-    EvmHeader, ExecutionStatus, KECCAK_EMPTY, LOGS_BLOOM_BYTES, MAX_ACCESS_LIST_ADDRESSES,
-    MAX_ACCESS_LIST_KEYS, MAX_CALL_DATA_BYTES, MAX_CODE_BYTES, MAX_EVM_TX_GAS, SELENDRA_TX_TYPE,
+    AccessListItem, BANK_BALANCE_GAS, BANK_BALANCE_INPUT_BYTES, BANK_BALANCE_PRECOMPILE, CallData,
+    CallDataTooLong, Code, CodeError, CreationPolicy, EMPTY_REQUESTS_HASH, EMPTY_TRIE_ROOT,
+    EvmAccount, EvmBlockEnv, EvmConfig, EvmFork, EvmHash, EvmHeader, ExecutionStatus, KECCAK_EMPTY,
+    LOGS_BLOOM_BYTES, MAX_ACCESS_LIST_ADDRESSES, MAX_ACCESS_LIST_KEYS, MAX_CALL_DATA_BYTES,
+    MAX_CODE_BYTES, MAX_EVM_TX_GAS, PrecompileSet, SELENDRA_TX_TYPE, SelendraPrecompile,
     SelendraTransaction, StorageKey, Word,
 };
 pub use types::{EthereumTxType, RlpTransaction};
@@ -336,6 +378,10 @@ impl<S: Spec, C: ChainInfo<S>> Module for Evm<S, C> {
             }
             CallMessage::SetMaxCodeSize { bytes } => self.set_max_code_size(bytes, context, state),
             CallMessage::SetCoinbase { coinbase } => self.set_coinbase(coinbase, context, state),
+            CallMessage::SetPrecompile {
+                precompile,
+                enabled,
+            } => self.set_precompile(precompile, enabled, context, state),
         }
     }
 

@@ -8,10 +8,11 @@ use selendra_modules_api::{ConsensusType, ModuleEvent, required_option};
 use selendra_primitives::EthereumAddress;
 use serde::{Deserialize, Serialize};
 
-use crate::{CreationPolicy, EvmFork, ExecutionStatus, MAX_CREATOR_UPDATES};
+use crate::{CreationPolicy, EvmFork, ExecutionStatus, MAX_CREATOR_UPDATES, SelendraPrecompile};
 
 /// The module's events (keys `evm/ForkScheduled`, `evm/ForkCancelled`, `evm/CreationPolicySet`,
-/// `evm/CreatorsUpdated`, `evm/MaxCodeSizeSet`, `evm/CoinbaseSet` and `evm/Executed`).
+/// `evm/CreatorsUpdated`, `evm/MaxCodeSizeSet`, `evm/CoinbaseSet`, `evm/Executed` and
+/// `evm/PrecompileSet`).
 #[derive(
     Debug,
     Clone,
@@ -84,12 +85,20 @@ pub enum Event {
         /// `gas_used × EVM_GAS_RATIO[d]` in each gas dimension `d`.
         gas_used: u64,
     },
+    /// The admin switched a Selendra precompile on or off (appended after `Executed`: the
+    /// existing tags are unchanged).
+    PrecompileSet {
+        /// The precompile.
+        precompile: SelendraPrecompile,
+        /// Whether it is on, from the next block on.
+        enabled: bool,
+    },
 }
 
 #[cfg(feature = "arbitrary")]
 impl<'a> arbitrary::Arbitrary<'a> for Event {
     fn arbitrary(u: &mut arbitrary::Unstructured<'a>) -> arbitrary::Result<Self> {
-        Ok(match u.int_in_range(0..=6)? {
+        Ok(match u.int_in_range(0..=7)? {
             0 => Self::ForkScheduled {
                 fork: u.arbitrary()?,
                 activate_at: RollupHeight::new(u.arbitrary()?),
@@ -111,6 +120,10 @@ impl<'a> arbitrary::Arbitrary<'a> for Event {
             },
             5 => Self::CoinbaseSet {
                 coinbase: u.arbitrary()?,
+            },
+            7 => Self::PrecompileSet {
+                precompile: u.arbitrary()?,
+                enabled: u.arbitrary()?,
             },
             _ => Self::Executed {
                 sender: u.arbitrary()?,

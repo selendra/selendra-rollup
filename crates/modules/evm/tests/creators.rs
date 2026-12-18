@@ -7,7 +7,7 @@
 mod common;
 
 use common::*;
-use selendra_evm::{CallMessage, CreationPolicy, EvmConfig, EvmError};
+use selendra_evm::{CallMessage, CreationPolicy, EvmConfig, EvmError, PrecompileSet};
 use selendra_interface::common::SafeVec;
 use selendra_primitives::EthereumAddress;
 
@@ -183,6 +183,7 @@ fn everyone_to_allowlist_keeps_old_entries() {
             coinbase: EthereumAddress::new([0; 20]),
             max_code_size: 24_576,
             creation_policy: CreationPolicy::Everyone,
+            precompiles: PrecompileSet::EMPTY,
         }
     );
 }

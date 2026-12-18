@@ -1,5 +1,6 @@
 //! Test support (the `test-utils` feature; never in a node or guest build): [`TestChainInfo`],
-//! a module that implements [`ChainInfo`] until Phase 8's chain-state does.
+//! a module that implements [`ChainInfo`] until Phase 8's chain-state does, and
+//! [`run_precompile`], which runs one call through the EVM's precompile provider.
 
 use borsh::{BorshDeserialize, BorshSerialize};
 use selendra_modules_api::{
@@ -10,6 +11,14 @@ use selendra_state::{Kernel, KernelStateValue, StateReader};
 use serde::{Deserialize, Serialize};
 
 use selendra_interface::da::DaSpec;
+use selendra_modules_api::TokenId;
+use selendra_primitives::EthereumAddress;
+
+use crate::precompiles::EvmPrecompiles;
+use crate::precompiles::memory::{MemoryBank, call_inputs, context};
+use crate::{EvmFork, PrecompileSet};
+use revm::handler::PrecompileProvider;
+use revm::interpreter::InstructionResult;
 
 /// A test module that implements [`ChainInfo`] (discriminant 230, `test_chain_info`): the block's
 /// base fee and time live in Kernel state, set at genesis and by [`TestChainInfoCall`]s, which
@@ -174,5 +183,74 @@ impl<S: Spec> ChainInfo<S> for TestChainInfo<S> {
 
     fn block_timestamp<A: StateReader<Kernel>>(&self, state: &mut A) -> Option<u64> {
         self.timestamp.get(state).ok().flatten()
+    }
+}
+
+/// How a precompile call ended (see [`PrecompileRun`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrecompileRunStatus {
+    /// The precompile succeeded.
+    Success,
+    /// It reverted (no precompile does today).
+    Revert,
+    /// It halted out of gas: the call's gas limit was below its cost.
+    OutOfGas,
+    /// It halted for another reason (an invalid input): all the gas is spent, no output.
+    Halt,
+    /// The provider returned `Err` (`EVMError::Custom`): it never does, and a test asserts so.
+    ProviderError(String),
+}
+
+/// The result of [`run_precompile`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrecompileRun {
+    /// How the call ended.
+    pub status: PrecompileRunStatus,
+    /// The gas spent: a halt spends all of the call's gas limit.
+    pub gas_used: u64,
+    /// The output bytes (none for a halt).
+    pub output: Vec<u8>,
+}
+
+/// Runs one call of `address` with `input` and `gas_limit` through the EVM's precompile provider
+/// (the one a transaction runs with) at `fork`, with `enabled` Selendra precompiles on and the
+/// bank balances `balances` (account, token, amount; SEL included, for the refusal's test) in an
+/// in-memory bank. `None` if the address is not a precompile in this configuration.
+pub fn run_precompile(
+    fork: EvmFork,
+    enabled: PrecompileSet,
+    address: EthereumAddress,
+    input: &[u8],
+    gas_limit: u64,
+    balances: &[(EthereumAddress, TokenId, u128)],
+) -> Option<PrecompileRun> {
+    let spec = fork.spec_id();
+    let mut bank = MemoryBank::default();
+    for (account, token, amount) in balances {
+        bank.balances.insert(((*account).into(), *token), *amount);
+    }
+    let mut context = context(bank, spec);
+    let mut provider = EvmPrecompiles::new(spec, enabled);
+    let inputs = call_inputs(address.into(), input, gas_limit);
+    match provider.run(&mut context, &inputs) {
+        Ok(None) => None,
+        Ok(Some(result)) => {
+            let status = match result.result {
+                InstructionResult::Return => PrecompileRunStatus::Success,
+                InstructionResult::Revert => PrecompileRunStatus::Revert,
+                InstructionResult::PrecompileOOG => PrecompileRunStatus::OutOfGas,
+                _ => PrecompileRunStatus::Halt,
+            };
+            Some(PrecompileRun {
+                status,
+                gas_used: gas_limit.saturating_sub(result.gas.remaining()),
+                output: result.output.to_vec(),
+            })
+        }
+        Err(error) => Some(PrecompileRun {
+            status: PrecompileRunStatus::ProviderError(error),
+            gas_used: 0,
+            output: Vec::new(),
+        }),
     }
 }

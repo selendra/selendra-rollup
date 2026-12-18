@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AccessListItem, CallData, CreationPolicy, EVM_MODULE_DISCRIMINANT, Event, Evm, EvmError,
     EvmFork, MAX_ACCESS_LIST_ADDRESSES, MAX_CODE_SIZE_LIMIT, MIN_CODE_SIZE_LIMIT, MIN_FORK_LEAD,
-    RlpTransaction,
+    RlpTransaction, SelendraPrecompile,
 };
 
 /// The most addresses one `UpdateCreators` call adds, and the most it removes.
@@ -20,7 +20,7 @@ pub const MAX_CREATOR_UPDATES: usize = 32;
 
 /// The module's calls. Tags are explicit (pinned by a known-answer test): `0` `Rlp`, `1`
 /// `Execute`, `2` `ScheduleFork`, `3` `CancelFork`, `4` `SetCreationPolicy`, `5`
-/// `UpdateCreators`, `6` `SetMaxCodeSize`, `7` `SetCoinbase`.
+/// `UpdateCreators`, `6` `SetMaxCodeSize`, `7` `SetCoinbase`, `8` `SetPrecompile`.
 ///
 /// Every call but `Execute` and `Rlp` is the governance admin's only (`ensure_admin`, checked
 /// first), and every check comes before the first write.
@@ -134,6 +134,17 @@ pub enum CallMessage {
         /// The beneficiary.
         coinbase: EthereumAddress,
     } = 7,
+    /// Switches a Selendra precompile on or off, from the next block on (the provider is built
+    /// from the block environment's snapshot, so a change made in block `h` first applies in
+    /// block `h + 1`). A switched-off precompile is not a precompile: a call to its address
+    /// reaches an ordinary, empty account. Setting the value it already has is accepted, and
+    /// emits the event. The kill switch of a read-only precompile (S8, M4).
+    SetPrecompile {
+        /// The precompile.
+        precompile: SelendraPrecompile,
+        /// Whether it is on.
+        enabled: bool,
+    } = 8,
 }
 
 impl CallMessage {
@@ -168,7 +179,7 @@ impl CallMessage {
 #[cfg(feature = "arbitrary")]
 impl<'a> arbitrary::Arbitrary<'a> for CallMessage {
     fn arbitrary(u: &mut arbitrary::Unstructured<'a>) -> arbitrary::Result<Self> {
-        Ok(match u.int_in_range(1..=7)? {
+        Ok(match u.int_in_range(1..=8)? {
             1 => Self::Execute {
                 to: u.arbitrary()?,
                 value: u.arbitrary()?,
@@ -191,8 +202,12 @@ impl<'a> arbitrary::Arbitrary<'a> for CallMessage {
             6 => Self::SetMaxCodeSize {
                 bytes: u.arbitrary()?,
             },
-            _ => Self::SetCoinbase {
+            7 => Self::SetCoinbase {
                 coinbase: u.arbitrary()?,
+            },
+            _ => Self::SetPrecompile {
+                precompile: u.arbitrary()?,
+                enabled: u.arbitrary()?,
             },
         })
     }
@@ -330,6 +345,27 @@ impl<S: Spec, C: ChainInfo<S>> Evm<S, C> {
         self.config.set(&config, state).map_err(EvmError::state)?;
         self.emit_event(state, Event::CoinbaseSet { coinbase })
             .map_err(EvmError::state)
+    }
+
+    pub(crate) fn set_precompile(
+        &mut self,
+        precompile: SelendraPrecompile,
+        enabled: bool,
+        context: &Context<S>,
+        state: &mut impl TxState<S>,
+    ) -> Result<(), EvmError> {
+        self.ensure_admin(context, state)?;
+        let mut config = self.read_config(state)?;
+        config.precompiles = config.precompiles.with(precompile, enabled);
+        self.config.set(&config, state).map_err(EvmError::state)?;
+        self.emit_event(
+            state,
+            Event::PrecompileSet {
+                precompile,
+                enabled,
+            },
+        )
+        .map_err(EvmError::state)
     }
 
     fn ensure_admin(

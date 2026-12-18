@@ -151,8 +151,8 @@ pub enum EvmError {
     /// revm refused the transaction (`reason` is revm's message): the balance, the gas limit, the
     /// code size and so on (not the nonce: that check is off, uniqueness did it). The
     /// validation-failure gas is charged. Also a failure revm raised while running (a
-    /// precompile's `Fatal` error: none of revm's precompiles returns one), which charges the
-    /// whole effective gas limit.
+    /// precompile provider's `Err`: Selendra's never returns one, and none of revm's precompiles
+    /// produces a `Fatal` error), which charges the whole effective gas limit; kept as defence.
     #[error("invalid EVM transaction: {reason}")]
     InvalidTransaction {
         /// revm's description.

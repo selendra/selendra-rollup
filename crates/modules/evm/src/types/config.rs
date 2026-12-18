@@ -6,6 +6,8 @@ use selendra_modules_api::ConsensusType;
 use selendra_primitives::EthereumAddress;
 use serde::{Deserialize, Deserializer, Serialize};
 
+use super::PrecompileSet;
+
 /// Who may deploy contracts (Phase 7, D9).
 ///
 /// The borsh encoding is the tag, one byte (`0` `Everyone`, `1` `Allowlist`; tags are never
@@ -65,7 +67,8 @@ impl<'de> Deserialize<'de> for CreationPolicy {
 /// copies them into the block's environment).
 ///
 /// borsh: `coinbase` (20 bytes), `max_code_size` (`u32`, little-endian), `creation_policy`
-/// (one byte). JSON: the three fields by name, no other accepted.
+/// (one byte), `precompiles` (a `u32`, little-endian: the [`PrecompileSet`]'s bits). JSON: the
+/// four fields by name, no other accepted.
 #[derive(
     Clone,
     Copy,
@@ -91,4 +94,7 @@ pub struct EvmConfig {
     pub max_code_size: u32,
     /// Who may deploy contracts.
     pub creation_policy: CreationPolicy,
+    /// Which Selendra precompiles are switched on (S8, M4); the devnet and the testnet enable
+    /// `bank_balance`. The switch is the governance admin's, a kill switch.
+    pub precompiles: PrecompileSet,
 }

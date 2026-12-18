@@ -2011,9 +2011,9 @@ or all lowercase):
 | Type | borsh | JSON |
 |---|---|---|
 | `EvmAccount` | `nonce` `u64` LE, `code_hash` 32 bytes | `{"nonce", "code_hash"}`. No balance (the bank's, D5). `code_hash` is `KECCAK_EMPTY` (`0xc5d246…a470`) for a contract with no code; then there is no `code` entry |
-| `EvmConfig` | `coinbase` 20 bytes, `max_code_size` `u32` LE, `creation_policy` 1 byte | `{"coinbase", "max_code_size", "creation_policy"}` |
+| `EvmConfig` | `coinbase` 20 bytes, `max_code_size` `u32` LE, `creation_policy` 1 byte, `precompiles` `u32` LE (S8) | `{"coinbase", "max_code_size", "creation_policy", "precompiles"}` |
 | `CreationPolicy` | one byte: `0` `Everyone`, `1` `Allowlist` | `"everyone"`, `"allowlist"`; the map form `{"everyone":null}` is refused |
-| `EvmBlockEnv` | `number` `u64`, `timestamp` `u64`, `coinbase` 20 bytes, `base_fee` `u64`, `gas_limit` `u64`, `tx_gas_cap` `u64`, `prevrandao` 32 bytes, `fork` 1 byte, `max_code_size` `u32`, `creation_policy` 1 byte, `parent_hash` 32 bytes (all integers LE) | the fields by name (`creation_policy` as `"everyone"` or `"allowlist"`) |
+| `EvmBlockEnv` | `number` `u64`, `timestamp` `u64`, `coinbase` 20 bytes, `base_fee` `u64`, `gas_limit` `u64`, `tx_gas_cap` `u64`, `prevrandao` 32 bytes, `fork` 1 byte, `max_code_size` `u32`, `creation_policy` 1 byte, `precompiles` `u32` (S8), `parent_hash` 32 bytes (all integers LE) | the fields by name (`creation_policy` as `"everyone"` or `"allowlist"`, `precompiles` as an array of names) |
 | `EvmHeader` | `parent_hash` 32, `coinbase` 20, `state_root` 32, `transactions_root` 32, `receipts_root` 32, `logs_bloom` 256, then `number`, `gas_limit`, `gas_used`, `timestamp` `u64` LE, `prevrandao` 32, `base_fee` `u64` LE | the fields by name; `logs_bloom` is `0x` and 512 lowercase digits |
 
 `EvmHeader::hash` is the keccak-256 of the Ethereum RLP of the full Prague header, built with
@@ -2042,11 +2042,12 @@ first write. Changes apply from the next block, except `UpdateCreators`, which a
 | 5 | `UpdateCreators { add, remove }`, each at most 32 addresses | no address in both lists (`creator_in_both_lists`) | idempotent set and delete; applies immediately (the one exception to the next-block rule) |
 | 6 | `SetMaxCodeSize { bytes }` | in 24,576..=131,072 (`max_code_size_out_of_range`) | |
 | 7 | `SetCoinbase { coinbase }` | | |
+| 8 | `SetPrecompile { precompile, enabled }` (S8) | | sets or clears the precompile's bit in `config.precompiles`; from the next block (snapshotted in `block_env`); setting the value it has is accepted and emits the event |
 
 **Events**: `ForkScheduled { fork, activate_at, replaced }` (`replaced`: the `Activation` of the
 pending fork it replaced, or `null`), `ForkCancelled { fork, activate_at }`,
 `CreationPolicySet { policy }`, `CreatorsUpdated { added, removed }` (the call's lists),
-`MaxCodeSizeSet { bytes }`, `CoinbaseSet { coinbase }`, `Executed { sender, to, created, status, gas_used }` (tag 6; `to` and `created` are `null` for none, never missing). Hooks emit none.
+`MaxCodeSizeSet { bytes }`, `CoinbaseSet { coinbase }`, `Executed { sender, to, created, status, gas_used }` (tag 6; `to` and `created` are `null` for none, never missing), `PrecompileSet { precompile, enabled }` (tag 7, S8, appended after `Executed`: the existing tags are unchanged). Hooks emit none.
 
 **Errors**: `{"error_code": "not_admin" | "governance" | "fork_not_newer" | "no_pending_fork" |
 "max_code_size_out_of_range" | "creator_in_both_lists" | "chain_id_unset" | "forks_unset" |
@@ -2085,8 +2086,8 @@ gas, times the ratio per dimension):
   `creator_not_allowed` found before running (the sender is not a creator), and
   `invalid_transaction` from revm's validation (`Transaction` or `Header` errors);
 - the whole effective limit: a failure revm raises while running (`invalid_transaction` from a
-  precompile's `Fatal` error: revm's own never return one, and a Selendra precompile must not
-  on user input), and code missing for a stored hash (a `state` error, corrupt state);
+  precompile provider's `Err`: none of revm's precompiles returns a `Fatal` error and Selendra's
+  provider never returns `Err` (S8); kept as defence), and code missing for a stored hash (a `state` error, corrupt state);
 - the full `gas_used`, nothing committed: failures after the charge, `creator_not_allowed` found
   after running (a nested `CREATE`), `gas_overflow`, `inconsistent`, `balance_too_large`,
   `invalid_code` and `bank`.
@@ -2120,13 +2121,18 @@ slot order), `head`. Rules (each error names the rule and the entry):
   it (EIP-3860), derived.
 - `creation_policy` and `creators` (at most 1,024, no duplicates, allowed with either policy).
   Devnets use `everyone`; the testnet starts with `allowlist` until Phase 12.
+- `precompiles` (S8, required; `[]` for none): the Selendra precompiles switched on from the first
+  block, a JSON array of names in increasing tag order (`["bank_balance"]`; see "Precompiles
+  (Phase 7 S8)"). The devnet and the testnet enable `bank_balance`.
 - `accounts`, the predeployed contracts, at most 1,024, with at most 65,536 storage slots in all.
   Each `{address, nonce, code, storage}`: the code hash is computed (upstream took it from the
   config, U18); `code` is required (not empty, no `0xEF` prefix, at most `max_code_size`);
   `nonce` below `u64::MAX` (EIP-2681); `storage` is a JSON object slot → value (both `Word`),
   refused with a duplicate key (the decoder checks it; serde's maps keep the last silently) or a
-  zero value (zero means absent); no duplicate address; no address whose first 18 bytes are zero
-  (`0x…0000`–`0x…ffff`: precompiles, present and future, and S8's Selendra precompile). No balance
+  zero value (zero means absent); no duplicate address; no address whose first 17 bytes are zero
+  (`0x…000000`–`0x…ffffff`: Ethereum's precompiles, `0x0000`–`0xffff` (EIP-1352), and Selendra's,
+  `0x01_0000`–`0xff_ffff`, present and future; S3's rule was 18 bytes, which did not cover S8's
+  precompile at `0x…010000`). No balance
   field: SEL comes from the bank's genesis.
 - Genesis runs after its dependencies', and reads Kernel state through the genesis accessor
   (`GenesisState` reads and writes Kernel state): the chain info's time and base fee and the fee
@@ -2160,8 +2166,8 @@ ratio (`0` if none).
   or time, `config` or `forks` is unavailable, or the EVM base fee does not fit a `u64` (the other
   fields keep their fallbacks, so a zero gas limit marks a fallback environment; S6 must validate
   and charge against the native per-dimension price, D1-B, not only `block_env.base_fee`);
-  `coinbase`, `max_code_size`, `creation_policy` from `config` and `fork` from
-  `forks` at `h` (either missing: the genesis defaults zero, 24,576, `Everyone` and Prague); `prevrandao` the visible user root (the sequencer can predict it: not random, D13). A
+  `coinbase`, `max_code_size`, `creation_policy`, `precompiles` from `config` and `fork` from
+  `forks` at `h` (either missing: the genesis defaults zero, 24,576, `Everyone`, no precompile and Prague); `prevrandao` the visible user root (the sequencer can predict it: not random, D13). A
   missing `head` makes the parent values 0.
 - *End hook* at `h`: reads `block_env`; if it is missing or not block `h`'s, writes nothing;
   otherwise writes `head` as block `h`'s header (state root zero until the next begin hook; the
@@ -2275,8 +2281,68 @@ single second pass at `R(first)` could collapse to 0 when the reserve is dear: P
 meter can pay `gas_used × ratio + pending_cost(L) +
 event` after the run. An `Execute` pays this overhead on top of its EVM gas (native semantics); an
 `Rlp` call absorbs it into its intrinsic gas and its logs' storage, and pays only what exceeds
-them on top (S6, below). S8: a precompile that emits logs must keep the
-lemma.
+them on top (S6, below). S8: the bank-balance precompile emits no log, so the lemma (the logs'
+RLP is at most the `LOG` gas over 8) is unaffected; a later precompile that emits logs must keep
+it.
+
+### Precompiles (Phase 7 S8)
+
+The EVM's precompile provider is Ethereum's set of the block's fork plus Selendra's own, each
+Selendra one behind a switch.
+
+**Ethereum's set** (revm 43's `EthPrecompiles`, no revm feature, the pure-Rust backends; gas
+unchanged, M6): Prague `0x01` `ecrecover`, `0x02` SHA-256, `0x03` RIPEMD-160, `0x04` identity,
+`0x05` modexp (EIP-2565), `0x06`-`0x08` BN254 add, mul, pairing, `0x09` Blake2f, `0x0a` KZG point
+evaluation, `0x0b`-`0x11` BLS12-381 (EIP-2537: G1 add, G1 MSM, G2 add, G2 MSM, pairing, map to
+G1, map to G2; the old scalar-multiplication precompiles are an MSM of one pair). Osaka adds
+`0x100` P256VERIFY (EIP-7951, 6,900 gas; an invalid signature returns no output, succeeds and
+costs the same) and changes modexp (EIP-7883's pricing, minimum 500; EIP-7823: each length at most
+1,024 bytes, else a halt). Backends: k256 (`0x01`), sha2 (`0x02`, and KZG's hash) and p256
+(`0x100`) are crates SP1 patches (Phase 9); ark-bn254, ark-bls12-381 (BLS and KZG),
+aurora-engine-modexp, ripemd and revm's blake2 are not accelerated: their proving cost is unknown
+and Phase 12 measures it (SP1 cycles per gas per precompile, then reprices or changes backends).
+Until then the block gas limit stays at devnet values.
+
+**Bank balance** (`SelendraPrecompile::BankBalance`, tag 0, address
+`0x0000000000000000000000000000000000010000`, M1): read only.
+
+| | |
+|---|---|
+| Input | exactly 52 bytes: `account` (20 bytes) ‖ `token_id` (32 bytes); any other length is a halt |
+| Output | the account's bank balance in the token, a 32-byte big-endian word (zero for none) |
+| Gas | a fixed `BANK_BALANCE_GAS` = 2,100 (M3: the cold `SLOAD`; the read is uncharged, so the EVM gas prices it); a `STATICCALL` to it costs 100 (warm address) + 2,100 |
+| Halts | `gas_limit` < 2,100 (out of gas, nothing read); length ≠ 52; `token_id` = SEL (M2). A halt spends all the call's gas and returns no bytes, as for Ethereum's precompiles; the contract carries on with the call's failure flag |
+| Database error | a failed state read sets revm's context error (`ContextError::Db`): the transaction fails as any failed read does (`RunError::Database`), it is never a halt (M5) |
+
+SEL is refused because SEL balances move in revm's journal during a transaction and reach the bank
+only at the commit (D5): a bank read of SEL would disagree with `BALANCE`. Non-SEL balances cannot
+change during a run (no write path from the EVM, D11), so the bank's value is exact, except that
+for a fee token other than SEL the fee enforcer reserves the maximum fee before the run and
+refunds at settlement, so the payer's balance reads net of the reserved fee (deterministic, P7-60). The read is
+one key, through the transaction's own accessor, after the gas, length and token checks. No logs,
+no writes. Value sent to its address stays in `Vm(0x…010000)`, an account like any other.
+
+**Warm precompile accounts (P7-59).** An enabled precompile's address (Selendra's and Ethereum's)
+is warm (EIP-2929), so the first call to it in a transaction loads its account through
+`EvmDb::basic` (two uncharged reads: the SEL balance and the EVM account record) for 100 gas, not
+2,600. Bounded: once per address per transaction (revm caches the account), about 20 addresses.
+Phase 12 prices it.
+
+The provider's `run` never returns `Err` (that is `EVMError::Custom`, which aborts the whole
+transaction); revm 43's precompiles produce no `PrecompileError::Fatal`.
+
+**The switch.** `PrecompileSet` (the `precompiles` of `EvmConfig`, `EvmBlockEnv` and the genesis)
+is a bit set: bit `i` is the `SelendraPrecompile` with tag `i` (every tag below 32; a new
+precompile is a new bit, with no change of layout). borsh: a `u32`, little-endian (`[0,0,0,0]`
+none, `[1,0,0,0]` `bank_balance`); **a set bit that names no precompile is a decode error**, so
+each set has one encoding. JSON: an array of names in increasing tag order (`[]`,
+`["bank_balance"]`); an unknown name, a duplicate, an element that is not a string and any other
+order are refused. `SelendraPrecompile` borsh: its tag, one byte; JSON: the snake_case name, a
+string only (the map form is refused). A disabled precompile is not a precompile: not warm, and a
+call reaches an ordinary, empty account. The provider is built from the block environment's
+snapshot, so `SetPrecompile` (call tag 8, the governance admin's) applies from the next block.
+Every builder of an EVM over the state (Phase 13's RPC `eth_call` and `eth_estimateGas`) must build
+the same provider.
 
 ### EVM `Rlp` call and block leaves (Phase 7 S5)
 

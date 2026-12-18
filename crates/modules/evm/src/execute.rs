@@ -449,8 +449,8 @@ impl<S: Spec, C: ChainInfo<S>> Evm<S, C> {
                     state,
                 ));
             }
-            // A failure while running (a precompile's fatal error) can come after all the gas
-            // ran: it is charged the whole effective limit.
+            // A failure while running (a precompile provider's `Err`: Selendra's never returns
+            // one) can come after all the gas ran: it is charged the whole effective limit.
             Err(RunError::Custom { reason }) => {
                 return Err(self.failure(
                     effective,

@@ -12,6 +12,7 @@ mod execute;
 mod fork;
 mod hash;
 mod header;
+mod precompile;
 mod rlp;
 mod storage_key;
 mod word;
@@ -31,6 +32,10 @@ pub use execute::{
 pub use fork::EvmFork;
 pub use hash::EvmHash;
 pub use header::{EMPTY_REQUESTS_HASH, EMPTY_TRIE_ROOT, EvmHeader, LOGS_BLOOM_BYTES};
+pub use precompile::{
+    BANK_BALANCE_GAS, BANK_BALANCE_INPUT_BYTES, BANK_BALANCE_PRECOMPILE, PrecompileSet,
+    SelendraPrecompile,
+};
 pub(crate) use rlp::RlpParts;
 pub use rlp::{EthereumTxType, RlpTransaction};
 pub use storage_key::StorageKey;

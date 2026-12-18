@@ -13,10 +13,11 @@ use revm::database_interface::{DBErrorMarker, Database};
 use revm::primitives::{Address, B256, U256};
 use revm::state::{AccountInfo, Bytecode};
 use selendra_bank::{GAS_TOKEN_ID, TokenHolder};
-use selendra_modules_api::{AccountAddress, ChainInfo, Spec};
+use selendra_modules_api::{AccountAddress, Amount, ChainInfo, Spec, TokenId};
 use selendra_primitives::EthereumAddress;
 use selendra_state::{StateReader, User};
 
+use crate::precompiles::BankReader;
 use crate::{Evm, EvmHash, KECCAK_EMPTY, Word};
 
 /// Why revm could not read the state.
@@ -155,5 +156,21 @@ impl<S: Spec, C: ChainInfo<S>, A: StateReader<User>> Database for EvmDb<'_, S, C
             .get(&number, &mut *self.state)
             .map_err(EvmDbError::state)?;
         Ok(hash.map_or(B256::ZERO, B256::from))
+    }
+}
+
+impl<S: Spec, C: ChainInfo<S>, A: StateReader<User>> BankReader for EvmDb<'_, S, C, A> {
+    /// The bank's balance of `account` in `token`, through the transaction's accessor (the
+    /// uncharged one for an `Execute` or an `Rlp` call): one read, zero if there is none. It does
+    /// not touch `loaded`: only SEL balances move in the journal (D5), and the precompile refuses
+    /// SEL.
+    fn token_balance(&mut self, account: Address, token: &TokenId) -> Result<Amount, Self::Error> {
+        let holder = TokenHolder::User(S::Address::from_ethereum_address(EthereumAddress::from(
+            account,
+        )));
+        self.evm
+            .bank
+            .balance_of(holder, token, &mut *self.state)
+            .map_err(EvmDbError::state)
     }
 }

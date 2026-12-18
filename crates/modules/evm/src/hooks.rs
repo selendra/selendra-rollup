@@ -11,7 +11,7 @@ use selendra_state::{ProvableNamespace, StateRoot, VersionReader};
 use crate::pending::{self, CHUNK_BYTES, PendingBlock, PendingTxEntry};
 use crate::{
     CreationPolicy, EMPTY_TRIE_ROOT, Evm, EvmBlockEnv, EvmFork, EvmHash, EvmHeader, MAX_EVM_TX_GAS,
-    MIN_CODE_SIZE_LIMIT,
+    MIN_CODE_SIZE_LIMIT, PrecompileSet,
 };
 
 /// How many EVM gas one unit of each of Selendra's gas dimensions is worth (Phase 7, D1-B): a
@@ -176,6 +176,7 @@ impl<S: Spec, C: ChainInfo<S>> Evm<S, C> {
             max_code_size: config.map_or(MIN_CODE_SIZE_LIMIT, |config| config.max_code_size),
             creation_policy: config
                 .map_or(CreationPolicy::Everyone, |config| config.creation_policy),
+            precompiles: config.map_or(PrecompileSet::EMPTY, |config| config.precompiles),
             parent_hash,
         };
         let _ = self.block_env.set(&env, state);

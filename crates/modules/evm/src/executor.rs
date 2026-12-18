@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 
+use revm::ExecuteEvm;
 use revm::context::result::{EVMError, ExecutionResult, HaltReason};
 use revm::context::{BlockEnv, CfgEnv, Context, Journal, TxEnv};
 use revm::context_interface::Cfg as _;
@@ -15,16 +16,14 @@ use revm::context_interface::block::BlobExcessGasAndPrice;
 use revm::context_interface::transaction::{AccessList, AccessListItem as RevmAccessListItem};
 use revm::handler::Handler;
 use revm::handler::validation::validate_initial_tx_gas_with_gas_params;
-use revm::primitives::hardfork::SpecId;
 use revm::primitives::{Address, B256, Bytes, TxKind, U256};
 use revm::state::Account;
-use revm::{ExecuteEvm, MainBuilder};
 use selendra_modules_api::{ChainInfo, Spec};
 use selendra_state::{StateReader, User};
 
 use crate::db::{EvmDb, EvmDbError};
-use crate::handler::SelendraHandler;
-use crate::{AccessListItem, EvmBlockEnv, EvmFork, MAX_EVM_TX_GAS};
+use crate::handler::{SelendraHandler, new_evm};
+use crate::{AccessListItem, EvmBlockEnv, MAX_EVM_TX_GAS};
 
 /// The transaction to run, in revm's types.
 pub(crate) struct Tx {
@@ -61,23 +60,17 @@ pub(crate) enum RunError {
     /// revm refused the transaction (`EVMError::Transaction` or `Header`: validation, before
     /// anything ran, so it cost little); `reason` is its message.
     Invalid { reason: String },
-    /// revm failed **while running** (`EVMError::Custom`: a precompile's `Fatal` error, which
+    /// revm failed **while running** (`EVMError::Custom`: a precompile provider's `Err`, which
     /// can come after all the gas ran, `revm-handler`'s `frame.rs`); `reason` is its message.
     ///
-    /// **S8:** a Selendra precompile must never return `PrecompileError::Fatal` on user input:
-    /// it aborts the transaction instead of halting it (the sender is charged the whole gas
-    /// limit, and nothing is committed).
+    /// **Selendra's provider never returns `Err`** ([`EvmPrecompiles`](crate::precompiles)): its
+    /// own precompile reports every failure as a halt or a database error (M5), and revm's
+    /// precompiles produce no `PrecompileError::Fatal` (`revm-precompile` has none outside
+    /// `interface.rs`). The case stays handled, as defence: the sender is charged the whole
+    /// effective gas limit, and nothing is committed.
     Custom { reason: String },
     /// Reading the state failed.
     Database(EvmDbError),
-}
-
-/// The spec revm runs `fork` at.
-fn spec_of(fork: EvmFork) -> SpecId {
-    match fork {
-        EvmFork::Prague => SpecId::PRAGUE,
-        EvmFork::Osaka => SpecId::OSAKA,
-    }
 }
 
 /// revm's configuration for the block (`CfgEnv` is `#[non_exhaustive]`: built from its
@@ -85,7 +78,7 @@ fn spec_of(fork: EvmFork) -> SpecId {
 /// code limit is twice the code size limit (EIP-3860). The nonce check is off because the
 /// uniqueness module has done it (D4); the chain ID check is on.
 fn cfg(env: &EvmBlockEnv, chain_id: u64) -> CfgEnv {
-    let mut cfg = CfgEnv::new().with_spec_and_mainnet_gas_params(spec_of(env.fork));
+    let mut cfg = CfgEnv::new().with_spec_and_mainnet_gas_params(env.fork.spec_id());
     let code_limit = usize::try_from(env.max_code_size).unwrap_or(usize::MAX);
     cfg.chain_id = chain_id;
     cfg.tx_chain_id_check = true;
@@ -111,7 +104,7 @@ fn block(env: &EvmBlockEnv) -> BlockEnv {
     block.difficulty = U256::ZERO;
     block.prevrandao = Some(B256::from(env.prevrandao));
     block.blob_excess_gas_and_price =
-        Some(BlobExcessGasAndPrice::new_with_spec(0, spec_of(env.fork)));
+        Some(BlobExcessGasAndPrice::new_with_spec(0, env.fork.spec_id()));
     block.slot_num = env.number;
     block
 }
@@ -189,11 +182,12 @@ where
     C: ChainInfo<S>,
     A: StateReader<User>,
 {
-    let context = Context::<BlockEnv, TxEnv, CfgEnv, _, Journal<_>, ()>::new(db, spec_of(env.fork))
-        .with_cfg(cfg(env, chain_id))
-        .with_block(block(env))
-        .with_tx(tx(&transaction));
-    let mut evm = context.build_mainnet();
+    let context =
+        Context::<BlockEnv, TxEnv, CfgEnv, _, Journal<_>, ()>::new(db, env.fork.spec_id())
+            .with_cfg(cfg(env, chain_id))
+            .with_block(block(env))
+            .with_tx(tx(&transaction));
+    let mut evm = new_evm(context, env.fork.spec_id(), env.precompiles);
     let mut handler = SelendraHandler::new();
     match handler.run(&mut evm) {
         Ok(result) => {

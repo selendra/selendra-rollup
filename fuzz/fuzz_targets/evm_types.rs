@@ -7,7 +7,8 @@
 use libfuzzer_sys::fuzz_target;
 use selendra_evm::{
     AccessListItem, CallData, CallMessage, Code, CreationPolicy, EvmAccount, EvmBlockEnv,
-    EvmConfig, EvmFork, EvmHash, EvmHeader, Event, ExecutionStatus, StorageKey, Word,
+    EvmConfig, EvmFork, EvmHash, EvmHeader, Event, ExecutionStatus, PrecompileSet,
+    SelendraPrecompile, StorageKey, Word,
 };
 use selendra_governance::Scheduled;
 
@@ -52,6 +53,8 @@ fuzz_target!(|data: &[u8]| {
     borsh_canonical::<EvmAccount>(data);
     borsh_canonical::<EvmConfig>(data);
     borsh_canonical::<CreationPolicy>(data);
+    borsh_canonical::<SelendraPrecompile>(data);
+    borsh_canonical::<PrecompileSet>(data);
     borsh_canonical::<EvmBlockEnv>(data);
     borsh_canonical::<EvmHeader>(data);
     borsh_canonical::<Scheduled<EvmFork>>(data);
@@ -70,6 +73,8 @@ fuzz_target!(|data: &[u8]| {
         json_round_trips::<EvmAccount>(text);
         json_round_trips::<EvmConfig>(text);
         json_round_trips::<CreationPolicy>(text);
+        json_round_trips::<SelendraPrecompile>(text);
+        json_round_trips::<PrecompileSet>(text);
         json_round_trips::<EvmBlockEnv>(text);
         json_round_trips::<EvmHeader>(text);
         json_round_trips::<Scheduled<EvmFork>>(text);

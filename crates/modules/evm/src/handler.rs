@@ -13,20 +13,46 @@
 
 use core::marker::PhantomData;
 
+use revm::context::Evm;
 use revm::context::result::{EVMError, HaltReason, InvalidTransaction};
 use revm::context::{BlockEnv, CfgEnv, ContextTr, Journal, JournalTr, Transaction, TxEnv};
 use revm::context_interface::journaled_state::account::JournaledAccountTr;
-use revm::database_interface::Database;
+use revm::handler::instructions::EthInstructions;
 use revm::handler::pre_execution::validate_account_nonce_and_code_with_components;
-use revm::handler::{EvmTr, Handler, MainnetEvm};
+use revm::handler::{EthFrame, EvmTr, Handler};
 use revm::interpreter::InitialAndFloorGas;
+use revm::interpreter::interpreter::EthInterpreter;
 use revm::primitives::U256;
+use revm::primitives::hardfork::SpecId;
+
+use crate::PrecompileSet;
+use crate::precompiles::{BankReader, EvmPrecompiles};
 
 /// The context revm runs in: mainnet types over the database `DB`.
 pub(crate) type Ctx<DB> = revm::Context<BlockEnv, TxEnv, CfgEnv, DB, Journal<DB>, ()>;
 
-/// The EVM: revm's mainnet EVM over [`Ctx`].
-pub(crate) type SelendraEvm<DB> = MainnetEvm<Ctx<DB>>;
+/// The EVM: revm's mainnet instructions and frames over [`Ctx`], with Selendra's precompile
+/// provider ([`EvmPrecompiles`]) in place of revm's `EthPrecompiles` (S8).
+pub(crate) type SelendraEvm<DB> = Evm<
+    Ctx<DB>,
+    (),
+    EthInstructions<EthInterpreter, Ctx<DB>>,
+    EvmPrecompiles,
+    EthFrame<EthInterpreter>,
+>;
+
+/// The EVM over `ctx` at `spec`, with the Selendra precompiles in `enabled` switched on.
+pub(crate) fn new_evm<DB: BankReader>(
+    ctx: Ctx<DB>,
+    spec: SpecId,
+    enabled: PrecompileSet,
+) -> SelendraEvm<DB> {
+    Evm::new(
+        ctx,
+        EthInstructions::new_mainnet_with_spec(spec),
+        EvmPrecompiles::new(spec, enabled),
+    )
+}
 
 /// revm's handler with no fee deduction, no reimbursement and no beneficiary reward.
 pub(crate) struct SelendraHandler<DB>(PhantomData<fn() -> DB>);
@@ -37,7 +63,7 @@ impl<DB> SelendraHandler<DB> {
     }
 }
 
-impl<DB: Database> Handler for SelendraHandler<DB> {
+impl<DB: BankReader> Handler for SelendraHandler<DB> {
     type Evm = SelendraEvm<DB>;
     type Error = EVMError<DB::Error, InvalidTransaction>;
     type HaltReason = HaltReason;

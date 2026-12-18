@@ -8,7 +8,9 @@ mod eth;
 
 use common::{EvmModule, eth, execute_message};
 use eth::{Auth, CHAIN_ID, Kind, P, TestCall, build, secret, state_with};
-use selendra_evm::{CallMessage, CreationPolicy, EVM_MODULE_DISCRIMINANT, EvmFork};
+use selendra_evm::{
+    CallMessage, CreationPolicy, EVM_MODULE_DISCRIMINANT, EvmFork, SelendraPrecompile,
+};
 use selendra_interface::common::{RollupHeight, SafeVec};
 use selendra_modules_api::capabilities::TransactionAuthenticator;
 use selendra_modules_api::{CallTarget, ModuleInfo};
@@ -80,6 +82,10 @@ fn the_administration_is_the_evm_module_target() {
         },
         CallMessage::SetMaxCodeSize { bytes: 30_000 },
         CallMessage::SetCoinbase { coinbase: eth(1) },
+        CallMessage::SetPrecompile {
+            precompile: SelendraPrecompile::BankBalance,
+            enabled: true,
+        },
     ] {
         assert_eq!(call.call_target(), EVM, "{call:?}");
     }

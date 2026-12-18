@@ -6,7 +6,7 @@ use selendra_modules_api::ConsensusType;
 use selendra_primitives::EthereumAddress;
 use serde::{Deserialize, Serialize};
 
-use super::{CreationPolicy, EvmFork, EvmHash};
+use super::{CreationPolicy, EvmFork, EvmHash, PrecompileSet};
 
 /// The environment of one EVM block: a snapshot the begin-block hook takes of everything
 /// execution reads, so a block never sees two values of anything (an admin change applies from
@@ -17,7 +17,8 @@ use super::{CreationPolicy, EvmFork, EvmHash};
 /// block. The creation *policy* is snapshotted ([`creation_policy`](Self::creation_policy)).
 ///
 /// borsh: the fields in declaration order (`u64`s and `u32` little-endian, hashes and the
-/// address as bytes, `fork` and `creation_policy` as their tags). JSON: the fields by name, no
+/// address as bytes, `fork` and `creation_policy` as their tags, `precompiles` as its `u32`
+/// bits, little-endian, between `creation_policy` and `parent_hash`). JSON: the fields by name, no
 /// other accepted.
 #[derive(
     Clone,
@@ -66,6 +67,10 @@ pub struct EvmBlockEnv {
     /// Who may deploy contracts, as of the block's start (S4's deploy check reads it here, not
     /// from the configuration). The creators list itself is live.
     pub creation_policy: CreationPolicy,
+    /// Which Selendra precompiles are switched on, as of the block's start (S8: the provider is
+    /// built from this, never from the live configuration, so a `SetPrecompile` applies from the
+    /// next block).
+    pub precompiles: PrecompileSet,
     /// The hash of the parent block's header (`BLOCKHASH(number - 1)`); zero if none was sealed.
     pub parent_hash: EvmHash,
 }

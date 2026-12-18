@@ -18,7 +18,7 @@ use selendra_state::{ArrayWitness, BorshCodec, KernelStateValue, Prefix, StateVa
 use crate::test_utils::{TestChainInfo, TestChainInfoConfig};
 use crate::{
     CallMessage, CreationPolicy, EMPTY_TRIE_ROOT, Evm, EvmBlockEnv, EvmConfig, EvmFork,
-    EvmGenesisConfig, EvmHash, EvmHeader,
+    EvmGenesisConfig, EvmHash, EvmHeader, PrecompileSet,
 };
 
 type S = TestSpec;
@@ -52,6 +52,7 @@ fn evm_genesis() -> EvmGenesisConfig {
         coinbase: eth(0xcc),
         max_code_size: 40_000,
         creation_policy: CreationPolicy::Allowlist,
+        precompiles: PrecompileSet::EMPTY,
         creators: Vec::new(),
         accounts: Vec::new(),
     }
