@@ -17,7 +17,7 @@
 use selendra_state::{CacheSize, Prefix, SlotKey};
 
 /// The item index of the cache entries: no state item uses it (the module's state items are
-/// `0..=9`).
+/// `0..=16`).
 pub const PENDING_CACHE_ITEM: u8 = 255;
 
 /// The most bytes of one stored chunk: 2^19, so that every chunk, with its 8 bytes of length,

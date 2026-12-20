@@ -99,7 +99,11 @@ system's own (`docs/serialization.md`, "Module system types").
   native-only data may be cached: a cache hit changes later gas and, under D8, the header, so
   the cache must be the same natively and in the zk guest and is reverted with the state
   (including a discard of the checkpoint's revertable part). Cached values have no interior
-  mutability.
+  mutability. **Native-only code reads no User or Kernel state and puts nothing in the cache:**
+  a read only the native build makes changes the witness, which the zk guest would not replay,
+  and a cache put would change later gas. Its inputs are what the shared code already read, and
+  its only state access is an Accessory writer (a `StateWriter<Accessory>` bound, which `BlockState`
+  satisfies), so it cannot read state at all (S9's block records are written so).
 - **No logging.** No `tracing` in module code: events are the on-chain record.
 - **Governance.** A call only the admin may make checks `governance.ensure_admin(...)`, through
   a held `governance` module. A module never keeps its own admin.

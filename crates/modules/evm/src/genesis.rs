@@ -329,6 +329,9 @@ impl<S: Spec, C: ChainInfo<S>> Evm<S, C> {
                     .set(&StorageKey::new(*address, *slot), value, state)?;
             }
         }
+        // Block 0's record is not written here (S9, M12): a native-only write through the metered
+        // genesis accessor would charge gas the guest does not. Block 1's begin hook records it
+        // when it seals `head`.
         self.head.set(&header, state)?;
         Ok(())
     }

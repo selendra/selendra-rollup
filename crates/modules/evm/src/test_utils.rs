@@ -7,7 +7,10 @@ use selendra_modules_api::{
     ChainInfo, ConsensusType, Context, ErrorContext, ErrorDetail, Gas, GenesisState, Module,
     ModuleId, ModuleInfo, NotInstantiable, Spec, TxState, required_option, to_json_object,
 };
-use selendra_state::{Kernel, KernelStateValue, StateReader};
+use selendra_state::{
+    AccessoryStateMap, AccessoryStateReaderAndWriter, AccessoryStateValue, Kernel,
+    KernelStateValue, StateReader, Storage,
+};
 use serde::{Deserialize, Serialize};
 
 use selendra_interface::da::DaSpec;
@@ -16,7 +19,10 @@ use selendra_primitives::EthereumAddress;
 
 use crate::precompiles::EvmPrecompiles;
 use crate::precompiles::memory::{MemoryBank, call_inputs, context};
-use crate::{EvmFork, PrecompileSet};
+use crate::{
+    BlockRange, ChunkPosition, Evm, EvmBlockRecord, EvmFork, EvmHash, EvmTxRecord, PrecompileSet,
+    TxPosition,
+};
 use revm::handler::PrecompileProvider;
 use revm::interpreter::InstructionResult;
 
@@ -253,4 +259,79 @@ pub fn run_precompile(
             output: Vec::new(),
         }),
     }
+}
+
+/// The accessory items of the block records (S9), cloned out of an [`Evm`]: a test arranges or
+/// damages the stored records with them (through `TestRunner::query_accessory`), which no public
+/// call does.
+#[derive(Debug, Clone)]
+pub struct RecordItems {
+    /// Item 10: the block between the end hook and the finalize hook.
+    pub unsealed_block: AccessoryStateValue<EvmBlockRecord>,
+    /// Item 11: the sealed blocks, by number.
+    pub blocks: AccessoryStateMap<u64, EvmBlockRecord>,
+    /// Item 12: a block's number, by its hash.
+    pub block_numbers: AccessoryStateMap<EvmHash, u64>,
+    /// Item 13: the range of blocks kept.
+    pub block_range: AccessoryStateValue<BlockRange>,
+    /// Item 14: the transactions' records.
+    pub transactions: AccessoryStateMap<TxPosition, EvmTxRecord>,
+    /// Item 15: the chunks of the transactions' leaves.
+    pub tx_chunks: AccessoryStateMap<ChunkPosition, Vec<u8>>,
+    /// Item 16: a transaction's position, by its hash.
+    pub tx_positions: AccessoryStateMap<EvmHash, TxPosition>,
+}
+
+/// The block record items of `evm`.
+pub fn record_items<S: Spec, C: ChainInfo<S>>(evm: &Evm<S, C>) -> RecordItems {
+    RecordItems {
+        unsealed_block: evm.unsealed_block.clone(),
+        blocks: evm.blocks.clone(),
+        block_numbers: evm.block_numbers.clone(),
+        block_range: evm.block_range.clone(),
+        transactions: evm.transactions.clone(),
+        tx_chunks: evm.tx_chunks.clone(),
+        tx_positions: evm.tx_positions.clone(),
+    }
+}
+
+/// Runs the finalize hook's work again for the newest sealed block, with `kept` blocks kept
+/// instead of [`BLOCK_RECORDS_KEPT`](crate::BLOCK_RECORDS_KEPT): the block's record goes back
+/// as the unsealed block (state root zero), then it is sealed with `root` and the old blocks are
+/// pruned as the real hook does (the same function). `root` must be the root the runner passed
+/// the real hook (the runner's `root()` after the block ended), so the block's hash is the
+/// same. Nothing happens if no block is sealed.
+pub fn finalize_with_kept<S: Spec, C: ChainInfo<S>>(
+    evm: &mut Evm<S, C>,
+    root: &<S::Storage as Storage>::Root,
+    kept: u64,
+    state: &mut impl AccessoryStateReaderAndWriter,
+) {
+    let Ok(range) = evm.block_range.get(state);
+    let Some(range) = range else {
+        return;
+    };
+    let Ok(record) = evm.blocks.get(&range.last, state);
+    let Some(mut record) = record else {
+        return;
+    };
+    record.header.state_root = EvmHash::default();
+    let Ok(()) = evm.unsealed_block.set(&record, state);
+    evm.finalize_records(root, kept, state);
+}
+
+/// [`Evm::logs`] with the result caps (`max_results` logs, `max_bytes` bytes of logs) given, to
+/// reach the byte cap without 32 MiB of logs. Native only, like the read functions.
+#[cfg(feature = "native")]
+pub fn logs_capped<S: Spec, C: ChainInfo<S>>(
+    evm: &Evm<S, C>,
+    filter: &crate::LogFilter,
+    max_results: usize,
+    max_bytes: usize,
+    state: &mut impl selendra_state::StateReader<
+        selendra_state::Accessory,
+        Error = core::convert::Infallible,
+    >,
+) -> Result<Vec<crate::EvmLog>, crate::LogQueryError> {
+    evm.logs_capped(filter, max_results, max_bytes, state)
 }

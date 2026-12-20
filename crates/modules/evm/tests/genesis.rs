@@ -406,3 +406,14 @@ fn genesis_json() {
             .is_err()
     );
 }
+
+/// P7-69: the gas genesis uses is the same in the node build and the zk guest build. Block 0's
+/// record used to be written natively through the metered genesis accessor, which charged the
+/// node ~488 gas per dimension more than the guest.
+#[test]
+fn genesis_gas_is_the_same_in_every_build() {
+    use selendra_modules_api::GasUnit;
+
+    let runner = runner_with(config_with_accounts());
+    assert_eq!(runner.genesis_gas_used(), GasUnit::from([18_145, 18_145]));
+}

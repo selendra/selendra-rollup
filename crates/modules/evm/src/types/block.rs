@@ -7,11 +7,15 @@ use alloy_consensus::{Receipt, RlpEncodableReceipt};
 use alloy_primitives::{Bloom, Log};
 use alloy_rlp::{BufMut, Encodable, Header};
 use selendra_interface::TxHash;
+use selendra_interface::common::SafeVec;
 use selendra_modules_api::Amount;
 use selendra_modules_api::transaction::UniquenessData;
 use selendra_primitives::EthereumAddress;
 
-use super::{AccessListItem, EvmHash};
+use super::{
+    AccessListItem, EvmHash, MAX_ACCESS_LIST_ADDRESSES, MAX_ACCESS_LIST_KEYS, MAX_CALL_DATA_BYTES,
+    Word,
+};
 
 /// The EIP-2718 type byte of a Selendra transaction: `0x53`, ASCII `S`.
 ///
@@ -54,6 +58,206 @@ pub struct SelendraTransaction<'a> {
     pub input: &'a [u8],
     /// The access list.
     pub access_list: &'a [AccessListItem],
+}
+
+/// A Selendra transaction decoded from its leaf: the owned form of [`SelendraTransaction`]
+/// (which stays the encoder), what the block records and the read functions (Phase 13) show.
+///
+/// [`decode`](Self::decode) is exact: the type byte `0x53`, canonical RLP of the eleven fields,
+/// nothing after, and `decode(encode(t)) == t`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnedSelendraTransaction {
+    /// The chain ID.
+    pub chain_id: u64,
+    /// The hash of the rollup transaction as received.
+    pub rollup_tx_hash: TxHash,
+    /// The sender.
+    pub from: EthereumAddress,
+    /// How the rollup transaction is kept unique.
+    pub uniqueness: UniquenessData,
+    /// The EVM gas price the transaction ran at (`GASPRICE`).
+    pub gas_price: u128,
+    /// The effective gas limit revm ran with.
+    pub gas_limit: u64,
+    /// The destination; `None` for a creation.
+    pub to: Option<EthereumAddress>,
+    /// The value in wei.
+    pub value: Amount,
+    /// The call data, or the init code of a creation (at most [`MAX_CALL_DATA_BYTES`] bytes).
+    pub input: Vec<u8>,
+    /// The access list (at most [`MAX_ACCESS_LIST_ADDRESSES`] entries of at most
+    /// [`MAX_ACCESS_LIST_KEYS`] keys).
+    pub access_list: Vec<AccessListItem>,
+}
+
+/// Why a leaf is not a Selendra transaction ([`OwnedSelendraTransaction::decode`]).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SelendraTransactionError {
+    /// The first byte is not [`SELENDRA_TX_TYPE`] (or there is none).
+    #[error("not a Selendra transaction: the first byte is not 0x53")]
+    WrongType,
+    /// The RLP is malformed or not canonical (a field of the wrong shape, a length that does not
+    /// fit, bytes after the list).
+    #[error("malformed Selendra transaction: {0}")]
+    Rlp(alloy_rlp::Error),
+    /// A byte string has the wrong length (the rollup hash, `from`, `to`, an address, a key).
+    #[error("malformed Selendra transaction: the field `{field}` has the wrong length")]
+    Length {
+        /// The field.
+        field: &'static str,
+    },
+    /// The uniqueness kind is not `0` (nonce), `1` (generation) or `2` (window).
+    #[error("malformed Selendra transaction: unknown uniqueness kind {kind}")]
+    UniquenessKind {
+        /// The kind found.
+        kind: u64,
+    },
+    /// The input, the access list or one of its entries is above its cap.
+    #[error("malformed Selendra transaction: the field `{field}` is above its cap")]
+    TooLong {
+        /// The field.
+        field: &'static str,
+    },
+    /// The bytes are not the encoding of the transaction they decode to.
+    #[error("malformed Selendra transaction: not the canonical encoding")]
+    NotCanonical,
+}
+
+impl From<alloy_rlp::Error> for SelendraTransactionError {
+    fn from(error: alloy_rlp::Error) -> Self {
+        Self::Rlp(error)
+    }
+}
+
+/// `bytes` as an array of `N` bytes, or the length error of `field`.
+fn fixed<const N: usize>(
+    bytes: &[u8],
+    field: &'static str,
+) -> Result<[u8; N], SelendraTransactionError> {
+    bytes
+        .try_into()
+        .map_err(|_| SelendraTransactionError::Length { field })
+}
+
+impl OwnedSelendraTransaction {
+    /// The borrowed form, the encoder's.
+    pub fn as_transaction(&self) -> SelendraTransaction<'_> {
+        SelendraTransaction {
+            chain_id: self.chain_id,
+            rollup_tx_hash: self.rollup_tx_hash,
+            from: self.from,
+            uniqueness: self.uniqueness,
+            gas_price: self.gas_price,
+            gas_limit: self.gas_limit,
+            to: self.to,
+            value: self.value,
+            input: &self.input,
+            access_list: &self.access_list,
+        }
+    }
+
+    /// Decodes a leaf exactly: `0x53 || rlp([chain_id, rollup_tx_hash, from, uniqueness_kind,
+    /// uniqueness_value, gas_price, gas_limit, to, value, input, access_list])`, with nothing
+    /// after the list. The input and the access list are bounded by the caps of an `Execute`
+    /// call. Total: it never panics.
+    ///
+    /// # Errors
+    /// The leaf is not the canonical encoding of a Selendra transaction.
+    pub fn decode(leaf: &[u8]) -> Result<Self, SelendraTransactionError> {
+        let Some((&SELENDRA_TX_TYPE, rest)) = leaf.split_first() else {
+            return Err(SelendraTransactionError::WrongType);
+        };
+        let mut rest = rest;
+        let mut list = Header::decode_bytes(&mut rest, true)?;
+        if !rest.is_empty() {
+            return Err(alloy_rlp::Error::UnexpectedLength.into());
+        }
+        let buf = &mut list;
+        let chain_id = <u64 as alloy_rlp::Decodable>::decode(buf)?;
+        let rollup_tx_hash =
+            TxHash::new(fixed(Header::decode_bytes(buf, false)?, "rollup_tx_hash")?);
+        let from = EthereumAddress::new(fixed(Header::decode_bytes(buf, false)?, "from")?);
+        let kind = <u64 as alloy_rlp::Decodable>::decode(buf)?;
+        let number = <u64 as alloy_rlp::Decodable>::decode(buf)?;
+        let uniqueness = match kind {
+            0 => UniquenessData::Nonce(number),
+            1 => UniquenessData::Generation(number),
+            2 => UniquenessData::Window(number),
+            kind => return Err(SelendraTransactionError::UniquenessKind { kind }),
+        };
+        let gas_price = <u128 as alloy_rlp::Decodable>::decode(buf)?;
+        let gas_limit = <u64 as alloy_rlp::Decodable>::decode(buf)?;
+        let to = match Header::decode_bytes(buf, false)? {
+            [] => None,
+            bytes => Some(EthereumAddress::new(fixed(bytes, "to")?)),
+        };
+        let value = Amount::new(<u128 as alloy_rlp::Decodable>::decode(buf)?);
+        let input = Header::decode_bytes(buf, false)?;
+        if input.len() > MAX_CALL_DATA_BYTES {
+            return Err(SelendraTransactionError::TooLong { field: "input" });
+        }
+        let input = input.to_vec();
+
+        let mut items = Header::decode_bytes(buf, true)?;
+        if !buf.is_empty() {
+            return Err(alloy_rlp::Error::UnexpectedLength.into());
+        }
+        let mut access_list = Vec::new();
+        while !items.is_empty() {
+            if access_list.len() >= MAX_ACCESS_LIST_ADDRESSES {
+                return Err(SelendraTransactionError::TooLong {
+                    field: "access_list",
+                });
+            }
+            let mut entry = Header::decode_bytes(&mut items, true)?;
+            let address =
+                EthereumAddress::new(fixed(Header::decode_bytes(&mut entry, false)?, "address")?);
+            let mut keys_buf = Header::decode_bytes(&mut entry, true)?;
+            if !entry.is_empty() {
+                return Err(alloy_rlp::Error::UnexpectedLength.into());
+            }
+            let mut keys = Vec::new();
+            while !keys_buf.is_empty() {
+                if keys.len() >= MAX_ACCESS_LIST_KEYS {
+                    return Err(SelendraTransactionError::TooLong {
+                        field: "storage_keys",
+                    });
+                }
+                keys.push(Word::from_be_bytes(fixed(
+                    Header::decode_bytes(&mut keys_buf, false)?,
+                    "storage_key",
+                )?));
+            }
+            let storage_keys =
+                SafeVec::try_from(keys).map_err(|_| SelendraTransactionError::TooLong {
+                    field: "storage_keys",
+                })?;
+            access_list.push(AccessListItem {
+                address,
+                storage_keys,
+            });
+        }
+        let decoded = Self {
+            chain_id,
+            rollup_tx_hash,
+            from,
+            uniqueness,
+            gas_price,
+            gas_limit,
+            to,
+            value,
+            input,
+            access_list,
+        };
+        // Whatever the RLP decoder let through, the bytes must be the encoding of what they
+        // decode to: one encoding per transaction.
+        let mut encoded = Vec::with_capacity(leaf.len());
+        decoded.as_transaction().encode_2718(&mut encoded);
+        if encoded != leaf {
+            return Err(SelendraTransactionError::NotCanonical);
+        }
+        Ok(decoded)
+    }
 }
 
 /// The length of the RLP list whose payload is `payload_length` bytes (header and payload).

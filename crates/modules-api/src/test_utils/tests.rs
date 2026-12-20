@@ -5,7 +5,10 @@ use std::marker::PhantomData;
 use borsh::{BorshDeserialize, BorshSerialize};
 use selendra_interface::common::RollupHeight;
 use selendra_state::metered::{PhaseOutcome, RevertReason};
-use selendra_state::{BorshCodec, Prefix, SlotKey, StateValue, Storage};
+use selendra_state::{
+    AccessoryStateReaderAndWriter, BorshCodec, Prefix, ProvableNamespace, SlotKey, StateRoot,
+    StateValue, Storage,
+};
 use serde::{Deserialize, Serialize};
 
 use super::*;
@@ -34,6 +37,16 @@ fn cache_key() -> SlotKey {
 
 fn log() -> StateValue<Log> {
     StateValue::with_codec(Prefix::new(229, 0), BorshCodec)
+}
+
+/// The user root each begin hook of `second` was given, in order.
+fn begun_roots() -> StateValue<Vec<[u8; 32]>> {
+    StateValue::with_codec(Prefix::new(229, 2), BorshCodec)
+}
+
+/// The user root each finalize hook of `second` was given, in order (Accessory state).
+fn finalized_roots() -> selendra_state::AccessoryStateValue<Vec<[u8; 32]>> {
+    selendra_state::AccessoryStateValue::with_codec(Prefix::new(229, 3), BorshCodec)
 }
 
 #[derive(
@@ -223,14 +236,29 @@ impl<S: Spec> Module for Second<S> {
 
     fn begin_rollup_block_hook(
         &mut self,
-        _visible_hash: &<S::Storage as Storage>::Root,
+        visible_hash: &<S::Storage as Storage>::Root,
         state: &mut BlockState<'_, S>,
     ) {
         append_in_block(state, (BEGIN, SECOND));
+        let Ok(roots) = begun_roots().get(state);
+        let mut roots = roots.unwrap_or_default();
+        roots.push(visible_hash.namespace_root(ProvableNamespace::User));
+        let Ok(()) = begun_roots().set(&roots, state);
     }
 
     fn end_rollup_block_hook(&mut self, state: &mut BlockState<'_, S>) {
         append_in_block(state, (END, SECOND));
+    }
+
+    fn finalize_hook(
+        &mut self,
+        root_hash: &<S::Storage as Storage>::Root,
+        state: &mut impl AccessoryStateReaderAndWriter,
+    ) {
+        let Ok(roots) = finalized_roots().get(state);
+        let mut roots = roots.unwrap_or_default();
+        roots.push(root_hash.namespace_root(ProvableNamespace::User));
+        let Ok(()) = finalized_roots().set(&roots, state);
     }
 
     fn pre_dispatch_tx_hook<T: TxState<S>>(
@@ -411,6 +439,39 @@ fn blocks_advance_and_run_hooks_in_field_order() {
     assert_eq!(
         runner.query(|_, state| state.current_visible_slot_number().get()),
         5
+    );
+}
+
+/// With the `native` feature the runner runs the runtime's finalize hook once for genesis and
+/// once for each block ended, on the block's Accessory writes, with the root the next block's
+/// begin hook gets (M2): the roots they saw are the same, in order, and the last is the runner's.
+/// Without the feature (the zk guest) the finalize hook never runs.
+#[cfg(feature = "native")]
+#[test]
+fn the_finalize_hook_runs_once_per_block_with_the_root_the_next_begin_hook_gets() {
+    let mut runner = runner(5);
+    let finalized = |runner: &mut Runner| {
+        runner
+            .query_accessory(|_, state| finalized_roots().get(state))
+            .unwrap_or_else(|never| match never {})
+            .unwrap_or_default()
+    };
+    // After genesis: one finalize (the genesis root) and one begin (block 1's, the same root).
+    let genesis_root = runner.root().namespace_root(ProvableNamespace::User);
+    assert_eq!(finalized(&mut runner), [genesis_root]);
+    runner
+        .call_module::<Tally<S>>(TallyCall::Add(1), &context(sender()))
+        .expect_committed();
+    runner.advance_blocks(3);
+    let finalized = finalized(&mut runner);
+    let begun = runner.query(|_, state| begun_roots().get(state).unwrap().unwrap_or_default());
+    assert_eq!(finalized.len(), 4);
+    assert_eq!(finalized, begun);
+    assert_eq!(finalized[0], genesis_root);
+    assert_ne!(finalized[1], genesis_root);
+    assert_eq!(
+        finalized.last(),
+        Some(&runner.root().namespace_root(ProvableNamespace::User))
     );
 }
 

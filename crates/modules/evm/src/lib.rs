@@ -6,7 +6,8 @@
 //! S4a adds the `Execute` call (tag `1`): a transaction running on revm. S4b adds the EVM block's
 //! transactions, receipts and logs. S5 adds the `Rlp` call (tag `0`) and the Ethereum RLP
 //! authenticator (envelope tag `3`, [`RlpAuthenticator`]). S6 adds the fees of Ethereum
-//! transactions (below). S8 adds the precompiles (below).
+//! transactions (below). S8 adds the precompiles (below). S9 adds the block records and the read
+//! functions (below).
 //!
 //! # Execution (S4a)
 //! - **Gas** (D1-B): revm counts Ethereum gas; the call charges `gas_used × EVM_GAS_RATIO[d]`
@@ -69,9 +70,8 @@
 //! The effective gas limit is the largest one that fits the meter with its own reserve (a
 //! binary search, [`largest_fitting`]).
 //!
-//! Not in the EVM block yet: accessory blocks, receipts and indexes (S9). The native overhead (the
-//! pending entries and the `Executed` event) is outside EVM gas for an `Execute`; an `Rlp` call
-//! absorbs it into its intrinsic gas and its logs' storage (S6, below).
+//! The native overhead (the pending entries and the `Executed` event) is outside EVM gas for an
+//! `Execute`; an `Rlp` call absorbs it into its intrinsic gas and its logs' storage (S6, below).
 //!
 //! # Ethereum transactions (S5)
 //! [`RlpAuthenticator`] plugs into `SelendraAuthenticator` as the tag-3 authenticator. It charges
@@ -164,6 +164,34 @@
 //! Every other builder of an EVM over the state (the RPC's `eth_call`, Phase 13) must build the
 //! same provider from the block environment.
 //!
+//! # Block records (S9)
+//! Every EVM block is recorded **natively, in accessory state** (never in the state root or the
+//! zk guest): its sealed header, each transaction with its receipt (the same chunks the pending
+//! set holds), the indexes by block hash and by transaction hash, and the range of blocks kept
+//! ([`BlockRange`]; the last [`BLOCK_RECORDS_KEPT`] = 10,000, at most
+//! [`MAX_PRUNED_PER_FINALIZE`] pruned per block). Nothing is written inside a call. The **end
+//! hook** writes the transaction records and the **unsealed** block from the leaves it already
+//! read, through an Accessory writer only, so it reads no User or Kernel state and puts nothing in
+//! the cache (a read only the node makes would change the witness); the **finalize hook** seals
+//! the block with the user root it is given (the Phase 8 STF must give it the root the next begin
+//! hook gets, so the hash is `BLOCKHASH`'s), writes the block record and the indexes and prunes.
+//! Block 0 is recorded by block 1's begin hook (natively), which writes it from the header it
+//! seals (genesis writes no record: a native-only write there would charge native-only gas). An `Rlp` transaction's sender is recovered again in the end hook (the
+//! signature is checked as the authenticator did). The receipt's `effectiveGasPrice` is Ethereum's
+//! formula for an `Rlp` call and `GASPRICE` for an `Execute`; the SEL a settlement charged is not
+//! recorded.
+//!
+//! The **read functions** are methods of [`Evm`] (native only) over a reader of Accessory state,
+//! returning Selendra's records and never RPC types: `block_range`, `latest_block_number`,
+//! `block_by_number`, `block_by_hash`, `transaction_at`, `transaction_by_hash`,
+//! `block_transactions`, `logs` (a [`LogFilter`], at most [`MAX_LOG_BLOCK_RANGE`] blocks and
+//! [`MAX_LOG_RESULTS`] logs and [`MAX_LOG_RESULT_BYTES`] bytes of logs, an error and not a
+//! truncation) and `fee_history` (at most
+//! [`MAX_FEE_HISTORY_BLOCKS`] blocks and [`MAX_FEE_HISTORY_PERCENTILES`] percentiles in basis
+//! points; rewards as geth computes them, [`block_rewards`]). [`suggested_gas_price`] is the next
+//! base fee plus a zero tip ([`SUGGESTED_PRIORITY_FEE_PER_GAS`]): there is no tip auction.
+//! Absent and pruned read as `None`.
+//!
 //! # The networks
 //! The chain ID is 1961 on every network, devnets included: the user accepts the replay overlap
 //! with the old Selendra mainnet (Phase 7 plan, §8). It is still a genesis value, not a
@@ -180,7 +208,8 @@
 //!
 //! Encodings are in `docs/serialization.md`, "EVM types (Phase 7)" and "EVM module (Phase 7
 //! S3)", "`Execute` (Phase 7 S4a)", "EVM block: transactions and receipts (Phase 7 S4b)", "Fees for
-//! EVM transactions (Phase 7 S6)" and "Precompiles (Phase 7 S8)".
+//! EVM transactions (Phase 7 S6)", "Precompiles (Phase 7 S8)" and "EVM block records (Phase 7
+//! S9)".
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -204,6 +233,9 @@ mod handler;
 pub mod hooks;
 mod pending;
 mod precompiles;
+mod read;
+#[cfg(feature = "native")]
+mod records;
 #[cfg(feature = "test-utils")]
 pub mod test_utils;
 #[cfg(test)]
@@ -226,6 +258,12 @@ pub use genesis::{
 };
 pub use hooks::{EVM_GAS_RATIO, evm_base_fee, evm_gas_limit};
 pub use pending::{CHUNK_BYTES, PENDING_CACHE_ITEM};
+pub use read::{
+    EvmFeeHistory, EvmLog, EvmReceipt, EvmTransaction, FeeHistoryError, LogFilter, LogQueryError,
+    MAX_FEE_HISTORY_BLOCKS, MAX_FEE_HISTORY_PERCENTILES, MAX_LOG_BLOCK_RANGE,
+    MAX_LOG_FILTER_ADDRESSES, MAX_LOG_FILTER_TOPICS, MAX_LOG_RESULT_BYTES, MAX_LOG_RESULTS,
+    SUGGESTED_PRIORITY_FEE_PER_GAS, block_rewards, suggested_gas_price,
+};
 use selendra_bank::Bank;
 use selendra_fee_params::FeeParamsModule;
 use selendra_governance::{Activation, Governance, Scheduled};
@@ -235,7 +273,10 @@ use selendra_modules_api::{
     ChainInfo, Context, GenesisState, Module, ModuleId, ModuleInfo, Spec, TxState,
 };
 use selendra_primitives::EthereumAddress;
-use selendra_state::{StateMap, StateReader, StateValue, User};
+use selendra_state::{
+    AccessoryStateMap, AccessoryStateReaderAndWriter, AccessoryStateValue, StateMap, StateReader,
+    StateValue, Storage, User,
+};
 pub use types::{
     AccessListItem, BANK_BALANCE_GAS, BANK_BALANCE_INPUT_BYTES, BANK_BALANCE_PRECOMPILE, CallData,
     CallDataTooLong, Code, CodeError, CreationPolicy, EMPTY_REQUESTS_HASH, EMPTY_TRIE_ROOT,
@@ -243,6 +284,10 @@ pub use types::{
     LOGS_BLOOM_BYTES, MAX_ACCESS_LIST_ADDRESSES, MAX_ACCESS_LIST_KEYS, MAX_CALL_DATA_BYTES,
     MAX_CODE_BYTES, MAX_EVM_TX_GAS, PrecompileSet, SELENDRA_TX_TYPE, SelendraPrecompile,
     SelendraTransaction, StorageKey, Word,
+};
+pub use types::{
+    BlockRange, ChunkPosition, EvmBlockRecord, EvmTxRecord, OwnedSelendraTransaction,
+    SelendraTransactionError, TxPosition,
 };
 pub use types::{EthereumTxType, RlpTransaction};
 
@@ -267,6 +312,15 @@ const _: () = assert!(MAX_CODE_SIZE_LIMIT as usize == MAX_CODE_BYTES);
 
 /// How many block hashes are kept: `BLOCKHASH` reaches the 256 blocks before the current one.
 pub const BLOCK_HASH_WINDOW: u64 = 256;
+
+/// How many sealed blocks' records the finalize hook keeps (D8): the last 10,000. Older blocks'
+/// records are pruned (a block's record, its transactions, their chunks and the index entries).
+/// Phase 10 TODO: the node's setting (archive nodes keep everything).
+pub const BLOCK_RECORDS_KEPT: u64 = 10_000;
+
+/// The most blocks one finalize hook prunes: one in steady state; the bound keeps the hook
+/// bounded if the newest block jumps or Phase 10 lowers the setting.
+pub const MAX_PRUNED_PER_FINALIZE: u64 = 16;
 
 /// The EVM module's discriminant (`15`, the `module_info` attribute of [`Evm`], which needs a
 /// literal): the module's [`CallTarget`](selendra_modules_api::CallTarget) for a call that is not a
@@ -323,6 +377,27 @@ pub struct Evm<S: Spec, C: ChainInfo<S>> {
     /// The environment the current block executes against.
     #[state(item = 9)]
     block_env: StateValue<EvmBlockEnv>,
+    /// Block `h`'s record from the end hook until the finalize hook seals it (S9, accessory).
+    #[state(item = 10)]
+    unsealed_block: AccessoryStateValue<EvmBlockRecord>,
+    /// The sealed blocks kept, by number (S9, accessory).
+    #[state(item = 11)]
+    blocks: AccessoryStateMap<u64, EvmBlockRecord>,
+    /// The number of a sealed block, by its hash (S9, accessory).
+    #[state(item = 12)]
+    block_numbers: AccessoryStateMap<EvmHash, u64>,
+    /// The range of sealed blocks kept (S9, accessory).
+    #[state(item = 13)]
+    block_range: AccessoryStateValue<BlockRange>,
+    /// The transactions' records, by position (S9, accessory).
+    #[state(item = 14)]
+    transactions: AccessoryStateMap<TxPosition, EvmTxRecord>,
+    /// The chunks of each transaction's two leaves, by position (S9, accessory).
+    #[state(item = 15)]
+    tx_chunks: AccessoryStateMap<ChunkPosition, Vec<u8>>,
+    /// The position of a transaction, by its hash (S9, accessory).
+    #[state(item = 16)]
+    tx_positions: AccessoryStateMap<EvmHash, TxPosition>,
 }
 
 impl<S: Spec, C: ChainInfo<S>> Module for Evm<S, C> {
@@ -395,6 +470,14 @@ impl<S: Spec, C: ChainInfo<S>> Module for Evm<S, C> {
 
     fn end_rollup_block_hook(&mut self, state: &mut selendra_modules_api::BlockState<'_, S>) {
         self.end_block(state);
+    }
+
+    fn finalize_hook(
+        &mut self,
+        root_hash: &<S::Storage as Storage>::Root,
+        state: &mut impl AccessoryStateReaderAndWriter,
+    ) {
+        self.finalize_records(root_hash, BLOCK_RECORDS_KEPT, state);
     }
 }
 

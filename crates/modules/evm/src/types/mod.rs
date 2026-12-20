@@ -1,7 +1,8 @@
 //! The EVM's types: the base types [`Word`], [`EvmHash`], [`StorageKey`], [`Code`] and
 //! [`EvmFork`], and the stored records [`EvmAccount`], [`EvmConfig`], [`EvmBlockEnv`] and
 //! [`EvmHeader`], each with a canonical borsh and JSON encoding (`docs/serialization.md`, "EVM
-//! types (Phase 7)" and "EVM module (Phase 7 S3)").
+//! types (Phase 7)" and "EVM module (Phase 7 S3)"). The block history's records ([`EvmBlockRecord`]
+//! and the others, S9) have a borsh encoding only.
 
 mod account;
 mod block;
@@ -13,6 +14,7 @@ mod fork;
 mod hash;
 mod header;
 mod precompile;
+mod records;
 mod rlp;
 mod storage_key;
 mod word;
@@ -21,7 +23,9 @@ pub use account::{EvmAccount, KECCAK_EMPTY};
 #[cfg(test)]
 pub(crate) use block::receipt_leaf;
 pub(crate) use block::receipt_leaf_typed;
-pub use block::{SELENDRA_TX_TYPE, SelendraTransaction};
+pub use block::{
+    OwnedSelendraTransaction, SELENDRA_TX_TYPE, SelendraTransaction, SelendraTransactionError,
+};
 pub use block_env::EvmBlockEnv;
 pub use code::{Code, CodeError, MAX_CODE_BYTES};
 pub use config::{CreationPolicy, EvmConfig};
@@ -36,6 +40,7 @@ pub use precompile::{
     BANK_BALANCE_GAS, BANK_BALANCE_INPUT_BYTES, BANK_BALANCE_PRECOMPILE, PrecompileSet,
     SelendraPrecompile,
 };
+pub use records::{BlockRange, ChunkPosition, EvmBlockRecord, EvmTxRecord, TxPosition};
 pub(crate) use rlp::RlpParts;
 pub use rlp::{EthereumTxType, RlpTransaction};
 pub use storage_key::StorageKey;

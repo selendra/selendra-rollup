@@ -532,6 +532,36 @@ fn recover(signature: &Signature, prehash: &[u8; 32]) -> Result<EthereumPublicKe
         .map_err(|error| failed(&error))
 }
 
+/// What the block records need of a signed Ethereum transaction (S9, M4): the signer and the
+/// fields the receipt's derived values come from.
+#[cfg(feature = "native")]
+pub(crate) struct RlpFacts {
+    /// The recovered signer.
+    pub(crate) from: EthereumAddress,
+    pub(crate) nonce: u64,
+    pub(crate) to: Option<EthereumAddress>,
+    pub(crate) max_fee_per_gas: u128,
+    pub(crate) max_priority_fee_per_gas: u128,
+}
+
+/// The signer and fees of the signed transaction `raw_tx`, with the authenticator's own `decode`,
+/// `check` (without a chain ID to compare) and `recover`: the same checks, unmetered. The
+/// authenticator accepted these bytes, so an error is unreachable; the caller records what it
+/// can. Native only: the end hook's second recovery of a transaction (S9, M4).
+#[cfg(feature = "native")]
+pub(crate) fn rlp_facts(raw_tx: &[u8]) -> Result<RlpFacts, FatalError> {
+    let Decoded { envelope, .. } = decode(raw_tx)?;
+    let checked = check(&envelope, None)?;
+    let key = recover(envelope.signature(), &envelope.signature_hash().0)?;
+    Ok(RlpFacts {
+        from: key.ethereum_address(),
+        nonce: checked.nonce,
+        to: checked.to,
+        max_fee_per_gas: checked.max_fee_per_gas,
+        max_priority_fee_per_gas: checked.max_priority_fee_per_gas,
+    })
+}
+
 impl<S: Spec, Call: From<CallMessage>> EthereumAuthenticator<S, Call> for RlpAuthenticator {
     fn authenticate_rlp<A: AuthenticatorState<S>>(
         tx_hash: TxHash,

@@ -6,12 +6,15 @@
 
 use selendra_modules_api::{Amount, BlockState, ChainInfo, GAS_DIMENSIONS, Spec};
 use selendra_primitives::EthereumAddress;
-use selendra_state::{ProvableNamespace, StateRoot, VersionReader};
+use selendra_state::{
+    AccessoryStateReaderAndWriter, ProvableNamespace, StateRoot, Storage, VersionReader,
+};
 
 use crate::pending::{self, CHUNK_BYTES, PendingBlock, PendingTxEntry};
 use crate::{
-    CreationPolicy, EMPTY_TRIE_ROOT, Evm, EvmBlockEnv, EvmFork, EvmHash, EvmHeader, MAX_EVM_TX_GAS,
-    MIN_CODE_SIZE_LIMIT, PrecompileSet,
+    BlockRange, ChunkPosition, CreationPolicy, EMPTY_TRIE_ROOT, Evm, EvmBlockEnv, EvmFork, EvmHash,
+    EvmHeader, MAX_EVM_TX_GAS, MAX_PRUNED_PER_FINALIZE, MIN_CODE_SIZE_LIMIT, PrecompileSet,
+    TxPosition,
 };
 
 /// How many EVM gas one unit of each of Selendra's gas dimensions is worth (Phase 7, D1-B): a
@@ -94,6 +97,8 @@ impl<S: Spec, C: ChainInfo<S>> Evm<S, C> {
     ///    the schedule (the genesis defaults if either is missing); `PREVRANDAO` is the visible
     ///    user root, which the sequencer can predict (it is not random). A missing `head` makes
     ///    the parent values `0`.
+    ///
+    /// Natively, sealing block 0 also records it (M12): see `record_genesis_block`.
     pub(crate) fn begin_block(
         &mut self,
         visible_hash: &<S::Storage as selendra_state::Storage>::Root,
@@ -113,6 +118,11 @@ impl<S: Spec, C: ChainInfo<S>> Evm<S, C> {
                 parent.state_root = root;
                 let _ = self.head.set(&parent, state);
                 let _ = self.block_hashes.set(&parent.number, &parent.hash(), state);
+                // Block 0's record (S9, M12): natively only, from the sealed header in hand.
+                #[cfg(feature = "native")]
+                if parent.number == 0 {
+                    let Ok(()) = self.record_genesis_block(&parent, state);
+                }
                 if let Some(expired) = parent.number.checked_sub(crate::BLOCK_HASH_WINDOW) {
                     let _ = self.block_hashes.delete(&expired, state);
                 }
@@ -231,6 +241,152 @@ impl<S: Spec, C: ChainInfo<S>> Evm<S, C> {
             base_fee: env.base_fee,
         };
         let _ = self.head.set(&header, state);
+        // The block's records (S9, M1): natively only, from the leaves already read, into
+        // Accessory state. Nothing provable depends on it (M3).
+        #[cfg(feature = "native")]
+        {
+            let Ok(()) = self.record_block(&header, &tx_leaves, &receipt_leaves, state);
+        }
+    }
+
+    /// The finalize hook's work (S9, M1, M7): seals the unsealed block with `root` and prunes.
+    /// Natively only (the trait's contract: the zk guest never calls the finalize hook). `kept`
+    /// is [`BLOCK_RECORDS_KEPT`](crate::BLOCK_RECORDS_KEPT); tests pass a small one.
+    ///
+    /// 1. No unsealed block: nothing is done (pruning waits for the next block).
+    /// 2. **Seal.** The header's state root becomes the user root of `root`, exactly as the next
+    ///    begin hook seals `head` (M2: the hash equals `BLOCKHASH`'s). The block's record is
+    ///    written under its number, its hash indexes its number, and the unsealed block is
+    ///    deleted.
+    ///    If a record of the same number exists with more transactions (a re-run of the height),
+    ///    the transactions past the new count are pruned first (`prune_transaction`).
+    /// 3. **Range.** Absent: `{n, n}`; else `last = max(last, n)` (a lower `n` is a re-run: the
+    ///    records are overwritten and the range is kept).
+    /// 4. **Prune.** While `first + kept <= last`, at most
+    ///    [`MAX_PRUNED_PER_FINALIZE`] blocks from `first` are removed with their records (see
+    ///    `prune_block`); `kept` `0` counts as `1`, so the block just sealed is never pruned.
+    ///    Then the range is written.
+    ///
+    /// Unmetered; no panic: every missing piece is skipped and every loop is bounded by a stored
+    /// count or a constant.
+    pub(crate) fn finalize_records(
+        &mut self,
+        root: &<S::Storage as Storage>::Root,
+        kept: u64,
+        state: &mut impl AccessoryStateReaderAndWriter,
+    ) {
+        let Ok(unsealed) = self.unsealed_block.get(state);
+        let Some(mut record) = unsealed else {
+            return;
+        };
+        record.header.state_root =
+            EvmHash::from_bytes(root.namespace_root(ProvableNamespace::User));
+        let number = record.header.number;
+        let hash = record.header.hash();
+        // A re-run of the height with fewer transactions: the old run's records past the new
+        // count would linger (bounded by the old record's count).
+        let Ok(old) = self.blocks.get(&number, state);
+        if let Some(old) = old {
+            for index in record.tx_count..old.tx_count {
+                self.prune_transaction(
+                    TxPosition {
+                        block: number,
+                        index,
+                    },
+                    state,
+                );
+            }
+        }
+        let Ok(()) = self.blocks.set(&number, &record, state);
+        let Ok(()) = self.block_numbers.set(&hash, &number, state);
+        let Ok(()) = self.unsealed_block.delete(state);
+
+        let Ok(range) = self.block_range.get(state);
+        let mut range = match range {
+            Some(range) => BlockRange {
+                first: range.first,
+                last: range.last.max(number),
+            },
+            None => BlockRange {
+                first: number,
+                last: number,
+            },
+        };
+        let kept = kept.max(1);
+        for _ in 0..MAX_PRUNED_PER_FINALIZE {
+            // `first + kept <= last`; an overflowing sum is never reached by `last`.
+            let prunable = range
+                .first
+                .checked_add(kept)
+                .is_some_and(|end| end <= range.last);
+            if !prunable {
+                break;
+            }
+            self.prune_block(range.first, state);
+            // `first < last` here: no overflow.
+            range.first = range.first.saturating_add(1);
+        }
+        let Ok(()) = self.block_range.set(&range, state);
+    }
+
+    /// Removes block `number`'s record, its hash's index entry and each of its transactions
+    /// (`prune_transaction`). An index entry is removed only if it still points at what is
+    /// pruned; a missing piece is skipped (a missing block record leaves its transactions, whose
+    /// count it holds, as they are). The loop is bounded by the record's `tx_count`.
+    fn prune_block(&mut self, number: u64, state: &mut impl AccessoryStateReaderAndWriter) {
+        let Ok(record) = self.blocks.get(&number, state);
+        let Some(record) = record else {
+            return;
+        };
+        let hash = record.header.hash();
+        let Ok(indexed) = self.block_numbers.get(&hash, state);
+        if indexed == Some(number) {
+            let Ok(()) = self.block_numbers.delete(&hash, state);
+        }
+        for index in 0..record.tx_count {
+            self.prune_transaction(
+                TxPosition {
+                    block: number,
+                    index,
+                },
+                state,
+            );
+        }
+        let Ok(()) = self.blocks.delete(&number, state);
+    }
+
+    /// Removes the transaction at `position`: its chunks (`⌈(tx_len + receipt_len) / CHUNK_BYTES⌉`
+    /// of them, from its record), its hash's index entry if it still points here, and its record.
+    /// A missing record skips the transaction.
+    fn prune_transaction(
+        &mut self,
+        position: TxPosition,
+        state: &mut impl AccessoryStateReaderAndWriter,
+    ) {
+        let Ok(record) = self.transactions.get(&position, state);
+        let Some(record) = record else {
+            return;
+        };
+        let Ok(indexed) = self.tx_positions.get(&record.hash, state);
+        if indexed == Some(position) {
+            let Ok(()) = self.tx_positions.delete(&record.hash, state);
+        }
+        let chunks = record
+            .tx_len
+            .saturating_add(record.receipt_len)
+            .div_ceil(CHUNK_BYTES);
+        for chunk in 0..chunks {
+            let Ok(chunk) = u32::try_from(chunk) else {
+                break;
+            };
+            let at = ChunkPosition {
+                block: position.block,
+                index: position.index,
+                chunk,
+            };
+            let Ok(()) = self.tx_chunks.delete(&at, state);
+        }
+        let Ok(()) = self.transactions.delete(&position, state);
     }
 }
 

@@ -15,7 +15,8 @@ use selendra_interface::common::SafeVec;
 use selendra_modules_api::test_utils::{assert_call_tags, assert_module_layout};
 use selendra_modules_api::{ModuleInfo, StateItem};
 
-/// Discriminant 15, name `evm`, ten state items, holding governance (1), fee_params (5), the
+/// Discriminant 15, name `evm`, seventeen state items (ten provable, items 10-16 accessory:
+/// S9's block records), holding governance (1), fee_params (5), the
 /// chain info (230) and the bank (2).
 #[test]
 fn module_layout_known_answer() {
@@ -33,6 +34,13 @@ fn module_layout_known_answer() {
             StateItem::new(7, "block_hashes"),
             StateItem::new(8, "head"),
             StateItem::new(9, "block_env"),
+            StateItem::new(10, "unsealed_block"),
+            StateItem::new(11, "blocks"),
+            StateItem::new(12, "block_numbers"),
+            StateItem::new(13, "block_range"),
+            StateItem::new(14, "transactions"),
+            StateItem::new(15, "tx_chunks"),
+            StateItem::new(16, "tx_positions"),
         ],
         &[
             (1, "governance"),
@@ -44,7 +52,7 @@ fn module_layout_known_answer() {
 }
 
 /// The per-block cache's entries of the EVM block are under item 255 of the module's prefix: no
-/// state item uses it (the module's are `0..=9`), and the item is not one of the layout above.
+/// state item uses it (the module's are `0..=16`), and the item is not one of the layout above.
 #[test]
 fn the_pending_cache_item_is_no_state_item() {
     assert_eq!(selendra_evm::PENDING_CACHE_ITEM, 255);
@@ -53,7 +61,7 @@ fn the_pending_cache_item_is_no_state_item() {
     assert_eq!(selendra_evm::RECEIPT_BASE_BYTES, 280);
     // P7-39: the module's real state items (its `ModuleInfo` layout): none uses item 255.
     let layout = <EvmModule as ModuleInfo>::STATE_LAYOUT;
-    assert_eq!(layout.len(), 10);
+    assert_eq!(layout.len(), 17);
     for item in layout {
         assert_ne!(
             item.item(),

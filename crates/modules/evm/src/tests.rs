@@ -667,7 +667,7 @@ mod block {
     use alloy_consensus::proofs::ordered_trie_root_encoded;
     use alloy_consensus::{Receipt, ReceiptWithBloom};
     use alloy_primitives::{Address, B256, Bytes, Log, LogData, hex};
-    use alloy_rlp::{Decodable, Header};
+    use alloy_rlp::Decodable;
     use proptest::prelude::*;
     use selendra_interface::TxHash;
     use selendra_modules_api::Amount;
@@ -680,7 +680,9 @@ mod block {
         PENDING_ENTRY_SIZE, PendingBlock, PendingTxEntry, block_key, chunk_key, chunks, entry_key,
     };
     use crate::types::receipt_leaf;
-    use crate::{AccessListItem, SELENDRA_TX_TYPE, SelendraTransaction, Word};
+    use crate::{
+        AccessListItem, OwnedSelendraTransaction, SELENDRA_TX_TYPE, SelendraTransaction, Word,
+    };
 
     /// The cache keys: prefix `[15, 255]`, a tag and big-endian numbers, and the lengths the gas
     /// formulas use.
@@ -778,67 +780,6 @@ mod block {
         assert_eq!(ok, by_hand);
     }
 
-    /// What a decoder reads of a transaction leaf.
-    #[derive(Debug, PartialEq, Eq)]
-    struct Decoded {
-        chain_id: u64,
-        hash: [u8; 32],
-        from: [u8; 20],
-        kind: u64,
-        value: u64,
-        gas_price: u128,
-        gas_limit: u64,
-        to: Vec<u8>,
-        wei: u128,
-        input: Vec<u8>,
-        access_list: Vec<(Vec<u8>, Vec<Vec<u8>>)>,
-    }
-
-    fn decode(leaf: &[u8]) -> Decoded {
-        assert_eq!(leaf[0], SELENDRA_TX_TYPE);
-        let mut buf = &leaf[1..];
-        let list = Header::decode(&mut buf).unwrap();
-        assert!(list.list);
-        assert_eq!(list.payload_length, buf.len(), "the list is the whole leaf");
-        let bytes = |buf: &mut &[u8]| Bytes::decode(buf).unwrap().to_vec();
-        let decoded = Decoded {
-            chain_id: u64::decode(&mut buf).unwrap(),
-            hash: bytes(&mut buf).try_into().unwrap(),
-            from: bytes(&mut buf).try_into().unwrap(),
-            kind: u64::decode(&mut buf).unwrap(),
-            value: u64::decode(&mut buf).unwrap(),
-            gas_price: u128::decode(&mut buf).unwrap(),
-            gas_limit: u64::decode(&mut buf).unwrap(),
-            to: bytes(&mut buf),
-            wei: u128::decode(&mut buf).unwrap(),
-            input: bytes(&mut buf),
-            access_list: {
-                let list = Header::decode(&mut buf).unwrap();
-                assert!(list.list);
-                let (mut items, rest) = buf.split_at(list.payload_length);
-                buf = rest;
-                let mut out = Vec::new();
-                while !items.is_empty() {
-                    let item = Header::decode(&mut items).unwrap();
-                    let (mut entry, rest) = items.split_at(item.payload_length);
-                    items = rest;
-                    let address = bytes(&mut entry);
-                    let keys = Header::decode(&mut entry).unwrap();
-                    let (mut keys_buf, rest) = entry.split_at(keys.payload_length);
-                    assert!(rest.is_empty());
-                    let mut keys = Vec::new();
-                    while !keys_buf.is_empty() {
-                        keys.push(bytes(&mut keys_buf));
-                    }
-                    out.push((address, keys));
-                }
-                out
-            },
-        };
-        assert!(buf.is_empty());
-        decoded
-    }
-
     fn uniqueness() -> impl Strategy<Value = UniquenessData> {
         prop_oneof![
             any::<u64>().prop_map(UniquenessData::Nonce),
@@ -848,8 +789,9 @@ mod block {
     }
 
     proptest! {
-        /// The transaction leaf decodes to the eleven fields it was built from, and
-        /// `encoded_len` is the length of the encoding; the hash is keccak-256 of the leaf.
+        /// The transaction leaf decodes (the exact decoder) to the eleven fields it was built
+        /// from, and `encoded_len` is the length of the encoding; the hash is keccak-256 of the
+        /// leaf.
         #[test]
         fn the_transaction_leaf_round_trips(
             chain_id in any::<u64>(),
@@ -894,30 +836,25 @@ mod block {
             transaction.encode_2718(&mut leaf);
             prop_assert_eq!(leaf.len(), transaction.encoded_len());
             prop_assert_eq!(transaction.hash().to_bytes(), alloy_primitives::keccak256(&leaf).0);
-            let (kind, number) = match uniqueness {
-                UniquenessData::Nonce(n) => (0, n),
-                UniquenessData::Generation(n) => (1, n),
-                UniquenessData::Window(n) => (2, n),
-            };
+            // The exact decoder reads back the eleven fields, and the borrowed form is the
+            // encoder's: `decode(encode(t)) == t`.
+            let decoded = OwnedSelendraTransaction::decode(&leaf).unwrap();
             prop_assert_eq!(
-                decode(&leaf),
-                Decoded {
+                &decoded,
+                &OwnedSelendraTransaction {
                     chain_id,
-                    hash,
-                    from,
-                    kind,
-                    value: number,
+                    rollup_tx_hash: TxHash::new(hash),
+                    from: EthereumAddress::new(from),
+                    uniqueness,
                     gas_price,
                     gas_limit,
-                    to: to.map(|to| to.to_vec()).unwrap_or_default(),
-                    wei: value,
-                    input,
-                    access_list: access
-                        .into_iter()
-                        .map(|(a, keys)| (a.to_vec(), keys.into_iter().map(|k| k.to_vec()).collect()))
-                        .collect(),
+                    to: to.map(EthereumAddress::new),
+                    value: Amount::new(value),
+                    input: input.clone(),
+                    access_list: access_list.clone(),
                 }
             );
+            prop_assert_eq!(decoded.as_transaction().hash(), transaction.hash());
         }
 
         /// The receipt leaf minus its type byte decodes with alloy's receipt decoder to the

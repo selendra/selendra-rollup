@@ -2450,6 +2450,88 @@ contract needs `Contract(to)`. To limit a sponsorship to contracts, list only `C
 **Test runner.** `TestRunner::call_with_fees_after_pre_exec` charges a pre-execution gas to the
 call's meter before the pre-dispatch hook, as the STF will; `call_with_fees` is it with zero.
 
+### EVM block records (Phase 7 S9)
+
+Every EVM block is recorded natively in **accessory state** (node storage: never in the state
+root, never in the zk guest), for the read functions Phase 13's JSON-RPC will call. The records'
+decoders are total and their encodings canonical, but they are not consensus data. All are borsh
+(integers little-endian, no JSON); each has a known answer and a round-trip test, and is in the
+`evm_types` fuzz target.
+
+**Accessory items** of the EVM module (prefix `(15, item)`, ids never reused; the cache item 255
+and the user items 0-9 stay):
+
+| item | field | key | value |
+|---|---|---|---|
+| 10 | `unsealed_block` | | `EvmBlockRecord` |
+| 11 | `blocks` | block number (`u64`) | `EvmBlockRecord` |
+| 12 | `block_numbers` | block hash (32 bytes) | block number (`u64`) |
+| 13 | `block_range` | | `BlockRange` |
+| 14 | `transactions` | `TxPosition` | `EvmTxRecord` |
+| 15 | `tx_chunks` | `ChunkPosition` | `Vec<u8>` (`u32` length, then at most `CHUNK_BYTES` = 2^19 bytes) |
+| 16 | `tx_positions` | transaction hash (32 bytes) | `TxPosition` |
+
+**Keys and records**:
+- `TxPosition { block: u64, index: u64 }`: 16 bytes. `ChunkPosition { block: u64, index: u64,
+  chunk: u32 }`: 20 bytes. `BlockRange { first: u64, last: u64 }`: 16 bytes; the decoder refuses
+  `first > last`.
+- `EvmBlockRecord { header: EvmHeader, tx_count: u64 }`: the header's own encoding, then the
+  count. Its hash is `header.hash()`, not stored.
+- `EvmTxRecord { hash, from, contract_address: Option<address>, gas_used: u64,
+  effective_gas_price: u128, log_index_start: u64, tx_len: u64, receipt_len: u64 }`. `hash` is
+  keccak-256 of the transaction leaf (for an `Rlp` call the authenticator's hash); `from` the
+  signer's address for an `Rlp` call (recovered natively, M4) and the Selendra transaction's
+  `from` for an `Execute`; `contract_address` is `from.create(nonce)` for a creation (`to` empty),
+  whatever its status, else `None`; `gas_used` is the receipt's cumulative gas less the previous
+  one's; `effective_gas_price` is `effective_gas_price(base, max_fee_per_gas,
+  max_priority_fee_per_gas)` for an `Rlp` call (the base fee if the formula gives `None`) and the
+  Selendra transaction's `gas_price` for an `Execute` (M6: the SEL the settlement charged is not
+  recorded); `log_index_start` is the block-wide index of the transaction's first log; `tx_len`
+  and `receipt_len` are the lengths of the two leaves.
+- The chunks are the pending set's own: `tx_leaf ++ receipt_leaf` cut into pieces of at most
+  `CHUNK_BYTES`, numbered from 0 (a receipt can exceed `MAX_STATE_VALUE_SIZE`).
+
+**Who writes what** (M1-M3). The **end hook**, natively, writes each transaction's record, its
+chunks and its hash index entry, then the **unsealed** block (the header, state root zero). The
+**finalize hook** seals it (the header's state root is the user root of the root it is given, as
+the begin hook seals `head`, so the sealed hash is `BLOCKHASH`'s, M2; the Phase 8 STF must pass it
+the root the next begin hook gets), writes the block record, the hash index entry and the range,
+deletes the unsealed block and prunes. Block 0 is recorded by block 1's begin hook, natively, when it seals `head`: the sealed header with `tx_count` 0, its hash index entry and the range `{0, 0}`, written from the values in hand through an Accessory writer (M12); genesis writes no record, so its gas is the same in every build. Nothing is
+written inside a call. The native code reads no User or Kernel state and puts nothing in the
+cache: its only state access is an Accessory writer.
+
+**Pruning** (M7). The range is the last `BLOCK_RECORDS_KEPT` = 10,000 sealed blocks: each
+finalize removes blocks from the front while `first + kept <= last`, at most
+`MAX_PRUNED_PER_FINALIZE` = 16. A pruned block's record, hash entry, transactions, chunks and
+transaction hash entries go; an index entry goes only if it still points at what is pruned; a
+missing piece is skipped.
+
+**Read limits** (M8-M10; the read functions are `Evm` methods over Accessory state, native only).
+`logs` refuses (an error, never a truncation) a range of more than `MAX_LOG_BLOCK_RANGE` = 10,000
+blocks, more than 1,000 addresses or 1,000 topics per position, more than `MAX_LOG_RESULTS` =
+10,000 matching logs, and more than `MAX_LOG_RESULT_BYTES` = 32 MiB of matching logs (a log counts
+`20 + 32 × topics + data` bytes: `TooManyResultBytes`). It reads as little as it can: a block whose
+header bloom is all zero has no logs and is skipped for every filter (a wildcard included); a
+transaction whose log count is zero (the next record's `log_index_start` equals its own; the last
+transaction of a block is always read) is skipped; and a transaction's logs come from the receipt's
+chunks only, starting at chunk `⌊tx_len / CHUNK_BYTES⌋`, `tx_len mod CHUNK_BYTES` bytes in.
+`transaction_at` (and `transaction_by_hash` through it) returns `None` for an index at or past the
+block record's `tx_count`; a finalize that replaces a block's record with one of fewer transactions
+(a re-run of the height) prunes the old run's transactions past the new count.
+`fee_history` is capped at `MAX_FEE_HISTORY_BLOCKS` = 1,024 blocks and 100 percentiles.
+
+**The Selendra transaction's decoder** (`OwnedSelendraTransaction::decode`) is exact: the type
+byte `0x53`, canonical RLP of the eleven fields (the uniqueness kind `0`, `1` or `2`; `from` and
+the rollup hash of 20 and 32 bytes; `to` empty or 20 bytes; at most `MAX_CALL_DATA_BYTES` of
+input, `MAX_ACCESS_LIST_ADDRESSES` entries of at most `MAX_ACCESS_LIST_KEYS` 32-byte keys),
+nothing after the list, and the bytes must be the encoding of what they decode to:
+`decode(encode(t)) == t`. A receipt leaf decodes as `[type byte] ++ ReceiptWithBloom<Receipt<Log>>`
+RLP (no type byte for a legacy transaction's); the type `0x53` is unknown to alloy's envelope.
+
+**Test runner.** With the `native` feature `TestRunner` runs the runtime's finalize hook after
+genesis and after each block's end hook, with the root the next begin hook gets;
+`TestRunner::query_accessory` reads accessory state.
+
 ## Checking
 
 - `make test` (`cargo test --workspace --all-features`) — unit tests, including known-answer

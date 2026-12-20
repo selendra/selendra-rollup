@@ -6,9 +6,10 @@
 
 use libfuzzer_sys::fuzz_target;
 use selendra_evm::{
-    AccessListItem, CallData, CallMessage, Code, CreationPolicy, EvmAccount, EvmBlockEnv,
-    EvmConfig, EvmFork, EvmHash, EvmHeader, Event, ExecutionStatus, PrecompileSet,
-    SelendraPrecompile, StorageKey, Word,
+    AccessListItem, BlockRange, CallData, CallMessage, ChunkPosition, Code, CreationPolicy,
+    EvmAccount, EvmBlockEnv, EvmBlockRecord, EvmConfig, EvmFork, EvmHash, EvmHeader, EvmTxRecord,
+    Event, ExecutionStatus, OwnedSelendraTransaction, PrecompileSet, SelendraPrecompile,
+    StorageKey, TxPosition, Word,
 };
 use selendra_governance::Scheduled;
 
@@ -63,6 +64,19 @@ fuzz_target!(|data: &[u8]| {
     borsh_canonical::<CallData>(data);
     borsh_canonical::<AccessListItem>(data);
     borsh_canonical::<ExecutionStatus>(data);
+    // The block history's records (S9): accessory state, but the decoders are total too.
+    borsh_canonical::<TxPosition>(data);
+    borsh_canonical::<ChunkPosition>(data);
+    borsh_canonical::<BlockRange>(data);
+    borsh_canonical::<EvmBlockRecord>(data);
+    borsh_canonical::<EvmTxRecord>(data);
+    // The Selendra transaction's exact decoder: no panic, and what it accepts is the encoding
+    // of what it decodes.
+    if let Ok(tx) = OwnedSelendraTransaction::decode(data) {
+        let mut again = Vec::new();
+        tx.as_transaction().encode_2718(&mut again);
+        assert_eq!(again, data, "non-canonical Selendra transaction accepted");
+    }
 
     if let Ok(text) = std::str::from_utf8(data) {
         json_round_trips::<Word>(text);

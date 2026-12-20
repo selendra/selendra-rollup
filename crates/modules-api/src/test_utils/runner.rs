@@ -18,20 +18,28 @@ use crate::capabilities::{GasEnforcer, SettleOutcome, TipTo};
 use crate::transaction::{AuthenticatedTransactionData, TransactionConsumption};
 use crate::{
     Amount, BasicGasMeter, BlockHooks, BlockState, CallTarget, Context, Credential, DispatchCall,
-    EncodeCall, GAS_DIMENSIONS, Gas, GasArray, GasMeter, Genesis, GenesisStateAccessor, Module,
-    ModuleError, OperatingMode, PreExecWorkingSet, PriorityFeeBips, SequencerType, Spec, TxDetails,
-    TxHooks, TxOutcome, TypeErasedEvent, WorkingSet,
+    EncodeCall, FinalizeHook, GAS_DIMENSIONS, Gas, GasArray, GasMeter, Genesis,
+    GenesisStateAccessor, Module, ModuleError, OperatingMode, PreExecWorkingSet, PriorityFeeBips,
+    SequencerType, Spec, TxDetails, TxHooks, TxOutcome, TypeErasedEvent, WorkingSet,
 };
 
 /// What [`TestRunner`] runs: a runtime (its derives: `DispatchCall`, `Genesis`, `Hooks`) over a
 /// spec with the mock DA layer and the in-memory [`TestStorage`].
 pub trait TestRuntime<S: Spec>:
-    DispatchCall<Spec = S> + Genesis<Spec = S> + TxHooks<Spec = S> + BlockHooks<Spec = S>
+    DispatchCall<Spec = S>
+    + Genesis<Spec = S>
+    + TxHooks<Spec = S>
+    + BlockHooks<Spec = S>
+    + FinalizeHook<Spec = S>
 {
 }
 
 impl<S: Spec, R> TestRuntime<S> for R where
-    R: DispatchCall<Spec = S> + Genesis<Spec = S> + TxHooks<Spec = S> + BlockHooks<Spec = S>
+    R: DispatchCall<Spec = S>
+        + Genesis<Spec = S>
+        + TxHooks<Spec = S>
+        + BlockHooks<Spec = S>
+        + FinalizeHook<Spec = S>
 {
 }
 
@@ -45,7 +53,10 @@ impl<S: Spec, R> TestRuntime<S> for R where
 ///   no state access failed and all three returned `Ok` (the outcome says which reverted it);
 /// - [`next_block`](Self::next_block) ends the block (`end_rollup_block_hook`), materializes it into
 ///   the storage (a new root), advances the rollup height and the visible slot number by one
-///   ([`MockKernel`]) and starts the next (`begin_rollup_block_hook`, with the new root);
+///   ([`MockKernel`]) and starts the next (`begin_rollup_block_hook`, with the new root).
+///   **With the `native` feature** it also runs the runtime's `finalize_hook` on the block's
+///   Accessory writes before they are stored (after genesis too), with that same new root: the
+///   one the next begin hook gets, as Phase 8's STF will pass both;
 /// - [`call_with_fees`](Self::call_with_fees) is [`call`](Self::call) paid through the runtime's
 ///   gas enforcer, and [`call_with_fees_after_pre_exec`](Self::call_with_fees_after_pre_exec) is
 ///   the same after a pre-execution gas was charged to the call's meter;
@@ -53,9 +64,11 @@ impl<S: Spec, R> TestRuntime<S> for R where
 ///   (the escrow's return, or a settlement on its own);
 /// - [`query`](Self::query) reads state through the runtime, on a working set whose writes are
 ///   dropped; [`transact`](Self::transact) is the same but keeps the writes if the closure
-///   returns `Ok`.
+///   returns `Ok`;
+/// - [`query_accessory`](Self::query_accessory) (`native` only) reads the Accessory state: what
+///   the finalize hooks and earlier blocks stored, and the current block's pending writes.
 ///
-/// Not an STF: no batches, no authentication, no blob selection, no finalize hook, and no gas
+/// Not an STF: no batches, no authentication, no blob selection, and no gas
 /// reservation or refund unless the runtime has a gas enforcer ([`HasGasEnforcer`]), which
 /// [`call_with_fees`](Self::call_with_fees) then reserves from and settles with. Module tests
 /// use it for what a module does with its calls, genesis and hooks; Phase 8's STF tests cover
@@ -63,7 +76,8 @@ impl<S: Spec, R> TestRuntime<S> for R where
 /// node or guest build.
 ///
 /// Events are kept only with the `native` feature (without it, as in the zk guest, they are
-/// charged and dropped), so a test that reads them is `#[cfg(feature = "native")]`.
+/// charged and dropped), so a test that reads them is `#[cfg(feature = "native")]`. So are the
+/// finalize hook, which the guest never runs, and the Accessory reads.
 pub struct TestRunner<S: Spec<Storage = TestStorage, Da = MockDaSpec>, R: TestRuntime<S>> {
     runtime: R,
     /// The current block's state: `Some` except while a call or a block change has it.
@@ -75,6 +89,8 @@ pub struct TestRunner<S: Spec<Storage = TestStorage, Da = MockDaSpec>, R: TestRu
     gas_price: <S::Gas as Gas>::Price,
     /// A funds budget for the meters of `call`, `query` and `transact`; `None`: no budget.
     funds: Option<Amount>,
+    /// The gas genesis used (the meter's record).
+    genesis_gas_used: S::Gas,
 }
 
 impl<S, R> fmt::Debug for TestRunner<S, R>
@@ -174,6 +190,7 @@ where
             .map_err(|_| ModuleError::from(anyhow::anyhow!("not at genesis")))?;
         let result = runtime.genesis(&MockBlockHeader::from_height(0), config, &mut state);
         let finalized = state.finalize(result.clone());
+        let genesis_gas_used = finalized.meter.gas_used();
         result?;
         // `Ok` with a failed access (the module ignored it): the writes were dropped.
         if finalized.outcome != PhaseOutcome::Committed {
@@ -182,7 +199,7 @@ where
                 finalized.outcome
             )));
         }
-        let (root, storage) = materialize(finalized.checkpoint, prev_root);
+        let (root, storage) = materialize::<S, R>(&mut runtime, finalized.checkpoint, prev_root);
         let mut runner = Self {
             runtime,
             checkpoint: None,
@@ -191,6 +208,7 @@ where
             gas_limit: S::Gas::from([Self::DEFAULT_GAS_LIMIT; GAS_DIMENSIONS]),
             gas_price: <S::Gas as Gas>::Price::from([Amount::new(1); GAS_DIMENSIONS]),
             funds: None,
+            genesis_gas_used,
         };
         runner.start_block(storage);
         Ok(runner)
@@ -225,6 +243,11 @@ where
     /// The runtime.
     pub fn runtime(&self) -> &R {
         &self.runtime
+    }
+
+    /// The gas the runtime's genesis used (its meter's record: genesis is not paid for).
+    pub fn genesis_gas_used(&self) -> S::Gas {
+        self.genesis_gas_used
     }
 
     /// The current block's rollup height (1 after genesis).
@@ -454,6 +477,21 @@ where
         result
     }
 
+    /// Reads the Accessory state through the runtime (`native` only): the committed accessory
+    /// state (the finalize hooks' writes included) and the current block's pending Accessory
+    /// writes. Writes `f` makes are pending writes of the current block (a test that arranges
+    /// stored state uses them); they are stored when the block ends.
+    #[cfg(feature = "native")]
+    pub fn query_accessory<T>(
+        &mut self,
+        f: impl FnOnce(&mut R, &mut selendra_state::AccessoryStateCheckpoint<'_, TestStorage>) -> T,
+    ) -> T {
+        let mut checkpoint = self.take_checkpoint();
+        let value = f(&mut self.runtime, &mut checkpoint.accessory_state());
+        self.checkpoint = Some(checkpoint);
+        value
+    }
+
     /// Runs `f` on the runtime and the current block's [`BlockState`]: unmetered, infallible
     /// state that is not rolled back, which is what the escrow's return runs on (and a settlement
     /// outside a transaction). Its writes are kept.
@@ -472,7 +510,7 @@ where
         let mut checkpoint = self.take_checkpoint();
         self.runtime
             .end_rollup_block_hook(&mut BlockState::new(&mut checkpoint));
-        let (root, storage) = materialize(checkpoint, self.root);
+        let (root, storage) = materialize::<S, R>(&mut self.runtime, checkpoint, self.root);
         self.root = root;
         self.start_block(storage);
     }
@@ -509,12 +547,24 @@ where
 }
 
 /// `checkpoint`'s writes (user, kernel and accessory) applied to its storage: the new root and
-/// storage.
-fn materialize(
+/// storage. With the `native` feature the runtime's finalize hook runs first, on the accessory
+/// writes, with the new root (M2: the root the next begin hook gets).
+fn materialize<S, R>(
+    runtime: &mut R,
     checkpoint: StateCheckpoint<TestStorage>,
     prev_root: <TestStorage as Storage>::Root,
-) -> (<TestStorage as Storage>::Root, TestStorage) {
-    let (root, mut update, accessory, _witness, storage) = checkpoint.materialize_update(prev_root);
+) -> (<TestStorage as Storage>::Root, TestStorage)
+where
+    S: Spec<Storage = TestStorage, Da = MockDaSpec>,
+    R: TestRuntime<S>,
+{
+    #[cfg_attr(not(feature = "native"), allow(unused_mut, unused_variables))]
+    let (root, mut update, mut accessory, _witness, storage) =
+        checkpoint.materialize_update(prev_root);
+    #[cfg(feature = "native")]
+    runtime.finalize_hook(&root, &mut accessory);
+    #[cfg(not(feature = "native"))]
+    let _ = runtime;
     update.add_accessory_items(accessory.freeze());
     (root, storage.materialize_changes(update))
 }
