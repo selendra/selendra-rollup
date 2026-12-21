@@ -40,6 +40,32 @@
 //! - (7) the signatures: `sig_verify[scheme] + sig_per_byte[scheme]·51` each, all charged before
 //!   any is verified.
 //!
+//! # EIP-712 (tag 2)
+//! An envelope with tag `2` holds an [`Eip712Transaction`]: a transaction signed with
+//! `eth_signTypedData_v4` over a fixed typed-data struct that holds any runtime call, its
+//! uniqueness and every `TxDetails` field (`fee_token` and `fee_sponsorship` included). The
+//! signer is recovered, as for an Ethereum transaction: a key's EIP-712, native tag-1 and RLP
+//! transactions are one account (`Vm(0x…)`) with one nonce sequence. The typed data and the
+//! digest are in [`eip712_digest`]. After stage 1 (the envelope's SHA-256) the stages are, each
+//! charged first:
+//! - (E2) the borsh decode: `decode_per_byte·n`, then `borsh::from_slice` (trailing bytes
+//!   rejected);
+//! - (E3) the runtime version, as stage 3 above (`InvalidRuntimeVersion` if it is not accepted
+//!   at the accessor's height), and its [`RuntimeCommitment`](crate::transaction::RuntimeCommitment);
+//! - (E4) the digest: [`EIP712_DIGEST_HASHES`]`·hash_update + hash_per_byte·(c +
+//!   `[`EIP712_DIGEST_FIXED_BYTES`]`)`, with `c` the call's length. The call's bytes are hashed
+//!   where they are in the transaction (nothing is re-encoded), so the digest covers exactly the
+//!   bytes that decode to the call that runs;
+//! - (E5) the recovery: `sig_verify.secp256k1 + 2·pubkey_decode.secp256k1` (as the Ethereum
+//!   authenticator's R5: a verification, the decompression of `R` and the address derivation),
+//!   then the signature is read (`v` 27 or 28, `s` low, `r` and `s` non-zero and in range) and
+//!   the key recovered; any failure is `SigVerificationFailed`.
+//!
+//! The non-malleable hash is the digest and the credential `Credential::Secp256k1` of the
+//! recovered key. A signature for another chain ID, version or field recovers another key, so
+//! another account: that is not an error here (as for Ethereum). The unregistered path accepts
+//! tag `2` like the native tags.
+//!
 //! # Ethereum RLP (tag 3)
 //! An envelope with tag `3` holds an Ethereum transaction in its EIP-2718 encoding. After stage
 //! 1 (the envelope's SHA-256, as above) the dispatcher hands it to the Ethereum authenticator
@@ -55,13 +81,21 @@
 //! anything else is `AuthenticationError::FatalError`. Encodings and the stages are in
 //! `docs/serialization.md` ("Authenticator").
 
+mod eip712;
 mod envelope;
 mod ethereum;
 mod native;
 
 #[cfg(test)]
+mod eip712_tests;
+#[cfg(test)]
 mod tests;
 
+pub use eip712::{
+    EIP712_DIGEST_FIXED_BYTES, EIP712_DIGEST_HASHES, EIP712_DOMAIN_NAME, EIP712_DOMAIN_TYPE,
+    EIP712_DOMAIN_TYPE_HASH, EIP712_NAME_HASH, EIP712_SIGNATURE_LEN, EIP712_TRANSACTION_TYPE,
+    EIP712_TRANSACTION_TYPE_HASH, Eip712Signature, Eip712Transaction, eip712_digest,
+};
 pub use envelope::{
     AuthenticatorInput, AuthenticatorKind, ENVELOPE_HEADER_LEN, EncodeTransactionError, Envelope,
     EnvelopeError,

@@ -8,13 +8,13 @@ mod common;
 mod eth;
 mod rlp_vectors;
 
-use eth::native::native_tx;
+use eth::native::{eip712_tx, native_tx};
 use eth::*;
 use selendra_accounts::{Accounts, AccountsConfig};
 use selendra_capabilities::AccountsAuthorizer;
 use selendra_modules_api::capabilities::{TransactionAuthenticator, TransactionAuthorizer};
 use selendra_modules_api::test_utils::{MockAddress, TestRunner, TestSpec};
-use selendra_modules_api::transaction::AuthorizationData;
+use selendra_modules_api::transaction::{AuthorizationData, UniquenessData};
 use selendra_modules_api::{
     AccountAddress, DispatchCall, ExecutionContext, Genesis, Hooks, MessageCodec, Spec,
 };
@@ -140,4 +140,58 @@ fn the_hashes_of_an_rlp_transaction() {
         alloy_primitives::keccak256(&raw).0
     );
     assert_ne!(data.tx_hash(), data.non_malleable_hash());
+}
+
+/// D4 (Phase 7 S7): the EIP-712 transaction (tag 2) of the same key joins the sequence too: a
+/// native, an RLP and an EIP-712 transaction share the credential, the default address and one
+/// nonce sequence, through the authenticator and the check-and-mark.
+#[test]
+fn a_native_an_rlp_and_an_eip712_transaction_share_one_nonce_sequence() {
+    let mut runner = runner();
+    let native = |nonce| authenticate(&native_tx(1, TestCall::Ping(nonce), nonce));
+    let rlp = |nonce| authenticate(&rlp_tx(nonce));
+    let typed = |nonce| authenticate(&eip712_tx(1, TestCall::Ping(nonce), nonce));
+
+    let vm = MultiAddressEvm::Vm(
+        "0x7e5f4552091a69125d5dfcb7b8c2659029395bdf"
+            .parse::<EthereumAddress>()
+            .unwrap(),
+    );
+    // Native 0, RLP 1, EIP-712 2: one account on every path.
+    let first = native(0);
+    submit(&mut runner, &first).unwrap();
+    let second = rlp(1);
+    submit(&mut runner, &second).unwrap();
+    let third = typed(2);
+    assert_eq!(third.credential_id(), first.credential_id());
+    assert_eq!(third.credential_id(), second.credential_id());
+    assert_eq!(third.credential(), first.credential());
+    assert_eq!(*third.default_address(), vm);
+    assert_eq!(*first.default_address(), vm);
+    assert_eq!(*second.default_address(), vm);
+    assert_eq!(third.uniqueness(), UniquenessData::Nonce(2));
+    submit(&mut runner, &third).unwrap();
+
+    // Replaying the EIP-712 transaction, and a gap, are refused.
+    for refused in [&third, &typed(7)] {
+        let error = submit(&mut runner, refused).unwrap_err();
+        assert!(
+            error.downcast_ref::<UniquenessError>().is_some(),
+            "{error:?}"
+        );
+    }
+    // The sequence goes on across the three: EIP-712 3, native 4, RLP 5, EIP-712 6.
+    submit(&mut runner, &typed(3)).unwrap();
+    submit(&mut runner, &native(4)).unwrap();
+    submit(&mut runner, &rlp(5)).unwrap();
+    submit(&mut runner, &typed(6)).unwrap();
+    // A nonce spent on one path is spent on the others.
+    for spent in [native(2), rlp(3), typed(4), native(6)] {
+        assert!(submit(&mut runner, &spent).is_err());
+    }
+    // The sender is the credential's default address.
+    assert_eq!(
+        <TestSpec as Spec>::Address::default_for(third.credential()),
+        vm
+    );
 }

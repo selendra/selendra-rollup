@@ -37,16 +37,16 @@ use crate::{
     PreExecWorkingSet, Spec,
 };
 
-const CHAIN_ID: u64 = 1961;
-const SCHEMA_1: SchemaHash = [
+pub(super) const CHAIN_ID: u64 = 1961;
+pub(super) const SCHEMA_1: SchemaHash = [
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
     26, 27, 28, 29, 30, 31,
 ];
-const SCHEMA_2: SchemaHash = [0x22; 32];
+pub(super) const SCHEMA_2: SchemaHash = [0x22; 32];
 
 /// Version 1 from genesis until height 20, version 2 from height 10: both accepted at 10..20
 /// (version 1's grace period).
-struct Versions;
+pub(super) struct Versions;
 
 impl RuntimeVersions for Versions {
     const VERSIONS: VersionTable<'static> = VersionTable::new_or_panic(&[
@@ -65,10 +65,10 @@ impl RuntimeVersions for OtherSchema {
     ]);
 }
 
-type Auth = SelendraAuthenticator<TestSpec, VectorRuntime, Versions>;
+pub(super) type Auth = SelendraAuthenticator<TestSpec, VectorRuntime, Versions>;
 
 /// A height where both versions are accepted.
-const GRACE: u64 = 15;
+pub(super) const GRACE: u64 = 15;
 
 fn bytes(hex: &str) -> Vec<u8> {
     hex::decode(hex).unwrap()
@@ -83,7 +83,7 @@ fn hash(hex: &str) -> TxHash {
 }
 
 /// `raw` in an envelope with `tag`, built by hand.
-fn baked(tag: u8, raw: &[u8]) -> FullyBakedTx {
+pub(super) fn baked(tag: u8, raw: &[u8]) -> FullyBakedTx {
     let mut data = vec![tag];
     data.extend(u32::try_from(raw.len()).unwrap().to_le_bytes());
     data.extend_from_slice(raw);
@@ -105,7 +105,7 @@ fn storage(height: u64) -> TestStorage {
 
 /// The pre-execution state at rollup height `height`, with `budget` gas (price zero, no funds
 /// budget).
-fn state_with<Sp: Spec<Storage = TestStorage, Gas = GasUnit<2>>>(
+pub(super) fn state_with<Sp: Spec<Storage = TestStorage, Gas = GasUnit<2>>>(
     height: u64,
     budget: [u64; 2],
 ) -> PreExecWorkingSet<Sp> {
@@ -116,11 +116,11 @@ fn state_with<Sp: Spec<Storage = TestStorage, Gas = GasUnit<2>>>(
     )
 }
 
-fn state(height: u64) -> PreExecWorkingSet<TestSpec> {
+pub(super) fn state(height: u64) -> PreExecWorkingSet<TestSpec> {
     state_with(height, [u64::MAX; 2])
 }
 
-fn gas_used<Sp: Spec<Gas = GasUnit<2>>>(state: &PreExecWorkingSet<Sp>) -> [u64; 2] {
+pub(super) fn gas_used<Sp: Spec<Gas = GasUnit<2>>>(state: &PreExecWorkingSet<Sp>) -> [u64; 2] {
     *state.gas_info().gas_used.as_ref()
 }
 
@@ -187,7 +187,7 @@ fn authenticate<Sp: Spec<Storage = TestStorage, Gas = GasUnit<2>>, V: RuntimeVer
     SelendraAuthenticator::<Sp, VectorRuntime, V>::authenticate(tx, CHAIN_ID, state)
 }
 
-fn fatal(
+pub(super) fn fatal(
     result: Result<AuthenticationOutput<TestSpec, VectorCall>, AuthenticationError>,
 ) -> FatalError {
     match result {
@@ -1063,22 +1063,10 @@ fn bare_payload_signature_is_rejected() {
 // The envelope
 
 #[test]
-fn reserved_and_unknown_tags_are_fatal() {
+fn unknown_tags_are_fatal() {
     let raw = bytes(V0_ED25519.tx);
-    // Tag 2 (EIP-712) is reserved until S7. (Tag 3 is enabled: see
+    // (Tag 2 is the EIP-712 authenticator's, tag 3 the Ethereum one's: see `eip712_tests` and
     // `tag_3_without_an_ethereum_authenticator_is_unsupported`.)
-    let tag = 2;
-    assert_eq!(
-        fatal(authenticate::<_, Versions>(
-            &baked(tag, &raw),
-            &mut state(GRACE)
-        )),
-        FatalError::UnsupportedAuthenticator { tag }
-    );
-    assert_eq!(
-        Envelope::parse(baked(tag, &raw).data()),
-        Err(EnvelopeError::Reserved { tag })
-    );
     for tag in [4, 0xb5, 0xff] {
         assert!(matches!(
             fatal(authenticate::<_, Versions>(
@@ -1089,15 +1077,14 @@ fn reserved_and_unknown_tags_are_fatal() {
         ));
     }
     assert_eq!(AuthenticatorKind::from_tag(4), None);
-    for (tag, kind, enabled) in [
-        (0, AuthenticatorKind::Ed25519, true),
-        (1, AuthenticatorKind::Secp256k1, true),
-        (2, AuthenticatorKind::Eip712, false),
-        (3, AuthenticatorKind::EthereumRlp, true),
+    for (tag, kind) in [
+        (0, AuthenticatorKind::Ed25519),
+        (1, AuthenticatorKind::Secp256k1),
+        (2, AuthenticatorKind::Eip712),
+        (3, AuthenticatorKind::EthereumRlp),
     ] {
         assert_eq!(AuthenticatorKind::from_tag(tag), Some(kind));
         assert_eq!(kind.tag(), tag);
-        assert_eq!(kind.is_enabled(), enabled);
     }
 }
 
@@ -1108,6 +1095,7 @@ fn reserved_and_unknown_tags_are_fatal() {
 enum DerivedInput {
     Ed25519(RawTx) = 0,
     Secp256k1(RawTx) = 1,
+    Eip712(RawTx) = 2,
     EthereumRlp(RawTx) = 3,
 }
 
@@ -1148,7 +1136,7 @@ fn envelope_rules() {
             &[255, 0, 0, 0, 0],
             Err(EnvelopeError::UnknownTag { tag: 255 }),
         ),
-        (&[2, 0, 0, 0, 0], Err(EnvelopeError::Reserved { tag: 2 })),
+        (&[2, 0, 0, 0, 0], Ok((AuthenticatorKind::Eip712, &[]))),
         (&[3, 0, 0, 0, 0], Ok((AuthenticatorKind::EthereumRlp, &[]))),
         (
             &[3, 2, 0, 0, 0, 0x01, 0x02],
@@ -1169,6 +1157,9 @@ fn envelope_rules() {
             }
             (Ok(input), Ok(DerivedInput::Secp256k1(raw))) => {
                 assert_eq!(input, &AuthenticatorInput::Secp256k1(raw));
+            }
+            (Ok(input), Ok(DerivedInput::Eip712(raw))) => {
+                assert_eq!(input, &AuthenticatorInput::Eip712(raw));
             }
             (Ok(input), Ok(DerivedInput::EthereumRlp(raw))) => {
                 assert_eq!(input, &AuthenticatorInput::EthereumRlp(raw));
@@ -1196,10 +1187,11 @@ fn envelope_rules() {
     let input = AuthenticatorInput::EthereumRlp(RawTx::new(vec![0xaa, 0xbb]).unwrap());
     assert_eq!(input.to_bytes(), [3, 2, 0, 0, 0, 0xaa, 0xbb]);
     assert_eq!(input.kind(), AuthenticatorKind::EthereumRlp);
-    // Tags 2 (reserved) and 4 (unallocated) do not decode as an input.
-    for tag in [2u8, 4] {
-        assert!(borsh::from_slice::<AuthenticatorInput>(&[tag, 0, 0, 0, 0]).is_err());
-    }
+    let input = AuthenticatorInput::Eip712(RawTx::new(vec![0xaa, 0xbb]).unwrap());
+    assert_eq!(input.to_bytes(), [2, 2, 0, 0, 0, 0xaa, 0xbb]);
+    assert_eq!(input.kind(), AuthenticatorKind::Eip712);
+    // Tag 4 (unallocated) does not decode as an input.
+    assert!(borsh::from_slice::<AuthenticatorInput>(&[4, 0, 0, 0, 0]).is_err());
     assert_eq!(
         Auth::encode_with_standard_auth(RawTx::new(vec![5]).unwrap()).data()[..],
         [0, 1, 0, 0, 0, 5]
@@ -1753,7 +1745,7 @@ fn tag_3_without_an_ethereum_authenticator_is_unsupported() {
         HexHash::new(sha2::Sha256::digest(tx.data()).into())
     );
     assert_eq!(gas_used(&state), *stage_1.as_ref());
-    // The envelope parses (the tag is enabled).
+    // The envelope parses.
     assert_eq!(
         Envelope::parse(tx.data()).map(|envelope| envelope.kind()),
         Ok(AuthenticatorKind::EthereumRlp)
@@ -1793,7 +1785,7 @@ fn invalid_chain_id_json() {
 // -------------------------------------------------------------------------------------------
 // The unregistered path
 
-/// A forced registration authenticates like any transaction; an envelope no enabled
+/// A forced registration authenticates like any transaction; an envelope no
 /// authenticator reads is an invalid discriminant; gas and transaction failures keep their kind.
 #[test]
 fn unregistered_path() {
@@ -1812,12 +1804,21 @@ fn unregistered_path() {
         );
     }
     let raw = bytes(V0_ED25519.tx);
-    for tx in [baked(2, &raw), baked(3, &raw), baked(7, &raw)] {
+    for tx in [baked(3, &raw), baked(7, &raw)] {
         assert_eq!(
             unregistered(tx, &mut state(GRACE)),
             Err(UnregisteredAuthenticationError::InvalidAuthenticationDiscriminant)
         );
     }
+    // Tag 2 (EIP-712) is read like the native tags: bytes that are not an EIP-712 transaction
+    // fail to decode (a fatal error, not a discriminant one; `eip712_tests` has a valid one).
+    assert!(matches!(
+        unregistered(baked(2, &raw), &mut state(GRACE)),
+        Err(UnregisteredAuthenticationError::FatalError(
+            FatalError::DeserializationFailed(_),
+            _
+        ))
+    ));
     // Tag 3 (Ethereum RLP) is refused after stage 1's hash and nothing else (M13), whatever
     // authenticator is plugged in.
     let costs = <TestSpec as Spec>::GAS_SCHEDULE.state;

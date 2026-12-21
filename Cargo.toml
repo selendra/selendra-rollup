@@ -99,7 +99,12 @@ alloy-consensus = { version = "=2.1.1", default-features = false }
 # transactions with `decode_2718_exact`, so it is consensus-critical: exact pin, the version
 # `alloy-consensus` uses. No default features: no `std` (`make guest`).
 alloy-eips = { version = "=2.1.1", default-features = false }
+# Dev-dependency only of `selendra-modules-api` (and `selendra-evm`'s tests): the independent EIP-712
+# implementations (`sol!` and the JSON typed data) the EIP-712 authenticator's digest is
+# cross-checked against (Phase 7 S7, M1). Never in a node or guest build.
+alloy-dyn-abi = { version = "=1.7.3", default-features = false, features = ["eip712"] }
 alloy-primitives = { version = "=1.7.3", default-features = false, features = ["tiny-keccak"] }
+alloy-sol-types = { version = "=1.7.3", default-features = false }
 # RLP of the EVM block's transactions and receipts (consensus-critical: in the header hash), the
 # version `alloy-consensus` already uses. No default features: no `std` (`make guest`).
 alloy-rlp = { version = "=0.3.17", default-features = false }

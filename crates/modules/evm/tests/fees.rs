@@ -1612,6 +1612,77 @@ fn a_sponsorship_listing_the_contract_pays_for_a_sender_without_balance() {
     assert_supply_is_the_sum(&mut runner);
 }
 
+/// The same through an EIP-712 transaction (Phase 7 S7, tag 2): an `Execute` signed with
+/// `eth_signTypedData_v4` by an account **with no balance**, naming a sponsorship that lists the
+/// contract (`call_target` gives `Contract(to)`), is authenticated, then run with fees: the
+/// sponsorship pays, and the sender's balance stays zero. (An Ethereum RLP transaction cannot
+/// name a sponsorship, D7; an EIP-712 one signs `fee_sponsorship`.)
+#[cfg(feature = "native")]
+#[test]
+fn an_eip712_execute_is_paid_by_the_sponsorship_for_a_signer_without_balance() {
+    let mut runner = runner();
+    let id = sponsorship(
+        &mut runner,
+        &[CallTarget::Contract(eth(BURNER_AT))],
+        100_000_000,
+        None,
+    );
+    let signer = EthereumAddress::new(eth::address_of(secret(9)));
+    assert_eq!(balance(&mut runner, signer), 0);
+    let message = execute_message(Some(eth(BURNER_AT)), 0, Vec::new(), 100_000);
+    let details = native_details(800_000, 100_000, Some(id));
+    let tx = eth::native::user(9)
+        .sign_eip712::<eth::TestRuntime, S>(
+            TestCall::Evm(message.clone()),
+            UniquenessData::Nonce(0),
+            details.clone(),
+            CHAIN_ID,
+            &eth::SCHEMA,
+        )
+        .unwrap();
+    let envelope = selendra_modules_api::test_utils::TestUser::bake_eip712(&tx).unwrap();
+
+    // Authenticated: the recovered key is the account, and the sponsorship is in the details as
+    // signed.
+    let mut state = pre_exec_state(price(3, 5));
+    let output = Auth::authenticate(&envelope, CHAIN_ID, &mut state).unwrap();
+    assert_eq!(output.call, TestCall::Evm(message.clone()));
+    assert_eq!(output.tx.0, details);
+    assert_eq!(output.tx.0.fee_sponsorship, Some(id));
+    let credential = output.auth_data.credential().clone();
+    let Credential::Secp256k1(key) = &credential else {
+        panic!("not a secp256k1 credential");
+    };
+    assert_eq!(key.ethereum_address(), signer);
+    assert_eq!(output.auth_data.default_address(), &vm(signer));
+
+    // Run with fees: the sponsorship pays for the call (and the authentication's gas); the sender
+    // is never charged.
+    assert_eq!(message.call_target(), CallTarget::Contract(eth(BURNER_AT)));
+    let context = context_with::<S>(vm(signer), credential, addr(SEQ))
+        .with_uniqueness(output.auth_data.uniqueness())
+        .with_tx_hash(next_tx_hash());
+    let sequencer = addr(SEQ);
+    let budget_before = budget(&mut runner, id);
+    let result = runner
+        .call_with_fees_after_pre_exec(
+            output.tx.0,
+            message.call_target(),
+            evm_call(message),
+            &context,
+            TipTo::Sequencer(&sequencer),
+            OperatingMode::Operator,
+            state.gas_info().gas_used,
+        )
+        .unwrap();
+    assert!(result.call.is_committed(), "{:?}", result.call.outcome);
+    let value = result.consumption.base_fee_value().amount().get();
+    assert!(value >= 21_000 * 8);
+    assert_eq!(budget_before - budget(&mut runner, id), value);
+    assert_eq!(balance(&mut runner, signer), 0);
+    assert_supply_is_the_sum(&mut runner);
+}
+
 /// A sponsorship that lists another contract refuses a call to this one (`target_not_allowed`),
 /// and `Module(15)` alone covers a creation but not a contract call.
 #[test]

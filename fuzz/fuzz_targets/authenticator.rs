@@ -3,6 +3,7 @@
 //! bytes changed, at a rollup height where version 1, both versions or version 2 are accepted:
 //!
 //! - no panic, ever;
+//! - an EIP-712 transaction (tag 2) that decodes re-encodes to the same bytes (borsh, `Eip712Transaction`);
 //! - `Envelope::parse` accepts exactly what `AuthenticatorInput`'s borsh decoder accepts, with
 //!   the same tag and bytes, and re-encodes to the input;
 //! - with an unlimited budget authentication is never out of gas; a fatal error carries the
@@ -25,7 +26,8 @@ use selendra_interface::Bytes;
 use selendra_interface::common::{RollupHeight, VisibleSlotNumber};
 use selendra_interface::stf::FullyBakedTx;
 use selendra_modules_api::authenticator::{
-    AuthenticatorInput, AuthenticatorKind, Envelope, RuntimeVersions, SelendraAuthenticator,
+    AuthenticatorInput, AuthenticatorKind, Eip712Transaction, Envelope, RuntimeVersions,
+    SelendraAuthenticator, eip712_digest,
 };
 use selendra_modules_api::capabilities::{
     AuthenticationError, AuthenticationOutput, BatchFromUnregisteredSequencer, FatalError,
@@ -91,8 +93,9 @@ type S = TestSpec;
 type Auth = SelendraAuthenticator<S, VectorRuntime, Versions>;
 
 /// The signed transactions of `crates/modules-api/src/transaction/tests/vectors.rs`, with their
-/// envelope tags: V0 ed25519, V0 secp256k1, V1 ed25519, V1 secp256k1.
-const VECTORS: [(u8, &str); 4] = [
+/// envelope tags: V0 ed25519, V0 secp256k1, V1 ed25519, V1 secp256k1; and the EIP-712 vector of
+/// `authenticator/eip712_tests.rs` (tag 2, version 1, all fields set).
+const VECTORS: [(u8, &str); 5] = [
     (
         0,
         "00d66f77b9d6242cba123abab44188dabf454c58f818b60ee9079366835f9d98089b68430d5f15cdc8dd2159aa9c612be37f80392e594401c1a3aff4b9b0aefa0bd75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a010800000073656c656e647261000500000000000000640000000000000040420f00000000000000000000000000011027000000000000204e0000000000000100000000",
@@ -108,6 +111,10 @@ const VECTORS: [(u8, &str); 4] = [
     (
         1,
         "01010000000a9668588ebf1af06e6f1d9787b6af0b1a0a575005b02d54aa3361894fd9aec82c3ae8f741727fd8dbf2f2474811caeab924e5acc7439afd4678ebef66147ba30279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f8179801000000024e3b81af9c2234cad09d679ce6035ed1392347ce64ce405f5dcd36228a25de6e0100070000000000000000000000000000000001000000000000000100000000000000000000000000000001010000000000000002000000000000000200000000",
+    ),
+    (
+        2,
+        "0fdfd4854a6e2816028c431311e2e9850dbaa784c7350fb331c97d7fbc13510a2dd3e0fd5e99a37533397b2ac039d9ed44ad62ea2a46f9734fa710000ddd8e811c011000000073656c656e647261204549502d373132010700000000000000fa0000000000000007000000000000000000000010000000018813000000000000000000000001000001111111111111111111111111111111111111111111111111111111111111111101222222222222222222222222222222222222222222222222222222222222222201000000",
     ),
 ];
 
@@ -174,6 +181,37 @@ fn replay_hash<C: TxCryptoSpec>(raw: &[u8], height: usize) -> [u8; 32] {
     sha2::Sha256::digest(signed.as_bytes()).into()
 }
 
+/// The digest a success under tag 2 must have as its replay hash: the EIP-712 digest of the
+/// transaction's fields, rebuilt here with its version's window and the chain ID.
+fn eip712_replay_hash(raw: &[u8], height: usize) -> [u8; 32] {
+    let tx: Eip712Transaction<VectorRuntime, S> = borsh::from_slice(raw).unwrap();
+    assert_eq!(
+        borsh::to_vec(&tx).unwrap(),
+        raw,
+        "non-canonical transaction accepted"
+    );
+    let window = Versions::VERSIONS
+        .resolve(
+            RollupHeight::new(HEIGHTS[height]),
+            tx.details.runtime_version,
+        )
+        .unwrap();
+    let call = borsh::to_vec(&tx.runtime_call).unwrap();
+    eip712_digest(
+        &call,
+        &tx.uniqueness,
+        &tx.details,
+        CHAIN_ID,
+        &window.commitment(CHAIN_ID),
+    )
+}
+
+/// Whether `raw` is the canonical encoding of an EIP-712 transaction.
+fn is_canonical_eip712(raw: &[u8]) -> bool {
+    borsh::from_slice::<Eip712Transaction<VectorRuntime, S>>(raw)
+        .is_ok_and(|tx| borsh::to_vec(&tx).unwrap() == raw)
+}
+
 /// Whether `raw` is the canonical encoding of a transaction signed with `C`.
 fn is_canonical<C: TxCryptoSpec>(raw: &[u8]) -> bool {
     borsh::from_slice::<Transaction<VectorRuntime, S, C>>(raw)
@@ -212,6 +250,7 @@ fn check(data: &[u8], height: usize, budget: [u64; 2]) {
                     AuthenticatorKind::Secp256k1 => {
                         is_canonical::<EvmCryptoSpec>(envelope.raw_tx())
                     }
+                    AuthenticatorKind::Eip712 => is_canonical_eip712(envelope.raw_tx()),
                     kind => panic!("parsed under {kind:?}"),
                 };
                 assert!(
@@ -228,6 +267,7 @@ fn check(data: &[u8], height: usize, budget: [u64; 2]) {
             let expected = match envelope.kind() {
                 AuthenticatorKind::Ed25519 => replay_hash::<Ed25519CryptoSpec>(raw, height),
                 AuthenticatorKind::Secp256k1 => replay_hash::<EvmCryptoSpec>(raw, height),
+                AuthenticatorKind::Eip712 => eip712_replay_hash(raw, height),
                 kind => panic!("authenticated under {kind:?}"),
             };
             assert_eq!(output.auth_data.non_malleable_hash().0, expected);
@@ -284,7 +324,19 @@ fuzz_target!(|data: &[u8]| {
     // A budget around the vectors' costs (tens of thousands of gas), per dimension.
     let budget = [u64::from(reader.u16()) * 4, u64::from(reader.u16()) * 4];
     if mode & 1 == 0 {
-        check(reader.0, height, budget);
+        if mode & 2 == 0 {
+            check(reader.0, height, budget);
+            return;
+        }
+        // The fuzz bytes as an EIP-712 transaction (tag 2): decode without a panic, and a
+        // transaction that decodes re-encodes to the same bytes.
+        if let Ok(tx) = borsh::from_slice::<Eip712Transaction<VectorRuntime, S>>(reader.0) {
+            assert_eq!(borsh::to_vec(&tx).unwrap(), reader.0);
+        }
+        let mut envelope = vec![2];
+        envelope.extend(u32::try_from(reader.0.len()).unwrap().to_le_bytes());
+        envelope.extend_from_slice(reader.0);
+        check(&envelope, height, budget);
         return;
     }
     // A vector in its envelope (possibly under another tag), with bytes changed.

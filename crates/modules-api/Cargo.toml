@@ -35,6 +35,10 @@ thiserror = { workspace = true }
 # The self dev-dependency turns on `test-utils` only, never `native`: the tests and doctests also
 # build and run in the guest configuration (`make guest`).
 [dev-dependencies]
+# The independent EIP-712 implementations the authenticator's digest is checked against (`sol!`
+# and the JSON typed data of `eth_signTypedData_v4`).
+alloy-dyn-abi = { workspace = true }
+alloy-sol-types = { workspace = true }
 # Known-answer vectors are written as hex.
 hex = { workspace = true }
 # The reference for `mul_div_floor` and `mul_div_ceil`.

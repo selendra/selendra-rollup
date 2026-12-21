@@ -21,7 +21,9 @@ pub enum AuthenticatorKind {
     /// A native transaction signed with secp256k1 (`Transaction<R, S, EvmCryptoSpec>`;
     /// software keys only).
     Secp256k1 = 1,
-    /// Reserved: an EIP-712 typed-data transaction (Phase 7 S7).
+    /// An EIP-712 typed-data transaction (`Eip712Transaction`: signed with
+    /// `eth_signTypedData_v4`, the signer recovered), authenticated by
+    /// [`SelendraAuthenticator`](super::SelendraAuthenticator) itself.
     Eip712 = 2,
     /// An Ethereum transaction in its EIP-2718 encoding (legacy with EIP-155, EIP-2930 or
     /// EIP-1559), signed with secp256k1. Read by the Ethereum authenticator plugged into
@@ -48,15 +50,8 @@ impl AuthenticatorKind {
         }
     }
 
-    /// Whether the authenticator is enabled: the native ones and the Ethereum RLP one. The
-    /// reserved tag (`2`, EIP-712) is rejected (`FatalError::UnsupportedAuthenticator`) until
-    /// Phase 7 S7.
-    pub const fn is_enabled(self) -> bool {
-        matches!(self, Self::Ed25519 | Self::Secp256k1 | Self::EthereumRlp)
-    }
-
-    /// The signature scheme of a native authenticator's transactions (`None` for the reserved
-    /// ones).
+    /// The signature scheme of a native authenticator's transactions (`None` for the EIP-712
+    /// and Ethereum RLP ones: their keys are recovered).
     pub const fn native_scheme(self) -> Option<SignatureScheme> {
         match self {
             Self::Ed25519 => Some(SignatureScheme::Ed25519),
@@ -70,8 +65,9 @@ impl AuthenticatorKind {
 /// ([`AuthenticatorKind`]), then the transaction ([`RawTx`]: a `u32` LE length, at most
 /// `MAX_RAW_TX_SIZE`, and the bytes). Nothing may follow.
 ///
-/// borsh: exactly that (tag `0` = `Ed25519`, `1` = `Secp256k1`, `3` = `EthereumRlp`, whose bytes
-/// are an EIP-2718 transaction; `2` is reserved and does not decode). A consensus type. The
+/// borsh: exactly that (tag `0` = `Ed25519`, `1` = `Secp256k1`, `2` = `Eip712`, whose bytes are
+/// an `Eip712Transaction`, `3` = `EthereumRlp`, whose bytes are an EIP-2718 transaction). A
+/// consensus type. The
 /// authenticator never decodes it into a value (that would copy the transaction before any gas
 /// is charged, P5-37): it reads it in place with [`Envelope::parse`], which accepts exactly the
 /// bytes this type's decoder accepts.
@@ -83,6 +79,10 @@ pub enum AuthenticatorInput {
     Ed25519(RawTx) = 0,
     /// A native secp256k1 transaction.
     Secp256k1(RawTx) = 1,
+    /// An EIP-712 transaction: the borsh encoding of an [`Eip712Transaction`].
+    ///
+    /// [`Eip712Transaction`]: super::Eip712Transaction
+    Eip712(RawTx) = 2,
     /// An Ethereum transaction: its EIP-2718 bytes (the signed transaction as a wallet sends it).
     EthereumRlp(RawTx) = 3,
 }
@@ -97,6 +97,7 @@ impl BorshDeserialize for AuthenticatorInput {
         match u8::deserialize_reader(reader)? {
             0 => RawTx::deserialize_reader(reader).map(Self::Ed25519),
             1 => RawTx::deserialize_reader(reader).map(Self::Secp256k1),
+            2 => RawTx::deserialize_reader(reader).map(Self::Eip712),
             3 => RawTx::deserialize_reader(reader).map(Self::EthereumRlp),
             tag => Err(borsh::io::Error::new(
                 borsh::io::ErrorKind::InvalidData,
@@ -140,6 +141,7 @@ impl AuthenticatorInput {
         match self {
             Self::Ed25519(_) => AuthenticatorKind::Ed25519,
             Self::Secp256k1(_) => AuthenticatorKind::Secp256k1,
+            Self::Eip712(_) => AuthenticatorKind::Eip712,
             Self::EthereumRlp(_) => AuthenticatorKind::EthereumRlp,
         }
     }
@@ -147,7 +149,10 @@ impl AuthenticatorInput {
     /// The transaction.
     pub const fn raw_tx(&self) -> &RawTx {
         match self {
-            Self::Ed25519(raw) | Self::Secp256k1(raw) | Self::EthereumRlp(raw) => raw,
+            Self::Ed25519(raw)
+            | Self::Secp256k1(raw)
+            | Self::Eip712(raw)
+            | Self::EthereumRlp(raw) => raw,
         }
     }
 
@@ -177,7 +182,7 @@ impl AuthenticatorInput {
 /// The length of an envelope's header: the tag and the transaction's `u32` LE length.
 pub const ENVELOPE_HEADER_LEN: usize = 5;
 
-/// Why bytes are not an envelope an enabled authenticator reads.
+/// Why bytes are not an envelope an authenticator reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum EnvelopeError {
     /// No bytes.
@@ -186,12 +191,6 @@ pub enum EnvelopeError {
     /// A tag no authenticator has.
     #[error("unknown envelope tag {tag}")]
     UnknownTag {
-        /// The tag.
-        tag: u8,
-    },
-    /// A tag reserved for an authenticator that is not enabled (EIP-712).
-    #[error("envelope tag {tag} is reserved for an authenticator that is not enabled")]
-    Reserved {
         /// The tag.
         tag: u8,
     },
@@ -223,7 +222,7 @@ pub struct Envelope<'a> {
 }
 
 impl<'a> Envelope<'a> {
-    /// Reads the envelope of `data` in place: the tag must be an enabled authenticator's, the
+    /// Reads the envelope of `data` in place: the tag must be an authenticator's, the
     /// length at most `MAX_RAW_TX_SIZE` and exactly the number of bytes that follow. These are
     /// [`AuthenticatorInput`]'s decoding rules: exactly the same bytes are accepted.
     ///
@@ -234,9 +233,6 @@ impl<'a> Envelope<'a> {
     pub fn parse(data: &'a [u8]) -> Result<Self, EnvelopeError> {
         let (&tag, rest) = data.split_first().ok_or(EnvelopeError::Empty)?;
         let kind = AuthenticatorKind::from_tag(tag).ok_or(EnvelopeError::UnknownTag { tag })?;
-        if !kind.is_enabled() {
-            return Err(EnvelopeError::Reserved { tag });
-        }
         let (len, raw_tx) = rest
             .split_first_chunk::<4>()
             .ok_or(EnvelopeError::Truncated)?;
@@ -253,7 +249,7 @@ impl<'a> Envelope<'a> {
         Ok(Self { kind, raw_tx })
     }
 
-    /// The authenticator named (an enabled one).
+    /// The authenticator named.
     pub const fn kind(&self) -> AuthenticatorKind {
         self.kind
     }

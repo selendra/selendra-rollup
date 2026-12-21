@@ -554,20 +554,20 @@ pub mod native {
         TestUser::new(EthereumPrivateKey::from_bytes(secret(n)).unwrap())
     }
 
+    /// The details of the native test transactions: a `max_fee` of 10, nothing else set.
+    pub fn details() -> TxDetails<S> {
+        TxDetails {
+            max_priority_fee_bips: PriorityFeeBips::ZERO,
+            max_fee: Amount::new(10),
+            gas_limit: None,
+            fee_token: None,
+            fee_sponsorship: None,
+            runtime_version: VERSION,
+        }
+    }
+
     pub fn unsigned(call: TestCall, nonce: u64) -> UnsignedTransaction<TestRuntime, S> {
-        UnsignedTransaction::new(
-            call,
-            UniquenessData::Nonce(nonce),
-            TxDetails {
-                max_priority_fee_bips: PriorityFeeBips::ZERO,
-                max_fee: Amount::new(10),
-                gas_limit: None,
-                fee_token: None,
-                fee_sponsorship: None,
-                runtime_version: VERSION,
-            },
-            None,
-        )
+        UnsignedTransaction::new(call, UniquenessData::Nonce(nonce), details(), None)
     }
 
     /// The native secp256k1 (tag 1) transaction of key `n`.
@@ -576,5 +576,30 @@ pub mod native {
             .sign(unsigned(call, nonce), CHAIN_ID, &SCHEMA)
             .unwrap();
         TestUser::bake(&tx).unwrap()
+    }
+
+    /// The EIP-712 (tag 2) transaction of key `n` with these `details`, signed for chain 1961 and
+    /// the test runtime's schema hash.
+    pub fn eip712_tx_with(
+        n: u8,
+        call: TestCall,
+        nonce: u64,
+        details: TxDetails<S>,
+    ) -> selendra_interface::stf::FullyBakedTx {
+        let tx = user(n)
+            .sign_eip712::<TestRuntime, S>(
+                call,
+                UniquenessData::Nonce(nonce),
+                details,
+                CHAIN_ID,
+                &SCHEMA,
+            )
+            .unwrap();
+        TestUser::bake_eip712(&tx).unwrap()
+    }
+
+    /// The EIP-712 (tag 2) transaction of key `n`, with [`details`].
+    pub fn eip712_tx(n: u8, call: TestCall, nonce: u64) -> selendra_interface::stf::FullyBakedTx {
+        eip712_tx_with(n, call, nonce, details())
     }
 }

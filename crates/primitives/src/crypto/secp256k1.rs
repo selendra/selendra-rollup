@@ -377,6 +377,24 @@ mod private_key {
         pub fn as_hex(&self) -> String {
             HexString(self.bytes).to_string()
         }
+
+        /// Signs the 32-byte `prehash` (a hash the caller computed, such as an EIP-712 digest),
+        /// returning the signature (RFC 6979 deterministic nonce, low-S) and the parity of the
+        /// `y` coordinate of its nonce point: `v` is 27 plus it, and
+        /// [`EthereumPublicKey::recover_from_prehash`] takes it.
+        ///
+        /// # Errors
+        /// None in practice (k256 produces valid low-S signatures).
+        pub fn sign_prehash_recoverable(
+            &self,
+            prehash: &[u8; 32],
+        ) -> anyhow::Result<(EthereumSignature, bool)> {
+            let (signature, recovery_id) = self.key.sign_prehash_recoverable(prehash);
+            Ok((
+                EthereumSignature::from_bytes(signature.to_bytes().into())?,
+                recovery_id.is_y_odd(),
+            ))
+        }
     }
 
     impl core::fmt::Debug for EthereumPrivateKey {
@@ -534,6 +552,23 @@ mod tests {
         assert!(
             sig.verify(&EthereumPrivateKey::generate().pub_key(), b"selendra")
                 .is_err()
+        );
+    }
+
+    /// The recoverable signing path recovers the signer, and its parity is the one recovery
+    /// needs (the other parity gives another key).
+    #[test]
+    fn sign_prehash_recoverable_recovers_the_signer() {
+        let key = key("4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318");
+        let prehash = [0x5a; 32];
+        let (signature, y_odd) = key.sign_prehash_recoverable(&prehash).unwrap();
+        assert_eq!(
+            EthereumPublicKey::recover_from_prehash(&prehash, &signature, y_odd).unwrap(),
+            key.pub_key()
+        );
+        assert_ne!(
+            EthereumPublicKey::recover_from_prehash(&prehash, &signature, !y_odd).ok(),
+            Some(key.pub_key())
         );
     }
 

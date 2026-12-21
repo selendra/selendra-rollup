@@ -1290,6 +1290,61 @@ mod native {
         assert_eq!(output.auth_data.uniqueness(), UniquenessData::Nonce(0));
     }
 
+    /// The same for an EIP-712 transaction (tag 2, Phase 7 S7): it signs any runtime call, but
+    /// an `Rlp` call has no wire form, so it does not decode (`DeserializationFailed` at E2,
+    /// after the decode's charge and before the version, the digest and the recovery). A call of
+    /// its own authenticates.
+    #[test]
+    fn an_eip712_transaction_cannot_carry_an_rlp_call() {
+        use eth::native::{details, eip712_tx_with};
+
+        let rlp_call = run(&vectors()[0].raw()).ok().call;
+        // It signs and encodes (the encoding is write-only) ...
+        let baked = eip712_tx_with(1, rlp_call, 0, details());
+        assert_eq!(baked.data()[0], 2);
+        // ... and does not decode: stage E2 fails after its charge, before anything else.
+        let mut state = state_with([u64::MAX; 2]);
+        let result = Auth::authenticate(&baked, CHAIN_ID, &mut state);
+        let Err(AuthenticationError::FatalError(FatalError::DeserializationFailed(message), _)) =
+            result
+        else {
+            panic!("{result:?}");
+        };
+        assert!(message.contains("no wire form"), "{message}");
+        let n = u64::try_from(baked.data().len() - 5).unwrap();
+        let schedule = <S as Spec>::GAS_SCHEDULE;
+        let stage_1 = schedule
+            .state
+            .hash_per_byte
+            .checked_scalar_product(n + 5)
+            .and_then(|gas| gas.checked_combine(schedule.state.hash_update))
+            .unwrap();
+        let decode = schedule
+            .state
+            .decode_per_byte
+            .checked_scalar_product(n)
+            .unwrap();
+        assert_eq!(
+            gas_used(&state),
+            *stage_1.checked_combine(decode).unwrap().as_ref()
+        );
+        let decoded = Auth::decode_serialized_tx(&baked);
+        assert!(
+            matches!(decoded, Err(FatalError::DeserializationFailed(_))),
+            "{decoded:?}"
+        );
+        // An EIP-712 transaction with a call of its own authenticates.
+        let mut state = state_with([u64::MAX; 2]);
+        let output = Auth::authenticate(
+            &eip712_tx_with(1, TestCall::Ping(7), 0, details()),
+            CHAIN_ID,
+            &mut state,
+        )
+        .unwrap();
+        assert_eq!(output.call, TestCall::Ping(7));
+        assert_eq!(output.auth_data.uniqueness(), UniquenessData::Nonce(0));
+    }
+
     /// `decode_serialized_tx` (node only) on tag 3: the call, uncharged, no recovery (so a
     /// signature that does not verify still decodes) and no chain-ID comparison; a legacy
     /// transaction without EIP-155 and anything undecodable is refused.

@@ -5,12 +5,16 @@ use core::marker::PhantomData;
 use selendra_interface::TxHash;
 use selendra_interface::common::HexHash;
 use selendra_interface::stf::{FullyBakedTx, RawTx};
-use selendra_primitives::crypto::{Ed25519CryptoSpec, EvmCryptoSpec};
+use selendra_primitives::crypto::{
+    Ed25519CryptoSpec, EthereumPublicKey, EthereumSignature, EvmCryptoSpec,
+};
 use selendra_state::metered::StateGas;
 
+use super::eip712::digest_with;
 use super::{
-    AuthenticatorInput, AuthenticatorKind, Envelope, EnvelopeError, EthereumAuthenticator,
-    NoEthereumAuthenticator, RuntimeVersions,
+    AuthenticatorInput, AuthenticatorKind, EIP712_DIGEST_FIXED_BYTES, EIP712_DIGEST_HASHES,
+    Eip712Transaction, Envelope, EnvelopeError, EthereumAuthenticator, NoEthereumAuthenticator,
+    RuntimeVersions,
 };
 use crate::capabilities::authentication::AuthenticatorState;
 use crate::capabilities::{
@@ -21,7 +25,7 @@ use crate::transaction::{
     AuthorizationData, Multisig, Transaction, TransactionCallable, TransactionError, TxCryptoSpec,
 };
 use crate::{
-    AccountAddress, Credential, MeteredBorshDeserialize, MeteredBorshDeserializeError,
+    AccountAddress, Credential, GasArray, MeteredBorshDeserialize, MeteredBorshDeserializeError,
     MeteredHasher, Spec, TxStateError,
 };
 
@@ -29,12 +33,12 @@ use crate::{
 /// ([`TransactionCallable`]: every runtime), on the spec `S`, accepting the runtime versions of
 /// `V`.
 ///
-/// It reads the envelope ([`Envelope`]: tag `0` an ed25519 transaction, `1` a secp256k1 one, `3`
-/// an Ethereum transaction, authenticated by `E`; the reserved tag `2` is
-/// `FatalError::UnsupportedAuthenticator`; so is `3` with the default
-/// [`NoEthereumAuthenticator`]), then authenticates the [`Transaction`] in it: the runtime
-/// version it names must be accepted at the accessor's rollup height (`V::VERSIONS`), and its
-/// signatures must cover the signed bytes for the chain ID and that version's schema hash. Each stage is charged first (the [module docs](super)).
+/// It reads the envelope ([`Envelope`]: tag `0` an ed25519 transaction, `1` a secp256k1 one, `2`
+/// an EIP-712 one, `3` an Ethereum transaction, authenticated by `E`; `3` with the default
+/// [`NoEthereumAuthenticator`] is `FatalError::UnsupportedAuthenticator`), then authenticates the
+/// [`Transaction`] in it: the runtime version it names must be accepted at the accessor's rollup
+/// height (`V::VERSIONS`), and its signatures must cover the signed bytes for the chain ID and
+/// that version's schema hash. Each stage is charged first (the [module docs](super)).
 ///
 /// - tx hash: `SHA-256(FullyBakedTx.data)`, so the envelope tag is covered (upstream hashed the
 ///   inner bytes only: the same bytes under another tag had the same hash, P5-38);
@@ -105,15 +109,10 @@ impl<S: Spec, R: TransactionCallable, V: RuntimeVersions, E: EthereumAuthenticat
     }
 
     fn envelope_error(error: EnvelopeError, tx_hash: TxHash) -> AuthenticationError {
-        match error {
-            EnvelopeError::Reserved { tag } => {
-                fatal(FatalError::UnsupportedAuthenticator { tag }, tx_hash)
-            }
-            other => fatal(
-                FatalError::DeserializationFailed(other.to_string()),
-                tx_hash,
-            ),
-        }
+        fatal(
+            FatalError::DeserializationFailed(error.to_string()),
+            tx_hash,
+        )
     }
 
     fn authenticate_envelope<A: AuthenticatorState<S>>(
@@ -135,6 +134,9 @@ impl<S: Spec, R: TransactionCallable, V: RuntimeVersions, E: EthereumAuthenticat
                 chain_id,
                 state,
             ),
+            AuthenticatorKind::Eip712 => {
+                Self::authenticate_eip712(tx_hash, envelope.raw_tx(), chain_id, state)
+            }
             AuthenticatorKind::EthereumRlp => E::authenticate_rlp(
                 tx_hash,
                 envelope.raw_tx(),
@@ -144,14 +146,100 @@ impl<S: Spec, R: TransactionCallable, V: RuntimeVersions, E: EthereumAuthenticat
                     .spec_version,
                 state,
             ),
-            // `Envelope::parse` returns enabled authenticators only.
-            AuthenticatorKind::Eip712 => Err(fatal(
-                FatalError::UnsupportedAuthenticator {
-                    tag: AuthenticatorKind::Eip712.tag(),
+        }
+    }
+
+    /// Stages E2 to E5 for an EIP-712 transaction (the [module docs](super)).
+    fn authenticate_eip712<A: AuthenticatorState<S>>(
+        tx_hash: TxHash,
+        raw_tx: &[u8],
+        chain_id: u64,
+        state: &mut A,
+    ) -> Result<AuthenticationOutput<S, R::Call>, AuthenticationError> {
+        let out_of_gas = |error: TxStateError<S>| AuthenticationError::out_of_gas(&error);
+        let schedule = &S::GAS_SCHEDULE;
+
+        // E2. The decode, per byte (`from_slice`: trailing bytes rejected).
+        let tx = match Eip712Transaction::<R, S>::metered_from_slice(raw_tx, state) {
+            Ok(tx) => tx,
+            Err(MeteredBorshDeserializeError::Gas(error)) => return Err(out_of_gas(error)),
+            Err(MeteredBorshDeserializeError::Decode(error)) => {
+                return Err(fatal(
+                    FatalError::DeserializationFailed(error.to_string()),
+                    tx_hash,
+                ));
+            }
+        };
+
+        // E3. The runtime version, at the accessor's height.
+        let height = state.rollup_height_to_access();
+        let got = tx.details.runtime_version;
+        let Some(window) = V::VERSIONS.resolve(height, got) else {
+            return Err(fatal(
+                FatalError::InvalidRuntimeVersion {
+                    expected: V::VERSIONS.primary_at(height).spec_version,
+                    got,
                 },
                 tx_hash,
-            )),
-        }
+            ));
+        };
+        let commitment = window.commitment(chain_id);
+
+        // E4. The digest, charged by the call's length before it is hashed. The call is hashed
+        // where it is in the transaction's bytes.
+        let call = tx.call_bytes(raw_tx).ok_or_else(|| {
+            fatal(
+                FatalError::DeserializationFailed(
+                    "EIP-712 transaction: the call's bytes are not where they should be".to_owned(),
+                ),
+                tx_hash,
+            )
+        })?;
+        let units = u64::try_from(call.len())
+            .unwrap_or(u64::MAX)
+            .saturating_add(EIP712_DIGEST_FIXED_BYTES);
+        let fixed = schedule
+            .state
+            .hash_update
+            .checked_scalar_product(EIP712_DIGEST_HASHES)
+            .unwrap_or(<S::Gas as GasArray>::MAX);
+        state
+            .metered()
+            .charge_linear(fixed, schedule.state.hash_per_byte, units)
+            .map_err(out_of_gas)?;
+        let digest = digest_with(
+            &mut |bytes| alloy_primitives::keccak256(bytes).0,
+            call,
+            &tx.uniqueness,
+            &tx.details,
+            chain_id,
+            &commitment,
+        );
+
+        // E5. The recovery: charged first, then `v`, the signature and the key.
+        state
+            .metered()
+            .charge_linear(
+                schedule.sig_verify.secp256k1,
+                schedule.pubkey_decode.secp256k1,
+                2,
+            )
+            .map_err(out_of_gas)?;
+        let key = recover(&tx.signature.to_bytes(), &digest)
+            .map_err(|error| signature_failed(error, tx_hash))?;
+
+        let auth_data = AuthorizationData::new(
+            tx.uniqueness,
+            tx_hash,
+            HexHash::new(digest),
+            Credential::Secp256k1(key),
+            None,
+        );
+        Ok(AuthenticationOutput {
+            tx: tx.details.into(),
+            auth_data,
+            call: tx.runtime_call,
+        })
     }
 
     /// Stages 2 to 7 for a native transaction signed with `C` (the [module docs](super)).
@@ -300,6 +388,25 @@ impl<S: Spec, R: TransactionCallable, V: RuntimeVersions, E: EthereumAuthenticat
     }
 }
 
+/// E5's work: the key that signed `digest` with the 65-byte signature `r ‖ s ‖ v`. `v` must be
+/// 27 or 28 (what `eth_signTypedData_v4` returns); `r ‖ s` goes through
+/// [`EthereumSignature::from_bytes`] (low-S, non-zero, in range), then the recovery.
+fn recover(signature: &[u8; 65], digest: &[u8; 32]) -> Result<EthereumPublicKey, String> {
+    let failed = |error: &dyn core::fmt::Display| format!("EIP-712 signature: {error}");
+    let (rs, v) = signature
+        .split_first_chunk::<64>()
+        .ok_or_else(|| failed(&"not 65 bytes"))?;
+    let y_odd = match v {
+        [27] => false,
+        [28] => true,
+        [other] => return Err(failed(&format!("v is {other}, not 27 or 28"))),
+        _ => return Err(failed(&"not 65 bytes")),
+    };
+    let signature = EthereumSignature::from_bytes(*rs).map_err(|error| failed(&error))?;
+    EthereumPublicKey::recover_from_prehash(digest, &signature, y_odd)
+        .map_err(|error| failed(&error))
+}
+
 impl<S: Spec, R: TransactionCallable, V: RuntimeVersions, E: EthereumAuthenticator<S, R::Call>>
     TransactionAuthenticator<S> for SelendraAuthenticator<S, R, V, E>
 {
@@ -348,10 +455,8 @@ impl<S: Spec, R: TransactionCallable, V: RuntimeVersions, E: EthereumAuthenticat
 
     #[cfg(feature = "native")]
     fn decode_serialized_tx(tx: &FullyBakedTx) -> Result<R::Call, FatalError> {
-        let envelope = Envelope::parse(tx.data()).map_err(|error| match error {
-            EnvelopeError::Reserved { tag } => FatalError::UnsupportedAuthenticator { tag },
-            other => FatalError::DeserializationFailed(other.to_string()),
-        })?;
+        let envelope = Envelope::parse(tx.data())
+            .map_err(|error| FatalError::DeserializationFailed(error.to_string()))?;
         let decode = |error: borsh::io::Error| FatalError::DeserializationFailed(error.to_string());
         match envelope.kind() {
             AuthenticatorKind::Ed25519 => {
@@ -364,10 +469,12 @@ impl<S: Spec, R: TransactionCallable, V: RuntimeVersions, E: EthereumAuthenticat
                     .map(Transaction::into_runtime_call)
                     .map_err(decode)
             }
+            AuthenticatorKind::Eip712 => {
+                borsh::from_slice::<Eip712Transaction<R, S>>(envelope.raw_tx())
+                    .map(|tx| tx.runtime_call)
+                    .map_err(decode)
+            }
             AuthenticatorKind::EthereumRlp => E::decode_rlp(envelope.raw_tx()),
-            AuthenticatorKind::Eip712 => Err(FatalError::UnsupportedAuthenticator {
-                tag: AuthenticatorKind::Eip712.tag(),
-            }),
         }
     }
 

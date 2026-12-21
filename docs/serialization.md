@@ -1044,7 +1044,7 @@ reused; they are their own number space (`AuthenticatorKind`), separate from the
 |---|---|---|
 | `0` | native ed25519 | `Transaction<R, S, Ed25519CryptoSpec>` |
 | `1` | native secp256k1 (software keys) | `Transaction<R, S, EvmCryptoSpec>` |
-| `2` | reserved: EIP-712 (Phase 7) | rejected: `FatalError::UnsupportedAuthenticator` |
+| `2` | EIP-712 (Phase 7 S7) | an `Eip712Transaction<R, S>` (below); the signer is recovered |
 | `3` | Ethereum RLP (Phase 7 S5) | an EIP-2718 signed transaction; `UnsupportedAuthenticator` unless a runtime plugs `EthereumAuthenticator` (the default `NoEthereumAuthenticator`) |
 | other | none | `FatalError::DeserializationFailed` |
 
@@ -1145,7 +1145,7 @@ sequencer pays for the checks, it is not slashed); anything else is
 
 - `DeserializationFailed`: the envelope or the transaction does not decode, or its signing
   payload does not encode to the length its encoding gives (not canonical);
-- `UnsupportedAuthenticator { tag }`: a reserved tag (`2`), or `3` with no Ethereum authenticator plugged;
+- `UnsupportedAuthenticator { tag }`: tag `3` with no Ethereum authenticator plugged;
 - `InvalidChainId { expected, got }`: an RLP transaction whose chain ID is not the chain's (`got` is `None` for a legacy transaction without EIP-155; JSON `{"invalid_chain_id":{"expected":1961,"got":null}}`);
 - `InvalidRuntimeVersion { expected, got }`: the version the transaction names is not accepted
   at this height (unknown, or outside its window; `expected` is the newest version accepted, a
@@ -1161,8 +1161,8 @@ Upstream's chain-hash errors (`InvalidChainHash`, `InvalidChainHashFragment`, `M
 receipts and APIs; never decoded by the STF).
 
 **Unregistered sequencers** (`authenticate_unregistered`, a forced registration): the same
-checks; an envelope that does not parse (or a reserved tag) is
-`InvalidAuthenticationDiscriminant`.
+checks (tag `2` included: it signs any call, a sequencer registration too); an envelope that does
+not parse is `InvalidAuthenticationDiscriminant`, and tag `3` is refused after stage 1.
 
 **Authorization data:** the credential is typed (`Credential::Ed25519`, `Secp256k1`, or
 `Multisig(credential)`), and the default address derives from it
@@ -1170,13 +1170,118 @@ checks; an envelope that does not parse (or a reserved tag) is
 path too (P5-08). The credential id and the default address are derived together
 (`AccountAddress::default_and_credential_id`; for an EVM key, its Ethereum address once).
 
-**EIP-712 (Phase 7, envelope tag `2`):** the domain is `name = "Selendra"`, `version` = the spec
-version, `chainId` = the chain ID, `salt` = the runtime commitment; Ethereum RLP transactions
-(tag `3`) use EIP-155 with the chain ID.
+**EIP-712 (tag 2, Phase 7 S7)**: a transaction signed with `eth_signTypedData_v4` (MetaMask and
+every EIP-712 wallet) over a fixed typed-data struct that holds **any runtime call** as its borsh
+bytes, its uniqueness and every `TxDetails` field, `fee_token` and `fee_sponsorship` included. It
+is a rewrite of upstream's `sov-eip712-auth`, not a port: that derived the typed data from the
+borsh payload through a wallet schema (Selendra has none yet; a later step adds one so wallets
+show a decoded call, not hex), carried the public key, checked no runtime version, ran an
+unmetered schema visitor and accepted a `None` visitor result as an all-zero digest (U25 to U29).
+The signer is **recovered** (as for an Ethereum transaction): a key's EIP-712, native tag-1 and
+Ethereum RLP transactions are one account, `Vm(0x…)`, with one nonce sequence (D4).
+
+*Domain*: `EIP712Domain(string name,string version,uint256 chainId,bytes32 salt)`. `name` is
+`"Selendra"`, `version` the transaction's runtime version (`details.runtime_version`) as a decimal
+string (`"1"`), `chainId` the chain ID, `salt` the `RuntimeCommitment` of that version on that
+chain (`SHA-256("SELENDRA/runtime/v1" ‖ chain_id ‖ spec_version ‖ schema_hash)`). The salt binds
+the version's schema hash, so (unlike an RLP transaction, P7-43) a signature never authenticates
+on another network or runtime.
+
+*Message*, primary type `Transaction`:
+
+```text
+Transaction(bytes call,uint8 uniquenessKind,uint64 uniqueness,uint64 maxPriorityFeeBips,
+uint128 maxFee,uint64[] gasLimit,bytes32[] feeToken,bytes32[] feeSponsorship,uint32 runtimeVersion)
+```
+
+| Field | Value |
+|---|---|
+| `call` | the runtime call's borsh bytes (wallets show hex) |
+| `uniquenessKind`, `uniqueness` | `0` nonce, `1` generation, `2` window; its `u64` |
+| `maxPriorityFeeBips` | `details.max_priority_fee_bips` |
+| `maxFee` | `details.max_fee` |
+| `gasLimit` | `[]` for `None`, else the `GAS_DIMENSIONS` values |
+| `feeToken`, `feeSponsorship` | `[]` for `None`, else one `bytes32` (the id) |
+| `runtimeVersion` | the domain's version again, as a number (wallets show it) |
+
+An `Option` is an array, so `None` and `Some(0…)` never hash alike. The digest is `keccak256(0x19
+0x01 ‖ domainSeparator ‖ hashStruct(Transaction))` (`eip712_digest`, pure and unmetered). The type
+strings' hashes, the hash of `"Selendra"` and the byte and call counts below are `pub` constants,
+each pinned by a test; the digest is cross-checked in tests against `alloy-sol-types` (`sol!`) and
+`alloy-dyn-abi` (the JSON document), which are dev-dependencies only (nothing new in the guest).
+
+*Wire form* (the envelope's `RawTx`): borsh `Eip712Transaction<R, S> { signature: Eip712Signature,
+runtime_call: R::Call, uniqueness: UniquenessData, details: TxDetails<S> }`, nothing after.
+`Eip712Signature` is 65 bytes `r ‖ s ‖ v` (borsh: the 65 bytes, no length; JSON: `0x` and 130 hex
+digits); `v` is **27 or 28** (what `eth_signTypedData_v4` returns: an SDK maps 0 and 1), `s` low
+(EIP-2), `r` and `s` non-zero and in range. There is no public key and no address override: the
+sender is the recovered key's default address. JSON: an object with exactly the four fields.
+
+*Stages*, each charged before its work (E1 is the dispatcher's stage 1, `tx_hash` the SHA-256 of
+the envelope):
+
+| | Work | Gas |
+|---|---|---|
+| E2 | borsh decode (`from_slice`: trailing bytes rejected) | `decode_per_byte·n` |
+| E3 | the runtime version at the accessor's height (`InvalidRuntimeVersion` if not accepted), its commitment | none (a lookup) |
+| E4 | the digest, the call's bytes hashed in place (the slice of the transaction they were decoded from: nothing re-encoded or copied) | `EIP712_DIGEST_HASHES·hash_update + hash_per_byte·(c + EIP712_DIGEST_FIXED_BYTES)`, `c` the call's length |
+| E5 | the recovery: `v`, then `EthereumSignature::from_bytes` (low-S, range), then the key | `sig_verify.secp256k1 + 2·pubkey_decode.secp256k1` (R5's: a verification, the decompression of `R`, the address derivation) |
+
+`EIP712_DIGEST_HASHES` is 8 (the version string, the domain, the call, the three arrays, the
+message, the digest: exactly 8 keccak-256 calls) and `EIP712_DIGEST_FIXED_BYTES` is 684 (at most
+10 + 160 + 64 + 32 + 32 + 320 + 66 bytes besides the call); a test counts both and the bound is
+tight when every `Option` is set and the version has ten digits. Any E5 failure is
+`SigVerificationFailed`. The non-malleable hash is the digest, the credential
+`Credential::Secp256k1(recovered key)`, the uniqueness and `TxDetails` exactly as signed, no
+address override. No digest is ever compared with zero or defaulted: every path computes it from
+the fields.
+
+A signature made for another domain is **not an error**: recovery always yields some key, so a
+signature over another chain ID, version, commitment or field recovers another key, another
+account, which then fails for its own reasons (nonce, funds): Ethereum's semantics too. An
+`Rlp` call inside an EIP-712 transaction does not decode (`DeserializationFailed`, it has no wire
+form).
+
+Example `eth_signTypedData_v4` document (chain 1961, version 1, `Generation(7)`, the fixture of the
+tests; the digest is `0x110e912a…02bcbb`, and the key `0x4c0883a6…362318` signs it with `r ‖ s ‖ v`
+= `0x0fdfd485…8e811c`):
+
+```json
+{
+  "types": {
+    "EIP712Domain": [
+      {"name": "name", "type": "string"}, {"name": "version", "type": "string"},
+      {"name": "chainId", "type": "uint256"}, {"name": "salt", "type": "bytes32"}
+    ],
+    "Transaction": [
+      {"name": "call", "type": "bytes"}, {"name": "uniquenessKind", "type": "uint8"},
+      {"name": "uniqueness", "type": "uint64"}, {"name": "maxPriorityFeeBips", "type": "uint64"},
+      {"name": "maxFee", "type": "uint128"}, {"name": "gasLimit", "type": "uint64[]"},
+      {"name": "feeToken", "type": "bytes32[]"}, {"name": "feeSponsorship", "type": "bytes32[]"},
+      {"name": "runtimeVersion", "type": "uint32"}
+    ]
+  },
+  "primaryType": "Transaction",
+  "domain": {"name": "Selendra", "version": "1", "chainId": "1961",
+             "salt": "0x898b8a52faf3f07978fb7a4aed043add96ab4678ee2c021e1abe29b0b4898346"},
+  "message": {
+    "call": "0x011000000073656c656e647261204549502d373132",
+    "uniquenessKind": 1, "uniqueness": "7", "maxPriorityFeeBips": "250",
+    "maxFee": "1267650600228229401496703205383",
+    "gasLimit": ["5000", "1099511627776"],
+    "feeToken": ["0x1111111111111111111111111111111111111111111111111111111111111111"],
+    "feeSponsorship": ["0x2222222222222222222222222222222222222222222222222222222222222222"],
+    "runtimeVersion": 1
+  }
+}
+```
+
+Ethereum RLP transactions (tag `3`) use EIP-155 with the chain ID, as above.
 
 **Test support** (`test-utils`): `MockCapabilities` implements every capability over in-memory
 maps (and `HasCapabilities`, for runtimes overriding one capability); `TestUser` (with `native`)
-signs native transactions and gives the account the authenticator assigns them.
+signs native transactions (and, for a secp256k1 key, EIP-712 ones: `sign_eip712`) and gives the
+account the authenticator assigns them.
 
 ### EVM types (Phase 7)
 
