@@ -1,0 +1,20 @@
+# The run `ethereum_state_tests` must give on EEST v5.4.0 (Prague): the number of Prague cases and
+# the cases per bucket, as the runner prints them. The runner compares the whole table; a change
+# of the fixtures or of Selendra's behaviour that moves a case must update it deliberately, in
+# the change that moves it (and its reason belongs in the docs of `state_tests.rs`).
+total | 18869
+16310 | PASS
+362 | REFUSED(evm)
+77 | REFUSED(fee)
+63 | REFUSED(rlp)
+22 | REFUSED_BY_DESIGN(call data or access list above S5's bounds)
+334 | REFUSED_BY_DESIGN(gas limit above 2^24 (D12))
+42 | REFUSED_BY_DESIGN(legacy transaction without EIP-155 (S5))
+22 | SKIP(a pre-state account holds an EIP-7702 delegation designator (D3))
+3 | SKIP(currentExcessBlobGas is not zero: no blobs)
+1 | SKIP(listed: D6: the sender's balance during the run is lower by gas_limit x (max_fee_per_gas - effective))
+24 | SKIP(listed: S5 R3: Selendra's authentication gas (placeholder schedule, ~32 gas per byte) is above this transaction's exact-intrinsic gas limit; Phase 12 calibration)
+4 | SKIP(listed: revm's (revme skips it): storage at a new contract's address)
+10 | SKIP(listed: revm's (revme skips the directory): EIP-7610 storage at a new contract's address)
+985 | SKIP(transaction type 3: blobs (D3))
+610 | SKIP(transaction type 4: EIP-7702 (D3))

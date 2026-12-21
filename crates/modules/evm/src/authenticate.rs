@@ -83,6 +83,8 @@ use selendra_primitives::EthereumAddress;
 use selendra_primitives::crypto::{EthereumPublicKey, EthereumSignature};
 use selendra_state::metered::StateGas;
 
+#[cfg(feature = "test-utils")]
+use crate::test_utils::{RlpRefusal, RlpRefusalKind, RlpTxFacts};
 use crate::types::RlpParts;
 use crate::{
     AccessListItem, CallData, CallMessage, EVM_GAS_RATIO, EthereumTxType, EvmHash,
@@ -330,8 +332,41 @@ fn decode(raw_tx: &[u8]) -> Result<Decoded, FatalError> {
     Ok(Decoded { envelope, hash })
 }
 
+/// Why R3 refused: a [`FatalError`] of the type or the chain ID, or one of Selendra's bounds, typed.
+enum CheckError {
+    Fatal(FatalError),
+    Rlp(RlpTxError),
+}
+
+impl From<FatalError> for CheckError {
+    fn from(error: FatalError) -> Self {
+        Self::Fatal(error)
+    }
+}
+
+impl From<RlpTxError> for CheckError {
+    fn from(error: RlpTxError) -> Self {
+        Self::Rlp(error)
+    }
+}
+
+impl From<CheckError> for FatalError {
+    fn from(error: CheckError) -> Self {
+        match error {
+            CheckError::Fatal(error) => error,
+            CheckError::Rlp(error) => Self::Other(error.to_string()),
+        }
+    }
+}
+
 /// R3: the type, the chain ID (compared with `chain_id` if given) and Selendra's bounds.
 fn check(envelope: &TxEnvelope, chain_id: Option<u64>) -> Result<Checked, FatalError> {
+    check_typed(envelope, chain_id).map_err(FatalError::from)
+}
+
+/// [`check`], with the refusal for one of Selendra's bounds as its [`RlpTxError`] (the conformance
+/// runner classifies on it).
+fn check_typed(envelope: &TxEnvelope, chain_id: Option<u64>) -> Result<Checked, CheckError> {
     let tx_type = match envelope {
         TxEnvelope::Legacy(_) => EthereumTxType::Legacy,
         TxEnvelope::Eip2930(_) => EthereumTxType::Eip2930,
@@ -340,7 +375,8 @@ fn check(envelope: &TxEnvelope, chain_id: Option<u64>) -> Result<Checked, FatalE
             return Err(deserialization(format!(
                 "Ethereum transaction type {} is not accepted",
                 envelope.ty()
-            )));
+            ))
+            .into());
         }
     };
     // `None`: a legacy transaction without EIP-155 (its `v` is 27 or 28). Every legacy
@@ -356,15 +392,17 @@ fn check(envelope: &TxEnvelope, chain_id: Option<u64>) -> Result<Checked, FatalE
             None => deserialization(
                 "Ethereum transaction: a legacy transaction without EIP-155 (no chain ID)",
             ),
-        });
+        }
+        .into());
     };
     if let Some(expected) = chain_id.filter(|expected| *expected != tx_chain_id) {
         return Err(FatalError::InvalidChainId {
             expected,
             got: Some(tx_chain_id),
-        });
+        }
+        .into());
     }
-    let other = |error: RlpTxError| FatalError::Other(error.to_string());
+    let other = CheckError::Rlp;
     let gas_limit = envelope.gas_limit();
     if gas_limit > MAX_EVM_TX_GAS {
         return Err(other(RlpTxError::GasLimitTooHigh {
@@ -460,7 +498,7 @@ fn check(envelope: &TxEnvelope, chain_id: Option<u64>) -> Result<Checked, FatalE
                 storage_keys,
             })
         })
-        .collect::<Result<Vec<AccessListItem>, FatalError>>()?;
+        .collect::<Result<Vec<AccessListItem>, CheckError>>()?;
     let item_count = items.len();
     let access_list = SafeVec::try_from(items).map_err(|_| {
         other(RlpTxError::AccessListTooLong {
@@ -559,6 +597,66 @@ pub(crate) fn rlp_facts(raw_tx: &[u8]) -> Result<RlpFacts, FatalError> {
         to: checked.to,
         max_fee_per_gas: checked.max_fee_per_gas,
         max_priority_fee_per_gas: checked.max_priority_fee_per_gas,
+    })
+}
+
+/// The recorded decision a refusal of R3 is, from the error itself (not from re-testing the
+/// transaction: one that breaks several bounds is refused for the first R3 checks).
+#[cfg(feature = "test-utils")]
+fn refusal_kind(error: &CheckError) -> RlpRefusalKind {
+    match error {
+        CheckError::Fatal(FatalError::InvalidChainId { got: None, .. }) => {
+            RlpRefusalKind::UnprotectedLegacy
+        }
+        CheckError::Rlp(RlpTxError::GasLimitTooHigh { .. }) => RlpRefusalKind::GasLimitAboveMax,
+        CheckError::Rlp(
+            RlpTxError::DataTooLong { .. }
+            | RlpTxError::AccessListTooLong { .. }
+            | RlpTxError::AccessListKeysTooLong { .. },
+        ) => RlpRefusalKind::BoundsExceeded,
+        CheckError::Rlp(RlpTxError::GasLimitBelowAuthenticationGas { .. }) => {
+            RlpRefusalKind::BelowAuthenticationGas
+        }
+        _ => RlpRefusalKind::Other,
+    }
+}
+
+/// The authenticator's own stages on `raw_tx`, unmetered, for the conformance runner (Phase 7
+/// S10a, M5): `decode`, `check` against `chain_id`, `check_covers_authentication` and `recover`,
+/// the same private functions `authenticate_rlp` calls, in its order. The refusal says which
+/// recorded decision it is when it is one ([`RlpRefusalKind`]).
+#[cfg(feature = "test-utils")]
+pub(crate) fn check_unmetered<S: Spec>(
+    raw_tx: &[u8],
+    chain_id: u64,
+) -> Result<RlpTxFacts, RlpRefusal> {
+    let refuse = |error: FatalError, kind: RlpRefusalKind| RlpRefusal {
+        message: error.to_string(),
+        kind,
+    };
+    let Decoded { envelope, .. } =
+        decode(raw_tx).map_err(|error| refuse(error, RlpRefusalKind::Other))?;
+    let checked = check_typed(&envelope, Some(chain_id)).map_err(|error| {
+        let kind = refusal_kind(&error);
+        refuse(error.into(), kind)
+    })?;
+    let n = u64::try_from(raw_tx.len()).unwrap_or(u64::MAX);
+    let m = u64::try_from(signing_payload_len(&envelope)).unwrap_or(u64::MAX);
+    check_covers_authentication::<S>(&checked, n, m)
+        .map_err(|error| refuse(error, RlpRefusalKind::BelowAuthenticationGas))?;
+    let key = recover(envelope.signature(), &envelope.signature_hash().0)
+        .map_err(|error| refuse(error, RlpRefusalKind::Other))?;
+    Ok(RlpTxFacts {
+        sender: key.ethereum_address().into(),
+        nonce: checked.nonce,
+        to: checked.to.map(Into::into),
+        value: alloy_primitives::U256::from(checked.value.get()),
+        data: checked.data.as_ref().to_vec().into(),
+        gas_limit: checked.gas_limit,
+        max_fee_per_gas: checked.max_fee_per_gas,
+        max_priority_fee_per_gas: checked.max_priority_fee_per_gas,
+        max_fee: checked.max_fee,
+        access_list: checked.access_list.iter().cloned().collect(),
     })
 }
 

@@ -1,6 +1,6 @@
 # Mirrors .github/workflows/ci.yml so the same checks run locally (`doctest-codes`, `udeps` and
 # `fuzz` need nightly).
-.PHONY: ci fmt clippy guest test test32 doctest-codes deny audit udeps fuzz upstream-diff
+.PHONY: ci fmt clippy guest test test32 doctest-codes deny audit udeps fuzz upstream-diff state-tests state-tests32
 
 ci: fmt clippy guest test test32 doctest-codes deny audit udeps fuzz
 
@@ -124,6 +124,17 @@ fuzz:
 
 upstream-diff:
 	scripts/upstream-diff.sh
+
+# The Ethereum state tests (EEST v5.4.0, Prague) through Selendra's EVM configuration (Phase 7
+# S10a). Not part of `ci`: the fixtures are a 257 MB download (`scripts/fetch-state-tests.sh`,
+# into `target/fixtures`). `state-tests32` runs the same fixtures with a 32-bit `usize`; both must
+# report the same buckets.
+state-tests:
+	dir="$$(scripts/fetch-state-tests.sh)" && SELENDRA_STATE_TESTS="$$dir" cargo test --release -p selendra-evm --test state_tests --locked -- --ignored --nocapture
+
+state-tests32:
+	rustup target add i686-unknown-linux-musl
+	dir="$$(scripts/fetch-state-tests.sh)" && SELENDRA_STATE_TESTS="$$dir" cargo test --release -p selendra-evm --test state_tests --locked --target i686-unknown-linux-musl -- --ignored --nocapture
 
 # The per-crate commands of `MODULE_CRATES` (for `each_module`).
 guest_module = cargo clippy -p $(1) --no-default-features --all-targets --locked -- -D warnings && cargo test -p $(1) --no-default-features --locked

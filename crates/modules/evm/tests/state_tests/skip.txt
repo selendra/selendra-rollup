@@ -1,0 +1,77 @@
+# Cases the Ethereum state-test runner does not count, by name (Phase 7 S10a, M9).
+#
+# One entry per line: `entry | reason`, or `entry | expected | reason`. `expected` is the way the
+# listed case must still fail, or the entry hides nothing: `post-state` (the default: the case
+# ran as expected and its post-state differs, logs hash equal), `logs` (post-state equal, logs hash
+# differs), `outcome` (ran against refused, or the refusal layer differs) or
+# `rlp-authentication-gas` (the case must be refused by R3's authentication-gas check). A listed
+# case that fails another way is a failure, never a skip; a file-level failure (a file that does
+# not parse or read) is never skipped. `entry` is a substring of the case id,
+# `<file relative to state_tests/>::<unit name>#<index>`: a file name, a directory or one case.
+# The runner fails on a stale entry: one that matches no case, or whose cases now pass.
+#
+# Started from revme's list (revm tag v120, `bins/revme/src/cmd/statetest/runner.rs`, `skip_test`):
+# one directory (`paris/eip7610_create_collision`) and 17 file names, 18 entries. Kept, 4:
+# - the directory, and `test_init_collision_create_opcode.json` inside it: 45 Prague cases in
+#   its two files (18 and 27), of which the ten that fail here are listed below, by case;
+# - `create2collisionStorageParis.json` (3 cases) and `dynamicAccountOverwriteEmpty_Paris.json`
+#   (1 case), listed as files.
+# Dropped, 14: `RevertInCreateInInit_Paris.json` and `RevertInCreateInInitCreate2Paris.json` are
+# in v5.4.0 with one Prague case each, and both pass (listing them would be stale); the other 12
+# (`RevertInCreateInInit`, `dynamicAccountOverwriteEmpty`, `create2collisionStorage`,
+# `RevertInCreateInInitCreate2`, `InitCollision`, `InitCollisionParis`, `ValueOverflow`,
+# `ValueOverflowParis`, and the slow `Call50000_sha256`, `static_Call50000_sha256`, `loopMul`,
+# `CALLBlake2f_MaxRounds`) have no file of that name in v5.4.0.
+# Every entry below that is not R3's fails with a post-state difference (the default).
+
+# revm's: tests with storage on the address of a contract about to be created (EIP-7610: revm's
+# create does not refuse an address that has storage but no nonce and no code). revme skips the
+# whole `paris/eip7610_create_collision` directory; the other cases there (a collision on a nonce
+# or code, or an out-of-gas initcode) pass here, so only the ten that fail are listed, by case.
+test_init_collision_create_opcode[fork_Prague-state_test-opcode_CREATE-non-empty-balance-correct-initcode] | revm's (revme skips the directory): EIP-7610 storage at a new contract's address
+test_init_collision_create_opcode[fork_Prague-state_test-opcode_CREATE-non-empty-balance-revert-initcode] | revm's (revme skips the directory): EIP-7610 storage at a new contract's address
+test_init_collision_create_opcode[fork_Prague-state_test-opcode_CREATE2-non-empty-balance-correct-initcode] | revm's (revme skips the directory): EIP-7610 storage at a new contract's address
+test_init_collision_create_opcode[fork_Prague-state_test-opcode_CREATE2-non-empty-balance-revert-initcode] | revm's (revme skips the directory): EIP-7610 storage at a new contract's address
+test_init_collision_create_tx[fork_Prague-tx_type_0-state_test-non-empty-balance-correct-initcode] | revm's (revme skips the directory): EIP-7610 storage at a new contract's address
+test_init_collision_create_tx[fork_Prague-tx_type_0-state_test-non-empty-balance-revert-initcode] | revm's (revme skips the directory): EIP-7610 storage at a new contract's address
+test_init_collision_create_tx[fork_Prague-tx_type_1-state_test-non-empty-balance-correct-initcode] | revm's (revme skips the directory): EIP-7610 storage at a new contract's address
+test_init_collision_create_tx[fork_Prague-tx_type_1-state_test-non-empty-balance-revert-initcode] | revm's (revme skips the directory): EIP-7610 storage at a new contract's address
+test_init_collision_create_tx[fork_Prague-tx_type_2-state_test-non-empty-balance-correct-initcode] | revm's (revme skips the directory): EIP-7610 storage at a new contract's address
+test_init_collision_create_tx[fork_Prague-tx_type_2-state_test-non-empty-balance-revert-initcode] | revm's (revme skips the directory): EIP-7610 storage at a new contract's address
+static/state_tests/stCreate2/create2collisionStorageParis.json | revm's (revme skips it): storage at a new contract's address
+static/state_tests/stExtCodeHash/dynamicAccountOverwriteEmpty_Paris.json | revm's (revme skips it): storage at a new contract's address
+
+# D6 divergence: an EIP-1559 transaction with max_fee_per_gas above the effective price. Selendra
+# reserves gas_limit x max_fee_per_gas before the run, so the sender's balance during the run (the
+# case stores BALANCE) is lower than Ethereum's by gas_limit x (max_fee_per_gas - effective).
+# Diagnostic rerun with Ethereum's deduction (gas_limit x effective): the case passes.
+static/state_tests/stEIP1559/senderBalance.json | D6: the sender's balance during the run is lower by gas_limit x (max_fee_per_gas - effective)
+
+# S5 R3: Selendra's authentication gas (placeholder schedule, ~32 gas per byte) is above these
+# transactions' exact-intrinsic gas limit. The runner checks that the RLP layer refuses each with
+# `GasLimitBelowAuthenticationGas` (the `rlp-authentication-gas` field), so a change to
+# `authentication_gas` shows here. Listed by name, not by a rule, on purpose.
+test_transaction_validity_type_1_type_2[fork_Prague-state_test-type_1-multiple_access_lists_multiple_storage_keys--exact_gas-floor_gas_greater_than_intrinsic_gas] | rlp-authentication-gas | S5 R3: Selendra's authentication gas (placeholder schedule, ~32 gas per byte) is above this transaction's exact-intrinsic gas limit; Phase 12 calibration
+test_transaction_validity_type_1_type_2[fork_Prague-state_test-type_1-multiple_access_lists_multiple_storage_keys--exact_gas-floor_gas_less_than_or_equal_to_intrinsic_gas] | rlp-authentication-gas | S5 R3: Selendra's authentication gas (placeholder schedule, ~32 gas per byte) is above this transaction's exact-intrinsic gas limit; Phase 12 calibration
+test_transaction_validity_type_1_type_2[fork_Prague-state_test-type_1-multiple_access_lists_multiple_storage_keys--extra_gas-floor_gas_greater_than_intrinsic_gas] | rlp-authentication-gas | S5 R3: Selendra's authentication gas (placeholder schedule, ~32 gas per byte) is above this transaction's exact-intrinsic gas limit; Phase 12 calibration
+test_transaction_validity_type_1_type_2[fork_Prague-state_test-type_1-multiple_access_lists_multiple_storage_keys--extra_gas-floor_gas_less_than_or_equal_to_intrinsic_gas] | rlp-authentication-gas | S5 R3: Selendra's authentication gas (placeholder schedule, ~32 gas per byte) is above this transaction's exact-intrinsic gas limit; Phase 12 calibration
+test_transaction_validity_type_1_type_2[fork_Prague-state_test-type_1-multiple_access_lists_multiple_storage_keys-contract_creating-exact_gas-floor_gas_greater_than_intrinsic_gas] | rlp-authentication-gas | S5 R3: Selendra's authentication gas (placeholder schedule, ~32 gas per byte) is above this transaction's exact-intrinsic gas limit; Phase 12 calibration
+test_transaction_validity_type_1_type_2[fork_Prague-state_test-type_1-multiple_access_lists_multiple_storage_keys-contract_creating-exact_gas-floor_gas_less_than_or_equal_to_intrinsic_gas] | rlp-authentication-gas | S5 R3: Selendra's authentication gas (placeholder schedule, ~32 gas per byte) is above this transaction's exact-intrinsic gas limit; Phase 12 calibration
+test_transaction_validity_type_1_type_2[fork_Prague-state_test-type_1-multiple_access_lists_multiple_storage_keys-contract_creating-extra_gas-floor_gas_greater_than_intrinsic_gas] | rlp-authentication-gas | S5 R3: Selendra's authentication gas (placeholder schedule, ~32 gas per byte) is above this transaction's exact-intrinsic gas limit; Phase 12 calibration
+test_transaction_validity_type_1_type_2[fork_Prague-state_test-type_1-multiple_access_lists_multiple_storage_keys-contract_creating-extra_gas-floor_gas_less_than_or_equal_to_intrinsic_gas] | rlp-authentication-gas | S5 R3: Selendra's authentication gas (placeholder schedule, ~32 gas per byte) is above this transaction's exact-intrinsic gas limit; Phase 12 calibration
+test_transaction_validity_type_1_type_2[fork_Prague-state_test-type_1-multiple_access_lists_multiple_storage_keys-to_eoa-exact_gas-floor_gas_greater_than_intrinsic_gas] | rlp-authentication-gas | S5 R3: Selendra's authentication gas (placeholder schedule, ~32 gas per byte) is above this transaction's exact-intrinsic gas limit; Phase 12 calibration
+test_transaction_validity_type_1_type_2[fork_Prague-state_test-type_1-multiple_access_lists_multiple_storage_keys-to_eoa-exact_gas-floor_gas_less_than_or_equal_to_intrinsic_gas] | rlp-authentication-gas | S5 R3: Selendra's authentication gas (placeholder schedule, ~32 gas per byte) is above this transaction's exact-intrinsic gas limit; Phase 12 calibration
+test_transaction_validity_type_1_type_2[fork_Prague-state_test-type_1-multiple_access_lists_multiple_storage_keys-to_eoa-extra_gas-floor_gas_greater_than_intrinsic_gas] | rlp-authentication-gas | S5 R3: Selendra's authentication gas (placeholder schedule, ~32 gas per byte) is above this transaction's exact-intrinsic gas limit; Phase 12 calibration
+test_transaction_validity_type_1_type_2[fork_Prague-state_test-type_1-multiple_access_lists_multiple_storage_keys-to_eoa-extra_gas-floor_gas_less_than_or_equal_to_intrinsic_gas] | rlp-authentication-gas | S5 R3: Selendra's authentication gas (placeholder schedule, ~32 gas per byte) is above this transaction's exact-intrinsic gas limit; Phase 12 calibration
+test_transaction_validity_type_1_type_2[fork_Prague-state_test-type_2-multiple_access_lists_multiple_storage_keys--exact_gas-floor_gas_greater_than_intrinsic_gas] | rlp-authentication-gas | S5 R3: Selendra's authentication gas (placeholder schedule, ~32 gas per byte) is above this transaction's exact-intrinsic gas limit; Phase 12 calibration
+test_transaction_validity_type_1_type_2[fork_Prague-state_test-type_2-multiple_access_lists_multiple_storage_keys--exact_gas-floor_gas_less_than_or_equal_to_intrinsic_gas] | rlp-authentication-gas | S5 R3: Selendra's authentication gas (placeholder schedule, ~32 gas per byte) is above this transaction's exact-intrinsic gas limit; Phase 12 calibration
+test_transaction_validity_type_1_type_2[fork_Prague-state_test-type_2-multiple_access_lists_multiple_storage_keys--extra_gas-floor_gas_greater_than_intrinsic_gas] | rlp-authentication-gas | S5 R3: Selendra's authentication gas (placeholder schedule, ~32 gas per byte) is above this transaction's exact-intrinsic gas limit; Phase 12 calibration
+test_transaction_validity_type_1_type_2[fork_Prague-state_test-type_2-multiple_access_lists_multiple_storage_keys--extra_gas-floor_gas_less_than_or_equal_to_intrinsic_gas] | rlp-authentication-gas | S5 R3: Selendra's authentication gas (placeholder schedule, ~32 gas per byte) is above this transaction's exact-intrinsic gas limit; Phase 12 calibration
+test_transaction_validity_type_1_type_2[fork_Prague-state_test-type_2-multiple_access_lists_multiple_storage_keys-contract_creating-exact_gas-floor_gas_greater_than_intrinsic_gas] | rlp-authentication-gas | S5 R3: Selendra's authentication gas (placeholder schedule, ~32 gas per byte) is above this transaction's exact-intrinsic gas limit; Phase 12 calibration
+test_transaction_validity_type_1_type_2[fork_Prague-state_test-type_2-multiple_access_lists_multiple_storage_keys-contract_creating-exact_gas-floor_gas_less_than_or_equal_to_intrinsic_gas] | rlp-authentication-gas | S5 R3: Selendra's authentication gas (placeholder schedule, ~32 gas per byte) is above this transaction's exact-intrinsic gas limit; Phase 12 calibration
+test_transaction_validity_type_1_type_2[fork_Prague-state_test-type_2-multiple_access_lists_multiple_storage_keys-contract_creating-extra_gas-floor_gas_greater_than_intrinsic_gas] | rlp-authentication-gas | S5 R3: Selendra's authentication gas (placeholder schedule, ~32 gas per byte) is above this transaction's exact-intrinsic gas limit; Phase 12 calibration
+test_transaction_validity_type_1_type_2[fork_Prague-state_test-type_2-multiple_access_lists_multiple_storage_keys-contract_creating-extra_gas-floor_gas_less_than_or_equal_to_intrinsic_gas] | rlp-authentication-gas | S5 R3: Selendra's authentication gas (placeholder schedule, ~32 gas per byte) is above this transaction's exact-intrinsic gas limit; Phase 12 calibration
+test_transaction_validity_type_1_type_2[fork_Prague-state_test-type_2-multiple_access_lists_multiple_storage_keys-to_eoa-exact_gas-floor_gas_greater_than_intrinsic_gas] | rlp-authentication-gas | S5 R3: Selendra's authentication gas (placeholder schedule, ~32 gas per byte) is above this transaction's exact-intrinsic gas limit; Phase 12 calibration
+test_transaction_validity_type_1_type_2[fork_Prague-state_test-type_2-multiple_access_lists_multiple_storage_keys-to_eoa-exact_gas-floor_gas_less_than_or_equal_to_intrinsic_gas] | rlp-authentication-gas | S5 R3: Selendra's authentication gas (placeholder schedule, ~32 gas per byte) is above this transaction's exact-intrinsic gas limit; Phase 12 calibration
+test_transaction_validity_type_1_type_2[fork_Prague-state_test-type_2-multiple_access_lists_multiple_storage_keys-to_eoa-extra_gas-floor_gas_greater_than_intrinsic_gas] | rlp-authentication-gas | S5 R3: Selendra's authentication gas (placeholder schedule, ~32 gas per byte) is above this transaction's exact-intrinsic gas limit; Phase 12 calibration
+test_transaction_validity_type_1_type_2[fork_Prague-state_test-type_2-multiple_access_lists_multiple_storage_keys-to_eoa-extra_gas-floor_gas_less_than_or_equal_to_intrinsic_gas] | rlp-authentication-gas | S5 R3: Selendra's authentication gas (placeholder schedule, ~32 gas per byte) is above this transaction's exact-intrinsic gas limit; Phase 12 calibration

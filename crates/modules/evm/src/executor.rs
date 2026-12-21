@@ -23,6 +23,7 @@ use selendra_state::{StateReader, User};
 
 use crate::db::{EvmDb, EvmDbError};
 use crate::handler::{SelendraHandler, new_evm};
+use crate::precompiles::BankReader;
 use crate::{AccessListItem, EvmBlockEnv, MAX_EVM_TX_GAS};
 
 /// The transaction to run, in revm's types.
@@ -55,8 +56,19 @@ pub(crate) struct Run {
     pub(crate) loaded: BTreeMap<Address, U256>,
 }
 
-/// Why a run produced nothing.
-pub(crate) enum RunError {
+/// What a run on any database produced: [`Run`] without the balances `EvmDb` remembers, and the
+/// database itself, returned to the caller.
+pub(crate) struct Executed<DB> {
+    /// How the transaction ended.
+    pub(crate) result: ExecutionResult<HaltReason>,
+    /// The accounts of the final state, **sorted by address**.
+    pub(crate) state: Vec<(Address, Account)>,
+    /// The database the run read from (nothing is committed to it).
+    pub(crate) db: DB,
+}
+
+/// Why a run produced nothing. `E` is the database's error.
+pub(crate) enum RunError<E = EvmDbError> {
     /// revm refused the transaction (`EVMError::Transaction` or `Header`: validation, before
     /// anything ran, so it cost little); `reason` is its message.
     Invalid { reason: String },
@@ -70,7 +82,7 @@ pub(crate) enum RunError {
     /// effective gas limit, and nothing is committed.
     Custom { reason: String },
     /// Reading the state failed.
-    Database(EvmDbError),
+    Database(E),
 }
 
 /// revm's configuration for the block (`CfgEnv` is `#[non_exhaustive]`: built from its
@@ -182,6 +194,28 @@ where
     C: ChainInfo<S>,
     A: StateReader<User>,
 {
+    let Executed {
+        result,
+        state,
+        mut db,
+    } = run_on(db, env, chain_id, transaction)?;
+    let loaded = db.take_loaded();
+    Ok(Run {
+        result,
+        state,
+        loaded,
+    })
+}
+
+/// [`run`] over any database that can also read the bank: the same configuration, block and
+/// transaction environments, handler and precompile provider. The database comes back with the
+/// result, for the caller to read what it remembered (or, for a test database, to commit to).
+pub(crate) fn run_on<DB: BankReader>(
+    db: DB,
+    env: &EvmBlockEnv,
+    chain_id: u64,
+    transaction: Tx,
+) -> Result<Executed<DB>, RunError<DB::Error>> {
     let context =
         Context::<BlockEnv, TxEnv, CfgEnv, _, Journal<_>, ()>::new(db, env.fork.spec_id())
             .with_cfg(cfg(env, chain_id))
@@ -193,12 +227,8 @@ where
         Ok(result) => {
             let mut state: Vec<(Address, Account)> = evm.finalize().into_iter().collect();
             state.sort_by_key(|(address, _)| *address);
-            let loaded = evm.ctx.journaled_state.database.take_loaded();
-            Ok(Run {
-                result,
-                state,
-                loaded,
-            })
+            let db = evm.ctx.journaled_state.database;
+            Ok(Executed { result, state, db })
         }
         Err(EVMError::Database(error)) => Err(RunError::Database(error)),
         Err(error @ (EVMError::Transaction(_) | EVMError::Header(_))) => Err(RunError::Invalid {
