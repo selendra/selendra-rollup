@@ -70,6 +70,18 @@ pub fn selfdestruct_to_init(beneficiary: [u8; 20]) -> Vec<u8> {
     code
 }
 
+/// The runtime (11 bytes) of a contract that self-destructs when it is called (a payable contract
+/// that is not created in the transaction that destroys it: EIP-6780 only moves its balance and
+/// keeps its code and storage). With no call data the beneficiary is the contract itself (the
+/// balance stays: a pre-existing contract that self-destructs to itself keeps it); otherwise it is
+/// the address in the first call data word.
+///
+/// ```text
+/// CALLDATASIZE PUSH1 6 JUMPI ADDRESS SELFDESTRUCT
+/// JUMPDEST PUSH1 0 CALLDATALOAD SELFDESTRUCT
+/// ```
+pub const SELF_DESTRUCT: [u8; 11] = hex!("3660065730ff5b600035ff");
+
 /// The block-values contract's runtime (52 bytes): stores what the block shows it, one value
 /// per slot, for the test to read:
 ///

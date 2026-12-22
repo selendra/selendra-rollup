@@ -62,6 +62,8 @@ selendra-price-oracle = { workspace = true }
 selendra-prover-incentives = { workspace = true }
 # The sequencer's stake, which the tip's escrow returns to.
 selendra-sequencer-registry = { workspace = true }
+# The Solidity fixtures' ABI (`sol!`: Phase 7 S10b); the same version `selendra-modules-api` has.
+alloy-sol-types = { workspace = true }
 # Signing Ethereum transactions in the tests (recoverable ECDSA).
 k256 = { workspace = true }
 proptest = { workspace = true }

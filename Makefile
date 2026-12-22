@@ -1,6 +1,6 @@
 # Mirrors .github/workflows/ci.yml so the same checks run locally (`doctest-codes`, `udeps` and
 # `fuzz` need nightly).
-.PHONY: ci fmt clippy guest test test32 doctest-codes deny audit udeps fuzz upstream-diff state-tests state-tests32
+.PHONY: ci fmt clippy guest test test32 doctest-codes deny audit udeps fuzz upstream-diff state-tests state-tests32 evm-contracts evm-contracts-check
 
 ci: fmt clippy guest test test32 doctest-codes deny audit udeps fuzz
 
@@ -135,6 +135,16 @@ state-tests:
 state-tests32:
 	rustup target add i686-unknown-linux-musl
 	dir="$$(scripts/fetch-state-tests.sh)" && SELENDRA_STATE_TESTS="$$dir" cargo test --release -p selendra-evm --test state_tests --locked --target i686-unknown-linux-musl -- --ignored --nocapture
+
+# The Solidity fixtures of the EVM module's tests (Phase 7 S10b): `evm-contracts` rebuilds the
+# checked-in artifacts with the pinned solc 0.8.39 (`scripts/build-evm-contracts.sh` downloads it
+# into `target/solc-0.8.39`); `evm-contracts-check` fails if they differ from their sources. Not
+# part of `ci`: it downloads the compiler.
+evm-contracts:
+	scripts/build-evm-contracts.sh
+
+evm-contracts-check:
+	scripts/build-evm-contracts.sh --check
 
 # The per-crate commands of `MODULE_CRATES` (for `each_module`).
 guest_module = cargo clippy -p $(1) --no-default-features --all-targets --locked -- -D warnings && cargo test -p $(1) --no-default-features --locked

@@ -192,6 +192,72 @@
 //! base fee plus a zero tip ([`SUGGESTED_PRIORITY_FEE_PER_GAS`]): there is no tip auction.
 //! Absent and pruned read as `None`.
 //!
+//! # Differences from Ethereum (S10)
+//! The Ethereum state tests (S10a, `tests/state_tests.rs`) and the differential tests (S10b:
+//! `tests/differential.rs`, an `Execute` against plain revm on the same state, and
+//! `tests/rlp_differential.rs`, signed transactions through the fee enforcer against plain revm)
+//! found no difference in what a transaction does beyond the ones below, in the cases they cover:
+//! the same status, logs, EVM gas and state. These are the ones there are, each with its decision
+//! and the test that pins it:
+//! - **Fees are outside the EVM** (D5, D6): no coinbase reward, and no deduction from the sender
+//!   during the run for an `Execute`. For an EIP-1559 `Rlp` call the sender's balance during the
+//!   run is lower than Ethereum's by `gas_limit × (max_fee_per_gas − effective price)`, which
+//!   the fee enforcer reserved. `tests/fees.rs`; the differential test corrects the plain side
+//!   by revm's fee deduction and nothing else (`tests/common/plain.rs`), and the signed
+//!   transactions' test compares everything but the sender's and the coinbase's SEL
+//!   (`tests/rlp_differential.rs`).
+//! - **The 2^24 gas cap applies on Prague** (D12, [`MAX_EVM_TX_GAS`]; Ethereum has it from
+//!   Osaka). `tests/execute.rs` (`a_transaction_never_runs_with_more_than_the_gas_cap`).
+//! - **S5's bounds, and no unprotected legacy transactions**: a gas limit above 2^24, call data
+//!   above [`MAX_CALL_DATA_BYTES`], an access list above 256 × 256 and a legacy transaction with
+//!   no chain ID (pre-EIP-155) are refused at authentication. `tests/rlp_auth.rs`.
+//! - **The authentication costs gas** (R3, Phase 12): a gas limit below
+//!   [`authentication_gas`] is refused, and the EVM gas of a transaction is not all it pays when
+//!   its native overhead exceeds its intrinsic gas. `tests/rlp_auth.rs`
+//!   (`refusal_gas_known_answers`), `tests/fees.rs`.
+//! - **An `Rlp` call may run with less EVM gas than it signed** (the affordability clamp, D1):
+//!   the call runs with the largest gas limit whose worst case the meter can pay
+//!   ([`rlp_effective_gas_limit`]), and when the native overhead of the transaction (the
+//!   authentication of its call data, the pending entries, the event) exceeds its intrinsic gas
+//!   the EVM gets less than the signed limit, where Ethereum runs with all of it. The same
+//!   Phase 12 calibration as the R3 bullet removes it (the overhead at most the intrinsic gas
+//!   times the ratio). `tests/fees.rs`
+//!   (`the_effective_gas_limit_is_below_the_signed_one_when_the_overhead_does_not_fit`).
+//! - **No blobs and no EIP-7702** (D3): type-3 and type-4 transactions are refused, and the
+//!   excess blob gas is 0. `tests/rlp_auth.rs` (`eip4844_and_eip7702_are_refused`).
+//! - **`PREVRANDAO` is predictable** (the block's user root) **and `COINBASE` is set by
+//!   governance** (D13). `tests/solidity.rs` (`a_contract_sees_the_environment_of_the_module`).
+//! - **An externally owned account's nonce is the uniqueness module's** (D4, S10b): the database
+//!   reports nonce 0 for every such account but the caller, so an account that has sent
+//!   transactions and holds no SEL does not exist for revm. A value `CALL` to it, or a
+//!   `SELFDESTRUCT` that sends it value (revm's selfdestruct uses the same emptiness check),
+//!   costs `G_newaccount` (25,000 gas) more than in Ethereum, and `EXTCODEHASH` of it is `0`
+//!   instead of `keccak256("")`. Pinned with exact values by `tests/differential.rs`
+//!   (`an_eoa_with_a_nonce_and_no_sel_does_not_exist`). **A user decision is pending**
+//!   (`TODO.md`): accept and document it, or let the database read the uniqueness nonce.
+//! - **A call's gas limit is clamped, not refused**: the call runs with the least of its gas
+//!   limit, the block's EVM gas limit and the per-transaction cap `min(max_tx_gas / ratio,
+//!   2^24)`, where Ethereum refuses a transaction above the block's gas limit (and, from Osaka,
+//!   above 2^24). **The binding limit is the per-transaction cap:** the fee parameters require
+//!   `max_tx_gas ≤ block_gas_limit`, so with valid parameters the block limit is redundant. An
+//!   `Rlp` call may sign up to 2^24 gas (R3), so with `max_tx_gas` below that (it may be as low
+//!   as 10,000,000, `MIN_MAX_TX_GAS`) a call that signs more than the cap but needs less than it
+//!   signed runs in Ethereum and not here: with the block limit 10^11, `max_tx_gas` 12,000,000
+//!   and a call that signs 15,000,000 gas for a contract that needs 13,021,191, Selendra runs it
+//!   with 12,000,000, it halts out of gas, the nonce is spent and the sender pays 12,000,000 ×
+//!   the effective price (a refusal would cost about the pre-execution gas); and when governance
+//!   lowers `max_tx_gas`, signed transactions already pending turn into paid out-of-gas runs.
+//!   An `Execute` may ask for more than 2^24. Pinned by `tests/rlp_differential.rs`
+//!   (`an_rlp_call_above_the_per_transaction_cap_runs_with_the_cap`) and `tests/differential.rs`
+//!   (`an_rlp_call_above_the_block_gas_limit_is_clamped`,
+//!   `an_execute_above_the_transaction_cap_is_clamped`). **A user decision is pending**
+//!   (`TODO.md`): refuse an `Rlp` call whose signed gas limit is above the cap (Ethereum-like
+//!   validity), which the manager recommends (S11), or keep clamping.
+//!
+//! What an `Execute` does not show is its output and a revert's data (the receipt and the event
+//! have neither); a node reads them with an `eth_call` (Phase 13), so the differential test
+//! compares the output of plain revm only with what the Solidity tests expect.
+//!
 //! # The networks
 //! The chain ID is 1961 on every network, devnets included: the user accepts the replay overlap
 //! with the old Selendra mainnet (Phase 7 plan, §8). It is still a genesis value, not a
