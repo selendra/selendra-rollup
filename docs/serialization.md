@@ -2091,7 +2091,8 @@ with the same manager twice fails `duplicate_manager`.
 `fee_params` (5) and the chain info `C` (in tests `TestChainInfo`, 230), in that order. S3 is the
 skeleton: state, genesis, the admin's calls and the block hooks. Execution came after it: `Execute`
 (tag `1`, S4a) and `Rlp` (tag `0`, S5, write-only: it serializes and never decodes, see "EVM `Rlp`
-call and block leaves"). All state is User state and provable; there is no Accessory item yet.
+call and block leaves"). The items below are User state and provable; the block records are the
+accessory items 10 to 16 (S9, "Accessory items").
 
 | Item | Name | Key → value |
 |---|---|---|
@@ -2162,7 +2163,7 @@ S4a adds `sender_not_evm`, `block_env_stale`, `create_needs_nonce`, `create_need
 `creator_not_allowed`, `invalid_transaction`, `inconsistent`, `balance_too_large`, `invalid_code`,
 `bank` and `gas_overflow`. S4b adds `missing_tx_hash` and `block_gas_exceeded` (`gas_limit`,
 `remaining`). S6 adds `max_fee_per_gas_below_base_fee` (`max_fee_per_gas`, a decimal string, and
-`base_fee`).
+`base_fee`). S11 adds `gas_limit_above_tx_cap` (`gas_limit`, `cap`).
 
 **`Execute` (Phase 7 S4a)**. `to` is an `Option<EthereumAddress>` (`null` creates a contract; the
 field is required in JSON), `value` a `u128` amount, `data` a `CallData`, `gas_limit` a `u64`
@@ -2177,7 +2178,7 @@ and `access_list` a `SafeVec<AccessListItem, 256>`.
 Gas: revm counts Ethereum gas and the call charges `gas_used × EVM_GAS_RATIO[d]` in every
 dimension (checked `u64`), before any state write. The gas limit is the least of the call's,
 the block's (`gas_limit` of `block_env`), `tx_gas_cap` (at most 2^24, EIP-7825, and what the
-transaction gas limit allows) and what the meter can pay for, less what the `Executed` event and
+transaction gas limit allows; an `Rlp` call that signs more does not run, S11) and what the meter can pay for, less what the `Executed` event and
 the transaction's pending entries cost (S4b: see "EVM block"), and the block's remaining gas. A revert or a halt is `Ok` with the status in the event. What a failure charges (EVM
 gas, times the ratio per dimension):
 
@@ -2187,7 +2188,7 @@ gas, times the ratio per dimension):
   before it is a few uncharged reads and a length over input already paid for), and a failed
   state access (out of gas, corrupt bytes: the phase is poisoned, nothing is left to charge to);
 - `min(21,000, effective limit)`, the validation failures: `gas_price_too_high`,
-  `max_fee_per_gas_below_base_fee` (S6, `Rlp` only),
+  `max_fee_per_gas_below_base_fee` (S6, `Rlp` only), `gas_limit_above_tx_cap` (S11, `Rlp` only),
   `creator_not_allowed` found before running (the sender is not a creator), and
   `invalid_transaction` from revm's validation (`Transaction` or `Header` errors);
 - the whole effective limit: a failure revm raises while running (`invalid_transaction` from a
@@ -2461,6 +2462,18 @@ a validation failure), and its reserve bound uses the signed bytes' length. In t
 transaction leaf is the signed bytes themselves (an `Execute`'s is the `0x53` leaf), and the
 receipt leaf has the transaction's type byte (none for a legacy transaction).
 
+**The transaction cap (S11).** A signed gas limit above the block's per-transaction cap
+`tx_gas_cap = min(max_tx_gas / ratio, 2^24)` is `EvmError::GasLimitAboveTxCap {gas_limit, cap}`, a
+validation failure (the charge is `max(min(effective, 21,000) × ratio, the gas already used)`, the
+top-up of S6): the call does not run and is not in the EVM
+block. It is checked before the block's remaining gas, and in the call, not in the authenticator,
+which reads no state (the cap comes from governance-scheduled fee parameters). The authenticator
+already refuses above 2^24, so it applies only when `max_tx_gas` is below `2^24 × ratio`. In a
+fallback environment the cap is `0`: every `Rlp` call is refused and no EVM gas is added (the
+sender has still paid the authentication gas of R2 to R5, and the nonce is used once Phase 8 marks
+the attempt). An `Execute`
+above the cap is not refused: it runs with the cap.
+
 Deviations from Ethereum, the same as `Execute`'s: the data is at most `MAX_CALL_DATA_BYTES`
 (256 KiB), the access list at most `MAX_ACCESS_LIST_ADDRESSES` addresses of at most
 `MAX_ACCESS_LIST_KEYS` keys each, the gas limit at most `MAX_EVM_TX_GAS`, the value at most
@@ -2503,7 +2516,8 @@ the pre-dispatch hooks), `u0` its value when the call starts, `R(g)` the reserve
 (`executed_event_reserve + pending_cost(L_max(g))`), `I` revm's initial gas for the transaction
 (`InitialAndFloorGas::initial_gas`, not the EIP-7623 floor), computed before the run by revm's own
 validation function for the block's fork (a test pins that a gas limit of `I` passes revm's initial
-gas check and `I − 1` fails it), and `L = cache_put_per_byte × (receipt_len − 280)⁺` the storage of
+gas check and `I − 1` fails it), and `L = m × (receipt_len − 280)⁺`
+(`m = min(cache_put_per_byte, 8 × EVM_GAS_RATIO)`) the storage of
 the logs in the receipt leaf (`0` where no receipt was built), all per dimension.
 - **Success path:** after the commit, the pending puts and the event, the meter's total is topped
   up to `g_used × ratio + (u_end − (I × ratio + L))⁺` (`u_end` the gas used just before); the
@@ -2513,14 +2527,15 @@ the logs in the receipt leaf (`0` where no receipt was built), all per dimension
   70,000) pays about 81,800, not about 70,000 (the earlier rule's `max(g × ratio, u_end)`: the EVM
   work above the overhead rode free); data plus a contract that burns gas pays that gas on top.
 - **Lemma (why `L` may be absorbed).** `receipt_len − 280` is at most the logs' RLP, which is at
-  most the `LOG` gas spent over 8 (S4b's lemma), so `L` is at most the `LOG` gas times the ratio
-  whenever `cache_put_per_byte[d] ≤ 8 × EVM_GAS_RATIO[d]`. This is a **Phase 12 calibration
-  constraint** (a test pins it for the spec's schedule).
+  most the `LOG` gas spent over 8 (S4b's lemma), so `L` is at most the `LOG` gas times the ratio,
+  for every schedule (`m` is capped). Where `cache_put_per_byte[d] > 8 × EVM_GAS_RATIO[d]` the rest
+  of the logs' storage is overhead the sender pays. Keeping it at most `8 × EVM_GAS_RATIO[d]` is a
+  **Phase 12 calibration constraint** (a test pins it for the spec's schedule).
 - **Every exit after the run is charged before it returns its error**, with the same formula and
   `L = 0` (a failure builds no receipt): a precompile's fatal error and missing code (`g` the
   effective limit), the creation check of step 9 and a non-poison error of the commit or the puts
   (`g` the gas used). A poisoned phase cannot be charged; its error is returned as it is. The
-  validation failures before the run (`max_fee_per_gas_below_base_fee`, `gas_price_too_high`,
+  validation failures before the run (`gas_limit_above_tx_cap`, `max_fee_per_gas_below_base_fee`, `gas_price_too_high`,
   `creator_not_allowed` before the run, `invalid_transaction` from revm) did no EVM work, so every
   native unit is already billed: they pay `max(min(effective, 21,000) × ratio, u_now)`.
   `block_gas_exceeded` still charges nothing. An `Execute` is unchanged (it charges before any
@@ -2528,9 +2543,9 @@ the logs in the receipt leaf (`0` where no receipt was built), all per dimension
   phase, and a poisoned phase reverts every write of the call.
 - **The effective gas limit** is `largest_fitting(upper, fits)` with `upper = min(gas_limit,
   block, tx cap)` and the worst-case total of limit `g`, `W(g) = g × ratio + (u0 + R(g) − I × ratio
-  − cache_put_per_byte × ⌊g / 8⌋)⁺`: `fits(g)` iff `(W(g) − u0)⁺` fits the meter's remaining gas in
+  − m × ⌊g / 8⌋)⁺`: `fits(g)` iff `(W(g) − u0)⁺` fits the meter's remaining gas in
   each dimension and its value at the price fits the remaining funds. `fits` is monotone:
-  `R(g) − cache_put_per_byte × ⌊g / 8⌋` only grows (the chunk count does), and it bounds the actual
+  `R(g) − m × ⌊g / 8⌋` only grows (the chunk count does), and it bounds the actual
   `pending + event − L`, so every success and failure path's total is at most `W(effective)`.
 - **Lemma.** If `u0 + R(0) ≤ I × ratio` (ignoring the chunk step) the effective limit is the signed
   `gl`: the worst case is `gl × ratio`, and the meter built on the signed gas limit has exactly that

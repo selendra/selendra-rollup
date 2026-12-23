@@ -27,7 +27,8 @@
 //!   finish included. A failing case prints the sequence and the first difference.
 //! - The differences between Selendra and Ethereum (M6), pinned with exact values:
 //!   `an_eoa_with_a_nonce_and_no_sel_does_not_exist` (D4, a value `CALL` and a `SELFDESTRUCT`)
-//!   and the gas limit clamps.
+//!   and the gas limits above the per-transaction cap (an `Rlp` call is refused, an `Execute`
+//!   is clamped).
 //!
 //! Signed (`Rlp`) transactions, through the fee enforcer, are `tests/rlp_differential.rs`'s.
 //!
@@ -58,7 +59,11 @@ use duo::{
 use eth::{Auth, CHAIN_ID, Kind, P, TestCall, build, secret, state_with};
 use plain::{Plain, PlainOutcome, PlainStatus};
 use proptest::prelude::*;
-use selendra_evm::{CallMessage, EvmGenesisConfig, ExecutionStatus, MAX_EVM_TX_GAS, Word};
+use selendra_evm::test_utils::TestChainInfoCall;
+use selendra_evm::{
+    CallMessage, EvmError, EvmGenesisConfig, ExecutionStatus, MAX_EVM_TX_GAS,
+    VALIDATION_FAILURE_GAS, Word,
+};
 use selendra_modules_api::capabilities::TransactionAuthenticator;
 use selendra_modules_api::transaction::UniquenessData;
 use selendra_modules_api::{Credential, GasArray, GasUnit};
@@ -1775,8 +1780,8 @@ fn d4_scenario(x_funds: u128, reach: Reach) -> Scenario {
 /// does not exist for revm. A value `CALL` to it costs `G_newaccount` (25,000) in Selendra and
 /// nothing in Ethereum, and `EXTCODEHASH` gives `0` instead of `keccak256("")`. A `SELFDESTRUCT`
 /// that sends it value costs the same 25,000 more (revm's selfdestruct charges `G_newaccount` on
-/// the same emptiness check). With SEL the account exists for both and nothing differs. A
-/// pending user decision (`TODO.md`).
+/// the same emptiness check). With SEL the account exists for both and nothing differs. Accepted
+/// for Phase 7 (user, 2026-12-23); revisit before launch (`TODO.md` Phase 0).
 #[test]
 fn an_eoa_with_a_nonce_and_no_sel_does_not_exist() {
     let empty_hash = U256::from_be_bytes(keccak256([]).0);
@@ -1804,7 +1809,7 @@ fn an_eoa_with_a_nonce_and_no_sel_does_not_exist() {
 }
 
 // -------------------------------------------------------------------------------------------
-// The gas limit clamp
+// Gas limits above the per-transaction cap
 
 fn authenticated(raw: &[u8]) -> (CallMessage, Credential) {
     let mut state = state_with([u64::MAX; 2]);
@@ -1834,23 +1839,23 @@ fn event_gas(result: &selendra_modules_api::test_utils::CallResult<common::S>) -
     }
 }
 
-/// `execute.rs` clamps a call's gas limit to the block's and the transaction cap
-/// (`upper = gas_limit.min(env.gas_limit).min(env.tx_gas_cap)`), where Ethereum refuses a
-/// transaction above the block's gas limit.
+/// An `Rlp` call whose signed gas limit is above the block's gas limit is refused, as Ethereum
+/// refuses it (P7-86).
 ///
-/// **It is reachable with valid genesis values, and the binding limit is the per-transaction
-/// cap, not the block's:** the fee parameters require `max_tx_gas ≤ block_gas_limit`, and
-/// `tx_gas_cap = min(max_tx_gas / ratio, 2^24)`, so with valid parameters the block limit is
-/// redundant. Here both are the minimum, 10,000,000 (`MIN_MAX_TX_GAS`), with the ratio `[1, 1]`,
-/// so the two coincide and plain revm refuses the transaction as above the block's limit; an
-/// `Rlp` call that signs 12,000,000 gas (the authenticator accepts up to 2^24, R3) runs with
-/// 10,000,000. The realistic case, a block limit far above the cap, where Ethereum runs the
-/// transaction to success, is `tests/rlp_differential.rs`
-/// (`an_rlp_call_above_the_per_transaction_cap_runs_with_the_cap`). (The devnet's values, 10^11
-/// and 10^9, put both limits above 2^24: there the cap is 2^24, and only an `Execute` can ask
-/// for more.)
+/// **The binding limit is the per-transaction cap, not the block's:** the fee parameters require
+/// `max_tx_gas ≤ block_gas_limit`, and `tx_gas_cap = min(max_tx_gas / ratio, 2^24)`, so with
+/// valid parameters the cap is at most the block limit and the refusal is
+/// [`EvmError::GasLimitAboveTxCap`]. Here both are the minimum, 10,000,000 (`MIN_MAX_TX_GAS`),
+/// with the ratio `[1, 1]`, so the two coincide and plain revm refuses the transaction as above
+/// the block's limit; an `Rlp` call signs 12,000,000 gas (the authenticator accepts up to 2^24,
+/// R3). The cap is checked before the block's remaining gas, so the refusal is the same once
+/// 4,000,000 of the block is used. The realistic case, a block limit far above the cap, where
+/// Ethereum runs the transaction to success, is `tests/rlp_differential.rs`
+/// (`an_rlp_call_above_the_per_transaction_cap_is_refused`). (The devnet's values, 10^11 and
+/// 10^9, put both limits above 2^24: there the cap is 2^24, which the authenticator enforces.)
+/// In a fallback environment the cap is 0: every `Rlp` call is refused and charged nothing.
 #[test]
-fn an_rlp_call_above_the_block_gas_limit_is_clamped() {
+fn an_rlp_call_above_the_block_gas_limit_is_refused() {
     use selendra_fee_params::FeeParams;
     use selendra_modules_api::Percent;
 
@@ -1900,14 +1905,25 @@ fn an_rlp_call_above_the_block_gas_limit_is_clamped() {
     let built = build(&p, CHAIN_ID, secret(1));
     let (call, credential) = authenticated(&built.raw);
     let context = exec_context_with(sender, credential, UniquenessData::Nonce(0));
-    let result = runner.call_module::<EvmModule>(call, &context);
-    assert!(result.is_committed(), "{:?}", result.outcome);
-    // It looped until the clamped limit, not the signed one: the charge is 10,000,000 gas (its
-    // overhead is absorbed into the intrinsic gas), and natively the event says so.
-    assert_eq!(result.gas_used, charged(10_000_000));
-    if let Some(gas) = event_gas(&result) {
-        assert_eq!(gas, 10_000_000);
-    }
+    let refusal = EvmError::GasLimitAboveTxCap {
+        gas_limit: signed,
+        cap: 10_000_000,
+    };
+    let result = runner.call_module::<EvmModule>(call.clone(), &context);
+    common::assert_rejected(&result, refusal.clone());
+    assert_eq!(result.gas_used, charged(VALIDATION_FAILURE_GAS));
+    assert_eq!(event_gas(&result), None);
+
+    // With less of the block left than the cap, still the cap's refusal, not the block's.
+    let used = exec(
+        &mut runner,
+        sender,
+        0,
+        execute_message(Some(looper), 0, Vec::new(), 4_000_000),
+    );
+    assert!(used.is_committed(), "{:?}", used.outcome);
+    let result = runner.call_module::<EvmModule>(call.clone(), &context);
+    common::assert_rejected(&result, refusal);
 
     // Plain revm, in the same block, refuses the same transaction.
     let mut plain = Plain::new(&block, 1961, u128::from(block.base_fee));
@@ -1923,31 +1939,24 @@ fn an_rlp_call_above_the_block_gas_limit_is_clamped() {
         false,
     );
     assert!(matches!(refused, PlainOutcome::Refused(_)), "{refused:?}");
-    // At the block's limit it runs, and runs out of gas, as Selendra's did.
-    let ran = plain.run(
-        Address::from(sender),
-        0,
-        Some(Address::from(looper)),
-        0,
-        &[],
-        10_000_000,
-        false,
+
+    common::chain(&mut runner, TestChainInfoCall::Clear);
+    runner.next_block();
+    let fallback = common::env(&mut runner);
+    assert_eq!((fallback.gas_limit, fallback.tx_gas_cap), (0, 0));
+    let result = runner.call_module::<EvmModule>(call, &context);
+    common::assert_rejected(
+        &result,
+        EvmError::GasLimitAboveTxCap {
+            gas_limit: signed,
+            cap: 0,
+        },
     );
-    assert!(
-        matches!(
-            &ran,
-            PlainOutcome::Ran {
-                status: PlainStatus::Halt(_),
-                gas_used: 10_000_000,
-                ..
-            }
-        ),
-        "{ran:?}"
-    );
+    assert_eq!(result.gas_used, GasUnit::from([0, 0]));
 }
 
-/// The same clamp for an `Execute`, which may ask for more than 2^24 (it is Selendra's own
-/// transaction): it runs with the transaction cap, and plain revm refuses the limit (EIP-7825).
+/// An `Execute` above the cap is clamped, not refused: it may ask for more than 2^24 (it is
+/// Selendra's own transaction). It runs with the transaction cap, and plain revm refuses the limit (EIP-7825).
 #[test]
 fn an_execute_above_the_transaction_cap_is_clamped() {
     let sender = key_address(1);

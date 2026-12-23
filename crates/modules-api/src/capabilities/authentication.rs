@@ -78,8 +78,8 @@ pub enum FatalError {
         /// The version the transaction was signed for.
         got: u32,
     },
-    /// An envelope tag with no authenticator enabled: the reserved EIP-712 tag `2` (Phase 7), or
-    /// `3` when no Ethereum authenticator is plugged in.
+    /// An envelope tag with no authenticator enabled: `3` when no Ethereum authenticator is
+    /// plugged in.
     #[error("envelope tag {tag} is reserved for an authenticator that is not enabled")]
     UnsupportedAuthenticator {
         /// The envelope tag.

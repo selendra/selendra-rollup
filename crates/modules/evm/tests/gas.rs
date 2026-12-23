@@ -305,8 +305,9 @@ fn rlp_target_total_known_answers() {
     assert_eq!(rlp_target_total(0, [0; 2], 0, [u64::MAX; 2]), Some([0; 2]));
 }
 
-/// `log_storage_gas` is `cache_put_per_byte × (receipt_len − 280)⁺`: nothing up to the base
-/// length, then per byte; per dimension with distinct costs (197 and 199 per byte).
+/// `log_storage_gas` is `min(cache_put_per_byte, 8 × ratio) × (receipt_len − 280)⁺`: nothing up
+/// to the base length, then per byte; a schedule's dearer byte (`DistinctCostSpec`: 197 and 199)
+/// is capped at 8 (P7-98).
 #[test]
 fn log_storage_gas_known_answers() {
     assert_eq!(RECEIPT_BASE_BYTES, 280);
@@ -317,15 +318,16 @@ fn log_storage_gas_known_answers() {
         );
         assert_eq!(
             log_storage_gas::<DistinctCostSpec>(len),
-            GasUnit::from([197 * bytes, 199 * bytes])
+            GasUnit::from([8 * bytes, 8 * bytes])
         );
     }
 }
 
-/// **The Phase 12 calibration constraint** (the lemma of `log_storage_gas`): the log storage `L`
-/// is at most the `LOG` gas times the ratio only if `cache_put_per_byte[d] ≤ 8 × EVM_GAS_RATIO[d]`
-/// (a log's RLP is at most its `LOG` gas over 8). It holds for the spec's schedule (1 against 8);
-/// a recalibration that breaks it must be refused here.
+/// **The Phase 12 calibration constraint**: the `LOG` gas pays for storing all the logs' bytes
+/// only if `cache_put_per_byte[d] ≤ 8 × EVM_GAS_RATIO[d]` (a log's RLP is at most its `LOG` gas
+/// over 8); above it the sender pays the rest as overhead (`log_storage_gas` caps what is
+/// absorbed). It holds for the spec's schedule (1 against 8); a recalibration that breaks it must
+/// be refused here.
 #[test]
 fn cache_put_per_byte_is_at_most_eight_times_the_ratio() {
     let per_byte: [u64; 2] = TestSpec::GAS_SCHEDULE.state.cache_put_per_byte.into();
@@ -338,6 +340,14 @@ fn cache_put_per_byte_is_at_most_eight_times_the_ratio() {
         let (rlp, gas) = (41 + 33 * topics, 375 + 375 * topics);
         assert!(8 * rlp <= gas);
     }
+}
+
+/// The reserve `R(g)` of a call with the gas limit `g`: the event's and the pending entries'.
+fn reserve<S: Spec<Gas = GasUnit<2>>>(leaf_bound: u64, g: u64) -> [u64; 2] {
+    executed_event_reserve::<S>()
+        .checked_combine(pending_cost::<S>(max_leaves_len(leaf_bound, g)))
+        .unwrap()
+        .into()
 }
 
 proptest! {
@@ -369,9 +379,10 @@ proptest! {
         }
     }
 
-    /// If `u0 + R(gl) − cache_put_per_byte × ⌊gl / 8⌋ ≤ I × ratio` in every dimension, the effective
-    /// gas limit is the signed one: the worst case is `gl × ratio`, and the meter built on the
-    /// signed gas limit has exactly `gl × ratio − u0` left. Otherwise it is at most the signed one.
+    /// If `u0 + R(gl) − m × ⌊gl / 8⌋ ≤ I × ratio` (`m = min(cache_put_per_byte, 8 × ratio)`) in
+    /// every dimension, the effective gas limit is the signed one: the worst case is `gl × ratio`,
+    /// and the meter built on the signed gas limit has exactly `gl × ratio − u0` left. Otherwise
+    /// it is at most the signed one.
     #[test]
     fn the_effective_limit_is_the_signed_one_when_the_overhead_fits_the_intrinsic_gas(
         gl in 21_000u64..=(1 << 24),
@@ -381,10 +392,7 @@ proptest! {
     ) {
         prop_assume!(intrinsic <= gl && u0 <= gl);
         let ratio = EVM_GAS_RATIO;
-        let reserve: [u64; 2] = executed_event_reserve::<TestSpec>()
-            .checked_combine(pending_cost::<TestSpec>(max_leaves_len(leaf_bound, gl)))
-            .unwrap()
-            .into();
+        let reserve = reserve::<TestSpec>(leaf_bound, gl);
         let per_byte: [u64; 2] = TestSpec::GAS_SCHEDULE.state.cache_put_per_byte.into();
         let premise = (0..2).all(|d| u0 + reserve[d] - per_byte[d] * (gl / 8) <= intrinsic * ratio[d]);
         let limit = RlpLimit::<TestSpec> {
@@ -400,6 +408,73 @@ proptest! {
         prop_assert!(effective <= gl);
         if premise {
             prop_assert_eq!(effective, gl);
+        }
+    }
+}
+
+proptest! {
+    /// P7-100: on [`DistinctCostSpec`], where a log byte's storage costs more than the 8 a byte
+    /// the effective limit leaves to the `LOG` gas, with `W(g) = g × ratio + (u0 + R(g) −
+    /// I × ratio − 8 × ⌊g / 8⌋)⁺` and `fits(g)` iff `(W(g) − u0)⁺` is within the meter:
+    /// - `fits` is monotone downward in `g`;
+    /// - the effective limit fits (if not 0) and one more does not (unless the signed limit
+    ///   binds);
+    /// - on the success path both totals, `g_used × ratio + (used_end − I × ratio − L)⁺` and
+    ///   `used_end`, are at most `W(effective)`, for any logs the `LOG` gas pays for.
+    #[test]
+    fn the_effective_limit_bounds_the_success_totals_when_log_storage_is_dear(
+        gl in 21_000u64..=(1 << 24),
+        intrinsic in 21_000u64..120_000,
+        u0 in 0u64..200_000,
+        leaf_bound in 100u64..4_000,
+        (below, above) in (0u64..=(1 << 24), 0u64..=(1 << 24)),
+        (log_share, used_share, byte_share) in (0u64..=4, 0u64..=4, 0u64..=4),
+    ) {
+        prop_assume!(intrinsic <= gl && u0 <= gl);
+        let ratio = EVM_GAS_RATIO;
+        let worst = |g: u64| -> [u64; 2] {
+            let reserve = reserve::<DistinctCostSpec>(leaf_bound, g);
+            std::array::from_fn(|d| {
+                let absorbed = intrinsic * ratio[d] + 8 * ratio[d] * (g / 8);
+                g * ratio[d] + (u0 + reserve[d]).saturating_sub(absorbed)
+            })
+        };
+        let fits = |g: u64| (0..2).all(|d| worst(g)[d].saturating_sub(u0) <= gl - u0);
+        let (low, high) = (below.min(above), below.max(above));
+        prop_assert!(!fits(high) || fits(low), "fits({high}) but not fits({low})");
+
+        let effective = rlp_effective_gas_limit::<DistinctCostSpec>(&RlpLimit {
+            upper: gl,
+            intrinsic,
+            leaf_bound,
+            entry: GasUnit::from([u0; 2]),
+            remaining_gas: GasUnit::from([gl - u0; 2]),
+            remaining_funds: None,
+            gas_price: GasPrice::ZEROED,
+        });
+        prop_assert!(effective <= gl);
+        prop_assert!(effective == 0 || fits(effective));
+        prop_assert!(effective == gl || !fits(effective + 1));
+        // Monotone at the boundary too.
+        prop_assert!(low > effective || effective == 0 || fits(low));
+        prop_assert!(high <= effective || high > gl || !fits(high));
+
+        if effective >= intrinsic {
+            // Shares in quarters, so the extremes come up often.
+            let log_gas = (effective - intrinsic) * log_share / 4;
+            let gas_used = intrinsic + (effective - intrinsic) * used_share / 4;
+            let receipt_len = (RECEIPT_BASE_BYTES + log_gas / 8) * byte_share / 4;
+            let event: [u64; 2] = executed_event_reserve::<DistinctCostSpec>().into();
+            let pending: [u64; 2] =
+                pending_cost::<DistinctCostSpec>(leaf_bound + receipt_len).into();
+            let used_end = std::array::from_fn(|d| u0 + event[d] + pending[d]);
+            let logs = log_storage_gas::<DistinctCostSpec>(receipt_len).into();
+            let target = rlp_target_total(gas_used, used_end, intrinsic, logs).unwrap();
+            let bound = worst(effective);
+            for d in 0..2 {
+                prop_assert!(target[d] <= bound[d], "{target:?} above {bound:?}");
+                prop_assert!(used_end[d] <= bound[d], "{used_end:?} above {bound:?}");
+            }
         }
     }
 }

@@ -140,6 +140,23 @@ pub enum EvmError {
         /// The EVM base fee per gas at the meter's gas price.
         base_fee: u64,
     },
+    /// An `Rlp` call's signed gas limit is above the block's per-transaction cap,
+    /// `min(max_tx_gas / ratio, 2^24)`: it is refused, not run with less gas than it signed. The
+    /// authenticator already refuses above 2^24, so this is reachable only when governance sets
+    /// `max_tx_gas` below `2^24 × ratio` (as low as `MIN_MAX_TX_GAS`, 10,000,000). The check is
+    /// here and not in the authenticator because the cap comes from governance-scheduled fee
+    /// parameters, which the authenticator does not read. In a fallback environment the cap is
+    /// `0`: every `Rlp` call is refused and no EVM gas is added (the sender has still paid the
+    /// authentication's gas, and the nonce is used once Phase 8 marks the attempt). A validation
+    /// failure: the meter's total is topped up to `max(min(effective, 21,000) × ratio, the gas
+    /// already used)`. An `Execute` is clamped to the cap instead.
+    #[error("the gas limit {gas_limit} is above the transaction cap {cap}")]
+    GasLimitAboveTxCap {
+        /// The signed gas limit.
+        gas_limit: u64,
+        /// The block's per-transaction cap.
+        cap: u64,
+    },
     /// Under the `Allowlist` creation policy the sender may not create contracts (the transaction,
     /// or a contract it called, creates one). Before execution nothing but the validation-failure
     /// gas is charged; after it, the transaction's gas is charged and nothing is committed.

@@ -107,10 +107,20 @@ A **payer** (usually a dApp) pays transaction fees for its users, so new users d
 
 **How a transaction chooses its payer:**
 - **Native and EIP-712 transactions** name the **sponsorship** in a `fee_sponsorship` field. With EIP-712, MetaMask users just sign a message, so their wallet doesn't need any SEL.
-- **Standard EVM transactions** are matched automatically: if the sender is on a sponsorship list for the contract being called, that sponsorship pays.
+- **Standard EVM (MetaMask) transactions** are paid by their sender. To be sponsored, sign with EIP-712 instead (MetaMask signs a message), which names the sponsorship.
 - Several dApps can sponsor the same user at once; each pays only for calls to its own contracts.
 
 **Protection for payers:** strict per-account and total limits, allowed-target lists, and expiry. Failed transactions still cost gas, so limits also stop a sponsored account from draining the budget with failing calls. The owner can withdraw the remaining budget at any time, and the owner or a manager can pause.
+
+## EVM
+
+- **Ethereum's Prague rules.** Legacy (EIP-155 only), EIP-2930 and EIP-1559 transactions; no blob or EIP-7702 transactions.
+- **Chain ID 1961**, and SEL is the native balance (18 decimals).
+- **Gas** is Ethereum's EVM gas, charged as Selendra gas through a ratio. The price is the EIP-1559 base fee plus the tip. A standard Ethereum (MetaMask) transaction is paid in SEL by its sender; a native or EIP-712 transaction pays like any other Selendra transaction, so it may name a fee token or a sponsorship.
+- At most **2²⁴ gas per transaction**, or less if governance sets a lower limit: a standard Ethereum (MetaMask) transaction above it is refused; a native or EIP-712 `Execute` above it runs with the cap.
+- **Contracts:** code up to 24 KiB by default. Anyone can deploy on devnet; testnet uses an allowlist.
+- A **read-only precompile** returns an account's balance of a bank token.
+- **Differences from Ethereum** are listed in the [EVM crate docs](crates/modules/evm/src/lib.rs) ("Differences from Ethereum").
 
 ## Governance
 

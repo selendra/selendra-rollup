@@ -21,10 +21,10 @@
 //! least `gas_used × base fee` (the base share), and that a contract storing `tx.gasprice` stores
 //! the effective price on both sides.
 //!
-//! `an_rlp_call_above_the_per_transaction_cap_runs_with_the_cap` (P7-86) pins the gas limit clamp
-//! of `execute.rs` through this path: the per-transaction cap from the fee parameters'
-//! `max_tx_gas` is the limit an `Rlp` call runs with, where Ethereum runs it with the gas it
-//! signed.
+//! `an_rlp_call_above_the_per_transaction_cap_is_refused` and
+//! `an_rlp_call_at_the_per_transaction_cap_runs_and_one_above_is_refused` (P7-86) pin, through
+//! this path, the refusal of a signed gas limit above the per-transaction cap from the fee
+//! parameters' `max_tx_gas`, where Ethereum (with no such cap below 2^24) runs it.
 #![allow(dead_code)]
 
 mod common;
@@ -52,7 +52,8 @@ use selendra_bank::{Bank, BankConfig, GAS_TOKEN_ID, TokenHolder};
 use selendra_capabilities::FeeEnforcer;
 use selendra_evm::test_utils::{TestChainInfo, TestChainInfoConfig};
 use selendra_evm::{
-    CallMessage, Evm, EvmGenesisConfig, ExecutionStatus, GenesisAccount, GenesisStorage, Word,
+    CallMessage, EMPTY_TRIE_ROOT, Evm, EvmError, EvmGenesisConfig, ExecutionStatus, GenesisAccount,
+    GenesisStorage, Word,
 };
 use selendra_fee_params::{FeeParams, FeeParamsConfig, FeeParamsModule};
 use selendra_fee_sponsor::FeeSponsor;
@@ -833,32 +834,19 @@ fn signed_transactions_agree_with_plain_revm() {
 const BURNER: [u8; 18] =
     alloy_primitives::hex!("600035" "5b8015" "601057" "600190" "03" "600356" "5b00");
 
-/// `execute.rs` runs an `Rlp` call with `min(signed gas limit, block limit, per-transaction cap)`
-/// (`upper = gas_limit.min(env.gas_limit).min(env.tx_gas_cap)`). The binding limit is the cap
-/// `min(max_tx_gas[d] / ratio[d], 2^24)`, not the block's: the fee parameters require `max_tx_gas
-/// ≤ block_gas_limit`, so with valid parameters the block limit never binds. Here the block
-/// limit is 10^11, `max_tx_gas` is 12,000,000 (valid), and the call signs 15,000,000 gas
-/// (accepted by the authenticator: at most 2^24) for a contract that needs 13,021,191.
-///
-/// Plain revm (any fork with the limit under 2^24) runs it to success with 13,021,191 gas. Selendra
-/// runs it with 12,000,000 gas, which halts out of gas: the nonce is spent and the sender pays
-/// 12,000,000 × the effective price, 10 (`min(30, 8 + 2)`): a refusal would have cost about the
-/// pre-execution gas. The transaction is valid when signed and fails after the governance
-/// lowers `max_tx_gas`. A user decision is pending (`TODO.md`): refuse such a call, or keep
-/// clamping.
-#[test]
-fn an_rlp_call_above_the_per_transaction_cap_runs_with_the_cap() {
-    let sender = key_address(1);
-    let burner = eth_address(0xa1);
+/// `max_tx_gas` in the P7-86 tests: the per-transaction cap, far below the block's limit and 2^24.
+const CAP: u64 = 12_000_000;
+
+/// A runtime where `burner` holds [`BURNER`] and the per-transaction cap is [`CAP`].
+fn capped_runner(sender: EthereumAddress, burner: EthereumAddress) -> Runner {
     let mut config = common::evm_config();
     config.accounts = vec![common::predeploy(
         burner,
         selendra_evm::Code::new(BURNER.to_vec()).unwrap(),
     )];
-    let max_tx_gas = 12_000_000;
     let fee_params = FeeParams::new(
         GasUnit::from([100_000_000_000; 2]),
-        GasUnit::from([max_tx_gas; 2]),
+        GasUnit::from([CAP; 2]),
         GasUnit::from([500_000; 2]),
         common::price(100_000_000, 100_000_000),
         48,
@@ -874,49 +862,77 @@ fn an_rlp_call_above_the_per_transaction_cap_runs_with_the_cap() {
         (100_000_000_000, 12_000_000)
     );
     assert!(block.tx_gas_cap < selendra_evm::MAX_EVM_TX_GAS);
+    runner
+}
 
-    // 325,000 iterations: 27 + 40 × 325,000 = 13,000,027 gas, between the cap and the signed
-    // limit. The call data is the word `n` (3 non-zero bytes, 29 zero ones).
-    let n: u64 = 325_000;
+/// An EIP-1559 call of [`BURNER`] looping `n` times (max fee 30, tip 2: effective price 10), signed
+/// by key 1: its parameters, its bytes and the EVM gas it needs. The call data is the word `n` (3
+/// non-zero bytes, 29 zero ones).
+fn burn(burner: EthereumAddress, nonce: u64, n: u64, gas_limit: u64) -> (P, Vec<u8>, u64) {
     let mut data = vec![0u8; 32];
     data[24..].copy_from_slice(&n.to_be_bytes());
-    let signed: u64 = 15_000_000;
     let (nonzero, zero) = (3u64, 29u64);
+    assert_eq!(data.iter().filter(|b| **b != 0).count(), 3);
     let intrinsic = 21_000 + 4 * zero + 16 * nonzero;
-    let needs = intrinsic + 27 + 40 * n;
-    assert_eq!(needs, 13_021_191);
-    assert!(max_tx_gas < needs && needs < signed && signed <= selendra_evm::MAX_EVM_TX_GAS);
-
-    let (max_fee, priority) = (30u128, 2u128);
-    let effective = max_fee.min(BASE_FEE + priority);
-    assert_eq!(effective, 10);
     let p = P {
         kind: Kind::Eip1559,
-        nonce: 0,
-        gas_limit: signed,
-        price: max_fee,
-        priority,
+        nonce,
+        gas_limit,
+        price: 30,
+        priority: 2,
         to: Some(*burner.as_bytes()),
         value: 0,
-        data: data.clone(),
+        data,
         access: Vec::new(),
     };
     let raw = build(&p, CHAIN_ID, secret(1)).raw;
+    (p, raw, intrinsic + 27 + 40 * n)
+}
+
+/// P7-86: an `Rlp` call whose signed gas limit is above the per-transaction cap
+/// `min(max_tx_gas[d] / ratio[d], 2^24)` is refused, not run with the cap. The binding limit is the
+/// cap, not the block's: the fee parameters require `max_tx_gas ≤ block_gas_limit`, so with valid
+/// parameters the block limit never binds. Here the block limit is 10^11, `max_tx_gas` is
+/// 12,000,000 (valid), and the call signs 15,000,000 gas (accepted by the authenticator: at most
+/// 2^24) for a contract that needs 13,021,191. Plain revm (any fork with the limit under 2^24)
+/// runs it to success.
+///
+/// The refusal is a validation failure: nothing runs, the transaction is not in the EVM block, and
+/// the sender pays 21,000 EVM gas × the effective price, 10 (`min(30, 8 + 2)`). **The uniqueness
+/// nonce:** the call neither reads nor marks it (the context carries the transaction's). The
+/// transaction processing marks it (the authorizer's `mark_tx_attempted`, Phase 8's state
+/// transition function; upstream marks before the call, whatever its outcome), and this runtime
+/// has no uniqueness module, so nothing here spends it.
+#[test]
+fn an_rlp_call_above_the_per_transaction_cap_is_refused() {
+    let sender = key_address(1);
+    let burner = eth_address(0xa1);
+    let mut runner = capped_runner(sender, burner);
+    let block = block_env(&mut runner);
+
+    // 325,000 iterations: 27 + 40 × 325,000 = 13,000,027 gas, between the cap and the signed
+    // limit.
+    let signed: u64 = 15_000_000;
+    let (p, raw, needs) = burn(burner, 0, 325_000, signed);
+    assert_eq!(needs, 13_021_191);
+    assert!(CAP < needs && needs < signed && signed <= selendra_evm::MAX_EVM_TX_GAS);
+    let (max_fee, priority) = (p.price, p.priority);
+    let effective = max_fee.min(BASE_FEE + priority);
+    assert_eq!(effective, 10);
 
     // Plain revm, in the same block, with the gas the transaction signed: it succeeds.
     let mut plain = plain::Plain::new(&block, 1961, 0);
     plain.insert(Address::from(sender), duo::RICH, 0, &[], &[]);
     plain.insert(Address::from(burner), 0, 1, &BURNER, &[]);
-    let pricing = Pricing::Eip1559 { max_fee, priority };
     let before = plain.balance_of(Address::from(sender));
     let ran = plain.run_signed(
         Address::from(sender),
         0,
         Some(Address::from(burner)),
         0,
-        &data,
+        &p.data,
         signed,
-        pricing,
+        Pricing::Eip1559 { max_fee, priority },
         &[],
     );
     assert!(
@@ -934,51 +950,70 @@ fn an_rlp_call_above_the_per_transaction_cap_runs_with_the_cap() {
         before - plain.balance_of(Address::from(sender)),
         U256::from(needs) * U256::from(effective)
     );
-    // With the cap as the gas limit it runs out of gas, using all of it.
-    let capped = plain.run_signed(
-        Address::from(sender),
-        0,
-        Some(Address::from(burner)),
-        0,
-        &data,
-        max_tx_gas,
-        pricing,
-        &[],
-    );
-    assert!(
-        matches!(
-            &capped,
-            PlainOutcome::Ran {
-                status: PlainStatus::Halt(_),
-                gas_used,
-                ..
-            } if *gas_used == max_tx_gas
-        ),
-        "{capped:?}"
-    );
 
     // Selendra, through the authenticator and the fee enforcer.
     let sender_before = sel_balance(&mut runner, sender);
+    let record_before = runner
+        .query(|rt, state| rt.evm.account(&burner, state))
+        .unwrap();
     let result = run(&mut runner, &raw).unwrap();
-    assert!(result.call.is_committed(), "{:?}", result.call.outcome);
-    // It ran with the cap and halted: all the cap's gas is charged (D1: an `Rlp` call pays its
-    // EVM gas exactly), where Ethereum charges what the contract needed.
-    assert_eq!(result.call.gas_used, charged(max_tx_gas));
+    common::assert_rejected(
+        &result.call,
+        EvmError::GasLimitAboveTxCap {
+            gas_limit: signed,
+            cap: CAP,
+        },
+    );
+    assert_eq!(result.call.gas_used, charged(21_000));
     #[cfg(feature = "native")]
-    {
-        let event = common::executed(
-            sender,
-            Some(burner),
-            None,
-            ExecutionStatus::Halt,
-            max_tx_gas,
-        );
-        assert_eq!(result.call.events_of::<selendra_evm::Event>(), [&event]);
-    }
-    // The sender paid the cap's gas at the effective price: gas value 12,000,000 × 8 =
-    // 96,000,000, and the tip ⌊96,000,000 × 2,500 / 10,000⌋ = 24,000,000 (bips = ⌊2 × 10,000 /
-    // 8⌋ = 2,500): 120,000,000 = 12,000,000 × 10, where Ethereum charges 13,021,191 × 10.
+    assert!(result.call.events_of::<selendra_evm::Event>().is_empty());
+    // Gas value 21,000 × 8 = 168,000, and the tip 2,500 bips of it: 210,000 = 21,000 × 10.
     let paid = sender_before - sel_balance(&mut runner, sender);
-    assert_eq!(paid, u128::from(max_tx_gas) * effective);
-    assert_eq!(paid, 120_000_000);
+    assert_eq!(paid, 210_000);
+    // Nothing ran: no record for the sender, the contract as it was, no entry in the EVM block.
+    assert_eq!(
+        runner
+            .query(|rt, state| rt.evm.account(&sender, state))
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        runner
+            .query(|rt, state| rt.evm.account(&burner, state))
+            .unwrap(),
+        record_before
+    );
+    runner.next_block();
+    let header = runner.query(|rt, state| rt.evm.head(state)).unwrap();
+    assert_eq!(header.number, block.number);
+    assert_eq!(header.gas_used, 0);
+    assert_eq!(header.transactions_root, EMPTY_TRIE_ROOT);
+    assert_eq!(header.receipts_root, EMPTY_TRIE_ROOT);
+    assert_eq!(header.logs_bloom, [0; 256]);
+}
+
+/// P7-86 at the boundary: a signed gas limit equal to the cap runs; one above it is refused.
+#[test]
+fn an_rlp_call_at_the_per_transaction_cap_runs_and_one_above_is_refused() {
+    let sender = key_address(1);
+    let burner = eth_address(0xa1);
+    let mut runner = capped_runner(sender, burner);
+
+    // 299,000 iterations need 11,981,191 gas: under the cap.
+    let (_, at_cap, needs) = burn(burner, 0, 299_000, CAP);
+    assert_eq!(needs, 11_981_191);
+    let result = run(&mut runner, &at_cap).unwrap();
+    assert!(result.call.is_committed(), "{:?}", result.call.outcome);
+    assert_eq!(result.call.gas_used, charged(needs));
+
+    let (_, above, _) = burn(burner, 1, 299_000, CAP + 1);
+    let result = run(&mut runner, &above).unwrap();
+    common::assert_rejected(
+        &result.call,
+        EvmError::GasLimitAboveTxCap {
+            gas_limit: CAP + 1,
+            cap: CAP,
+        },
+    );
+    assert_eq!(result.call.gas_used, charged(21_000));
 }

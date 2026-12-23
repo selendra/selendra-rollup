@@ -1,7 +1,8 @@
-//! The runtime call codec on a test runtime that holds every Phase 6 module of Parts A and B with
-//! its real types (accounts, bank, fee parameters, fee sponsor, fee tokens, governance, operating
-//! mode, operator incentives, price oracle, prover incentives, sequencer registry, uniqueness):
-//! `{Runtime}Call` (`DispatchCall`) and its `CallMessage`s. To add a module, add a line to the
+//! The runtime call codec on a test runtime that holds every Phase 6 module and the EVM with its
+//! real types (accounts, bank, fee parameters, fee sponsor, fee tokens, governance, operating mode,
+//! operator incentives, price oracle, prover incentives, sequencer registry, uniqueness, evm):
+//! `{Runtime}Call` (`DispatchCall`) and its `CallMessage`s. An `Rlp` call has no wire form, so its
+//! tag never decodes (the oracle agrees). To add a module, add a line to the
 //! `runtime!` list below, its `use` line and its path dependency in `fuzz/Cargo.toml`.
 //!
 //! - borsh, against an independent oracle: a value decodes exactly when the first byte is the
@@ -64,6 +65,7 @@ macro_rules! runtime {
 
 use selendra_accounts::Accounts;
 use selendra_bank::Bank;
+use selendra_evm::test_utils::TestChainInfo;
 use selendra_fee_params::FeeParamsModule;
 use selendra_fee_sponsor::FeeSponsor;
 use selendra_fee_tokens::FeeTokens;
@@ -74,6 +76,9 @@ use selendra_price_oracle::PriceOracle;
 use selendra_prover_incentives::ProverIncentives;
 use selendra_sequencer_registry::SequencerRegistry;
 use selendra_uniqueness::Uniqueness;
+
+/// The EVM with one type parameter, as the macro takes a module.
+type Evm<S> = selendra_evm::Evm<S, TestChainInfo<S>>;
 
 runtime! {
     (governance, Governance, Governance),
@@ -88,6 +93,9 @@ runtime! {
     (price_oracle, PriceOracle, PriceOracle),
     (fee_tokens, FeeTokens, FeeTokens),
     (fee_sponsor, FeeSponsor, FeeSponsor),
+    // The EVM depends on the module its chain info comes from.
+    (test_chain_info, TestChainInfo, TestChainInfo),
+    (evm, Evm, Evm),
 }
 
 /// Uniqueness has no calls: its message type is uninstantiable, so its tag never decodes.

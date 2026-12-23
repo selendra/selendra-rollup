@@ -1,15 +1,16 @@
 //! `selendra-evm`'s stored and signed types: borsh decoding never panics and a value that decodes
 //! re-encodes to the same bytes; JSON decoding never panics and what it accepts round-trips
 //! (decode, encode, decode gives the same value; the textual form may differ, e.g. an address in
-//! lowercase).
+//! lowercase). The genesis types are JSON only; an `Rlp` call's transaction has no decoder.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use selendra_evm::{
-    AccessListItem, BlockRange, CallData, CallMessage, ChunkPosition, Code, CreationPolicy,
-    EvmAccount, EvmBlockEnv, EvmBlockRecord, EvmConfig, EvmFork, EvmHash, EvmHeader, EvmTxRecord,
-    Event, ExecutionStatus, OwnedSelendraTransaction, PrecompileSet, SelendraPrecompile,
-    StorageKey, TxPosition, Word,
+    AccessListItem, BlockRange, CallData, CallMessage, ChunkPosition, Code, CreationPolicy, Event,
+    EvmAccount, EvmBlockEnv, EvmBlockRecord, EvmConfig, EvmFork, EvmGenesisConfig, EvmHash,
+    EvmHeader, EvmTxRecord, ExecutionStatus, GenesisAccount, GenesisStorage,
+    OwnedSelendraTransaction, PrecompileSet, RlpTransaction, SelendraPrecompile, StorageKey,
+    TxPosition, Word,
 };
 use selendra_governance::Scheduled;
 
@@ -42,6 +43,19 @@ where
         let again = serde_json::from_str::<T>(&json).expect("encoded JSON must decode");
         assert_eq!(again, value, "JSON round trip changed the value");
         assert_eq!(borsh::to_vec(&again).unwrap(), borsh::to_vec(&value).unwrap());
+    }
+}
+
+/// JSON only (the genesis types): no panic, and anything accepted encodes to JSON that decodes to
+/// the same value.
+fn genesis_round_trips<T>(text: &str)
+where
+    T: serde::de::DeserializeOwned + serde::Serialize + PartialEq + std::fmt::Debug,
+{
+    if let Ok(value) = serde_json::from_str::<T>(text) {
+        let json = serde_json::to_string(&value).unwrap();
+        let again = serde_json::from_str::<T>(&json).expect("encoded JSON must decode");
+        assert_eq!(again, value, "JSON round trip changed the value");
     }
 }
 
@@ -78,6 +92,9 @@ fuzz_target!(|data: &[u8]| {
         assert_eq!(again, data, "non-canonical Selendra transaction accepted");
     }
 
+    // An `Rlp` call's transaction is write-only: nothing decodes into one.
+    assert!(borsh::from_slice::<RlpTransaction>(data).is_err());
+
     if let Ok(text) = std::str::from_utf8(data) {
         json_round_trips::<Word>(text);
         json_round_trips::<EvmHash>(text);
@@ -97,5 +114,9 @@ fuzz_target!(|data: &[u8]| {
         json_round_trips::<CallData>(text);
         json_round_trips::<AccessListItem>(text);
         json_round_trips::<ExecutionStatus>(text);
+        genesis_round_trips::<EvmGenesisConfig>(text);
+        genesis_round_trips::<GenesisAccount>(text);
+        genesis_round_trips::<GenesisStorage>(text);
+        assert!(serde_json::from_str::<RlpTransaction>(text).is_err());
     }
 });

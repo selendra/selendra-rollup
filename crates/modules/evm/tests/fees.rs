@@ -591,9 +591,9 @@ fn reserve(len: usize, gas_limit: u64) -> [u64; 2] {
 /// after its authentication's gas was charged to the call's meter, succeeds with 21,000 EVM gas
 /// and the meter's total is `21,000 × ratio` in each dimension, whatever the type.
 ///
-/// The lemma: if `Y = u0 + R(gl) − cache_put_per_byte × ⌊gl / 8⌋ ≤ I × ratio` (`u0` the gas used at
-/// entry, `R` the reserve, `I` the intrinsic gas, here 21,000), the effective gas limit is the
-/// signed one. It holds here, with the placeholder schedule: the overhead is about 7,000 against
+/// The lemma: if `Y = u0 + R(gl) − m × ⌊gl / 8⌋ ≤ I × ratio` (`u0` the gas used at entry, `R` the
+/// reserve, `I` the intrinsic gas, here 21,000, `m = min(cache_put_per_byte, 8 × ratio)`), the
+/// effective gas limit is the signed one. It holds here, with the placeholder schedule: the overhead is about 7,000 against
 /// 21,000. The test checks the premise by hand before it checks the outcome.
 #[test]
 fn a_transfer_with_gas_limit_exactly_21000_succeeds_for_each_type() {
@@ -888,8 +888,9 @@ fn call_data_plus_a_contract_that_burns_gas_pays_the_burned_gas_on_top() {
     }
 }
 
-/// If `Y = u0 + R(gl) − cache_put_per_byte × ⌊gl / 8⌋ > I × ratio` the EVM runs with less gas than
-/// signed: the effective gas limit is the largest `g` with `W(g) = g + (Y(g) − I)⁺ ≤ gl`. A call
+/// If `Y = u0 + R(gl) − m × ⌊gl / 8⌋ > I × ratio` (`m = min(cache_put_per_byte, 8 × ratio)`) the EVM
+/// runs with less gas than signed: the effective gas limit is the largest `g` with `W(g) = g +
+/// (Y(g) − I)⁺ ≤ gl`. A call
 /// that burns all its gas (the looping contract) shows it: its gas used is the effective limit.
 /// 1,500 zero bytes of call data, gas limit 80,000. By hand:
 ///

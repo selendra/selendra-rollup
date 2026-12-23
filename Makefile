@@ -2,7 +2,7 @@
 # `fuzz` need nightly).
 .PHONY: ci fmt clippy guest test test32 doctest-codes deny audit udeps fuzz upstream-diff state-tests state-tests32 evm-contracts evm-contracts-check
 
-ci: fmt clippy guest test test32 doctest-codes deny audit udeps fuzz
+ci: fmt clippy guest test test32 doctest-codes deny audit udeps fuzz state-tests state-tests32 evm-contracts-check
 
 fmt:
 	cargo fmt --all -- --check
@@ -126,9 +126,9 @@ upstream-diff:
 	scripts/upstream-diff.sh
 
 # The Ethereum state tests (EEST v5.4.0, Prague) through Selendra's EVM configuration (Phase 7
-# S10a). Not part of `ci`: the fixtures are a 257 MB download (`scripts/fetch-state-tests.sh`,
-# into `target/fixtures`). `state-tests32` runs the same fixtures with a 32-bit `usize`; both must
-# report the same buckets.
+# S10a). The fixtures are a 257 MB download (`scripts/fetch-state-tests.sh`, into
+# `target/fixtures`). `state-tests32` runs the same fixtures with a 32-bit `usize`; both must report
+# the same buckets.
 state-tests:
 	dir="$$(scripts/fetch-state-tests.sh)" && SELENDRA_STATE_TESTS="$$dir" cargo test --release -p selendra-evm --test state_tests --locked -- --ignored --nocapture
 
@@ -138,8 +138,7 @@ state-tests32:
 
 # The Solidity fixtures of the EVM module's tests (Phase 7 S10b): `evm-contracts` rebuilds the
 # checked-in artifacts with the pinned solc 0.8.39 (`scripts/build-evm-contracts.sh` downloads it
-# into `target/solc-0.8.39`); `evm-contracts-check` fails if they differ from their sources. Not
-# part of `ci`: it downloads the compiler.
+# into `target/solc-0.8.39`); `evm-contracts-check` fails if they differ from their sources.
 evm-contracts:
 	scripts/build-evm-contracts.sh
 

@@ -6,6 +6,8 @@
 //! alloy's receipt types. The contracts are hand-assembled.
 
 mod common;
+#[path = "common/eth.rs"]
+mod ethx;
 
 use alloy_primitives::{Address as AlloyAddress, B256, Bloom, Bytes, Log, LogData, hex};
 use common::block::{self, TxFields};
@@ -17,6 +19,7 @@ use selendra_evm::{
     ExecutionStatus, MAX_EVM_TX_GAS,
 };
 use selendra_fee_params::FeeParams;
+use selendra_modules_api::capabilities::TransactionAuthenticator;
 use selendra_modules_api::test_utils::context;
 use selendra_modules_api::transaction::UniquenessData;
 use selendra_modules_api::{AccountAddress, Credential};
@@ -991,6 +994,161 @@ fn assert_distinct_halt_paid(
         let value = result.gas_used.checked_value(price(3, 5)).unwrap();
         assert!(value.get() <= funds, "{value:?} above the funds {funds}");
     }
+}
+
+/// P7-98: on a schedule where storing a log byte costs more than the `LOG` gas pays
+/// (`cache_put_per_byte` `[197, 199]` against 8 gas a byte), an `Rlp` call that emits 1.3 MB of
+/// logs on a meter of its signed gas limit is limited up front, so it is never left uncharged:
+/// it commits and pays at least its EVM gas. (Before, it ran with the signed limit, the logs'
+/// chunk puts ran out of gas, and the call failed without the EVM gas being charged.)
+#[test]
+fn an_rlp_call_with_dear_log_storage_pays_its_evm_gas() {
+    let alice = key_address(1);
+    let signed = 16_000_000;
+    let mut p = ethx::P::new(ethx::Kind::Eip1559);
+    p.to = Some(eth(BIG_AT).into());
+    p.value = 0;
+    p.gas_limit = signed;
+    let built = ethx::build(&p, ethx::CHAIN_ID, ethx::secret(1));
+    let mut auth = ethx::state_with([u64::MAX; 2]);
+    let output =
+        ethx::Auth::authenticate(&ethx::baked(&built.raw), ethx::CHAIN_ID, &mut auth).unwrap();
+    let ethx::TestCall::Evm(message) = output.call else {
+        panic!("not an EVM call")
+    };
+
+    let mut runner = distinct_runner(config_with_policy(CreationPolicy::Everyone));
+    runner.set_gas(GasUnit::from([signed; 2]), price(3, 5));
+    runner.set_funds(None);
+    let vm = <D as selendra_modules_api::Spec>::Address::from_ethereum_address(alice);
+    let context =
+        selendra_modules_api::test_utils::context_with::<D>(vm, Credential::Secp256k1(key(1)), vm)
+            .with_uniqueness(UniquenessData::Nonce(0))
+            .with_tx_hash(block::next_tx_hash_preview());
+    let result = runner
+        .call_module::<selendra_evm::Evm<D, selendra_evm::test_utils::TestChainInfo<D>>>(
+            message, &context,
+        );
+    assert!(
+        result.is_committed(),
+        "{:?}, {:?} used",
+        result.outcome,
+        result.gas_used
+    );
+    // The effective limit is below what the logs need, so the call halts out of gas and uses the
+    // whole of it: the meter's total is at least that EVM gas, which is more than a transfer's.
+    runner.next_block();
+    let used = runner
+        .query(|rt, state| rt.evm.head(state))
+        .unwrap()
+        .gas_used;
+    assert!(used > 21_000, "{used}");
+    assert!(
+        result.gas_used.checked_sub(charged(used)).is_some(),
+        "{:?} used, EVM gas {used}",
+        result.gas_used
+    );
+}
+
+/// P7-100: the same dear schedule, on a meter roomy enough for the logs' storage: the `Rlp` call
+/// succeeds with its logs stored and pays exactly `g_used × ratio + (used_end − I × ratio −
+/// m × k)⁺` per dimension, with `m = min(cache_put_per_byte, 8 × ratio) = 8` and `k =
+/// receipt_len − 280`: the part of the storage above 8 a byte is paid on top of the EVM gas.
+#[test]
+fn an_rlp_call_with_dear_log_storage_that_succeeds_pays_it_above_the_log_gas() {
+    let alice = key_address(1);
+    let signed = 11_000_000;
+    let mut p = ethx::P::new(ethx::Kind::Eip1559);
+    p.to = Some(eth(BIG_AT).into());
+    p.value = 0;
+    p.gas_limit = signed;
+    let built = ethx::build(&p, ethx::CHAIN_ID, ethx::secret(1));
+    let mut auth = ethx::state_with([u64::MAX; 2]);
+    let output =
+        ethx::Auth::authenticate(&ethx::baked(&built.raw), ethx::CHAIN_ID, &mut auth).unwrap();
+    let ethx::TestCall::Evm(message) = output.call else {
+        panic!("not an EVM call")
+    };
+
+    let gas = GasUnit::from([300_000_000; 2]);
+    let mut runner = distinct_runner(config_with_policy(CreationPolicy::Everyone));
+    runner.set_gas(gas, price(3, 5));
+    runner.set_funds(None);
+    let vm = <D as selendra_modules_api::Spec>::Address::from_ethereum_address(alice);
+    let context =
+        selendra_modules_api::test_utils::context_with::<D>(vm, Credential::Secp256k1(key(1)), vm)
+            .with_uniqueness(UniquenessData::Nonce(0))
+            .with_tx_hash(block::next_tx_hash_preview());
+    let result = runner
+        .call_module::<selendra_evm::Evm<D, selendra_evm::test_utils::TestChainInfo<D>>>(
+            message, &context,
+        );
+    assert!(
+        result.is_committed(),
+        "{:?}, {:?} used",
+        result.outcome,
+        result.gas_used
+    );
+    runner.next_block();
+    let header = runner.query(|rt, state| rt.evm.head(state)).unwrap();
+    let used = header.gas_used;
+
+    // The receipt in the block is a success (type 2) with the 20 logs of `big`.
+    let logs: Vec<Log> = (0..20)
+        .map(|_| Log {
+            address: AlloyAddress::from([BIG_AT; 20]),
+            data: LogData::new(vec![], Bytes::from(vec![0u8; 65_536])).unwrap(),
+        })
+        .collect();
+    let mut receipt = block::receipt_leaf(true, used, &logs);
+    receipt[0] = 0x02;
+    let receipt_len = u64::try_from(receipt.len()).unwrap();
+    assert_eq!(header.receipts_root, block::root(&[receipt]));
+    assert_eq!(header.logs_bloom, block::bloom_of(&logs).0.0);
+    assert_eq!(
+        header.transactions_root,
+        block::root(std::slice::from_ref(&built.raw))
+    );
+
+    // `used_end`: the pending entries and the event, all the meter used before the EVM charge.
+    let event = executed(
+        alice,
+        Some(eth(BIG_AT)),
+        None,
+        ExecutionStatus::Success,
+        used,
+    );
+    let units = borsh::object_length(&event).unwrap() + "evm/Executed".len();
+    let costs = &<D as selendra_modules_api::Spec>::GAS_SCHEDULE;
+    let used_end: [u64; 2] = costs
+        .event_base
+        .checked_combine(
+            costs
+                .event_per_byte
+                .checked_scalar_product(u64::try_from(units).unwrap())
+                .unwrap(),
+        )
+        .unwrap()
+        .checked_combine(selendra_evm::pending_cost::<D>(
+            u64::try_from(built.raw.len()).unwrap() + receipt_len,
+        ))
+        .unwrap()
+        .into();
+    // A call without call data or access list: `I` is the base 21,000.
+    let intrinsic = 21_000;
+    let k = receipt_len - 280;
+    let m = 8;
+    let expected: [u64; 2] =
+        std::array::from_fn(|d| used + used_end[d].saturating_sub(intrinsic + m * k));
+    // `receipt_len` 1,311,593: `k` = 1,311,313 and `m × k` = 10,490,504. `g_used` 10,528,716.
+    // `used_end` `[258,493,924, 261,118,508]`, so the totals are `10,528,716 +
+    // (used_end − 21,000 − 10,490,504)`.
+    assert_eq!(receipt_len, 1_311_593);
+    assert_eq!(used, 10_528_716);
+    assert_eq!(used_end, [258_493_924, 261_118_508]);
+    assert_eq!(expected, [258_511_136, 261_135_720]);
+    assert_eq!(result.gas_used, GasUnit::from(expected));
+    assert!(gas.checked_sub(result.gas_used).is_some());
 }
 
 /// P7-36: on a meter whose reserve is dear (`cache_put_per_byte` `[197, 199]` against the ratio

@@ -153,23 +153,33 @@ pub fn evm_gas_charge(
     Some(charge)
 }
 
-/// The gas the logs' storage costs an `Rlp` call, `L`: `cache_put_per_byte × (receipt_len −`
-/// [`RECEIPT_BASE_BYTES`]`)⁺` per dimension, from the actual receipt leaf (`0` where none was
-/// built). The overflow of the checked product (never, at the bounds of a block) gives `0`, the
-/// value that charges the most.
+/// What one byte of a receipt's logs is absorbed at, `m`: `min(cache_put_per_byte[d],
+/// 8 × EVM_GAS_RATIO[d])` per dimension, the storage cost of the byte capped at what the `LOG`
+/// gas pays for it (a log's RLP is at most its `LOG` gas over 8, [`max_leaves_len`]).
+fn log_byte_gas<S: Spec>() -> S::Gas {
+    let per_byte: [u64; GAS_DIMENSIONS] = S::GAS_SCHEDULE.state.cache_put_per_byte.into();
+    S::Gas::from(std::array::from_fn(|d| {
+        per_byte[d].min(EVM_GAS_RATIO[d].saturating_mul(8))
+    }))
+}
+
+/// The gas the logs' storage costs an `Rlp` call and its `LOG` gas pays for, `L`: `m ×
+/// (receipt_len −` [`RECEIPT_BASE_BYTES`]`)⁺` per dimension, from the actual receipt leaf (`0`
+/// where none was built), with `m = min(cache_put_per_byte[d], 8 × EVM_GAS_RATIO[d])`. The
+/// overflow of the checked product (never, at the bounds of a block) gives `0`, the value that
+/// charges the most.
 ///
 /// **Lemma (why an `Rlp` call may absorb `L`).** The receipt's length without its logs is at most
 /// [`RECEIPT_BASE_BYTES`], so `receipt_len − 280` is at most the logs' RLP, which is at most the
 /// gas the `LOG` opcodes spent over 8 (the lemma of [`max_leaves_len`]). So
-/// `L ≤ cache_put_per_byte × LOG gas / 8`, and that is at most `LOG gas × EVM_GAS_RATIO` in every
-/// dimension whenever `cache_put_per_byte[d] ≤ 8 × EVM_GAS_RATIO[d]`: the gas the transaction
-/// paid for its logs, in the EVM's gas, covers the cost of storing them. **Phase 12 calibration
-/// constraint:** the schedule must keep `cache_put_per_byte[d] ≤ 8 × EVM_GAS_RATIO[d]` (a test
-/// pins it).
+/// `L ≤ m × LOG gas / 8 ≤ LOG gas × EVM_GAS_RATIO` in every dimension: the gas the transaction
+/// paid for its logs, in the EVM's gas, covers `L`. This holds by construction, for every
+/// schedule. Where `cache_put_per_byte[d] > 8 × EVM_GAS_RATIO[d]` the rest of the logs' storage
+/// is overhead like any other: the effective limit leaves room for it and the sender pays it.
+/// (Phase 12 calibration keeps `cache_put_per_byte[d] ≤ 8 × EVM_GAS_RATIO[d]`, so that `LOG`
+/// gas covers it all; a test pins it.)
 pub fn log_storage_gas<S: Spec>(receipt_len: u64) -> S::Gas {
-    S::GAS_SCHEDULE
-        .state
-        .cache_put_per_byte
+    log_byte_gas::<S>()
         .checked_scalar_product(receipt_len.saturating_sub(RECEIPT_BASE_BYTES))
         .unwrap_or(S::Gas::ZEROED)
 }
@@ -225,15 +235,13 @@ pub struct RlpLimit<S: Spec> {
 }
 
 /// The worst-case total gas of an `Rlp` call run with the gas limit `g`, `W(g)`:
-/// `g × ratio + (u0 + R(g) − I × ratio − cache_put_per_byte × ⌊g / 8⌋)⁺` per dimension (`u0` the
-/// gas used at entry, `R(g)` the reserve, `I` the intrinsic gas). `None` on an overflow.
+/// `g × ratio + (u0 + R(g) − I × ratio − m × ⌊g / 8⌋)⁺` per dimension (`u0` the gas used at
+/// entry, `R(g)` the reserve, `I` the intrinsic gas, `m` as in [`log_storage_gas`]). `None` on an
+/// overflow.
 fn rlp_worst_case_total<S: Spec>(limit: &RlpLimit<S>, g: u64) -> Option<[u64; GAS_DIMENSIONS]> {
     let evm = evm_gas_charge(g, EVM_GAS_RATIO)?;
     let initial = S::Gas::from(evm_gas_charge(limit.intrinsic, EVM_GAS_RATIO)?);
-    let log_room = S::GAS_SCHEDULE
-        .state
-        .cache_put_per_byte
-        .checked_scalar_product(g / 8)?;
+    let log_room = log_byte_gas::<S>().checked_scalar_product(g / 8)?;
     let absorbed: [u64; GAS_DIMENSIONS] = initial.checked_combine(log_room)?.into();
     let base: [u64; GAS_DIMENSIONS] = limit
         .entry
@@ -255,23 +263,24 @@ fn rlp_worst_case_total<S: Spec>(limit: &RlpLimit<S>, g: u64) -> Option<[u64; GA
 /// `cost(g) = (W(g) − u0)⁺` is at most the meter's remaining gas in every dimension and its value
 /// at the gas price at most the remaining funds (`rlp_worst_case_total`, private, is `W`).
 ///
-/// **Why every outcome pays at most `W(effective)`.** Let `Y(g) = u0 + R(g) − cache_put_per_byte ×
-/// ⌊g / 8⌋`, so `W(g) = g × ratio + (Y(g) − I × ratio)⁺`.
-/// - `R(g) − cache_put_per_byte × ⌊g / 8⌋` is non-decreasing in `g`: `R` is the event's reserve
-///   plus [`pending_cost`] of `bound + 280 + ⌊g / 8⌋` bytes, which grows by `cache_put_per_byte`
-///   per byte and by a whole chunk's cost when the chunk count grows, so subtracting the per-byte
-///   part leaves only the chunk steps, which only add. `W` is therefore monotone in `g`, and so is
+/// **Why every outcome pays at most `W(effective)`.** Let `m = min(cache_put_per_byte,
+/// 8 × ratio)` per dimension ([`log_storage_gas`]) and `Y(g) = u0 + R(g) − m × ⌊g / 8⌋`, so
+/// `W(g) = g × ratio + (Y(g) − I × ratio)⁺`.
+/// - `R(g) − m × ⌊g / 8⌋` is non-decreasing in `g`: `R` is the event's reserve plus
+///   [`pending_cost`] of `bound + 280 + ⌊g / 8⌋` bytes, which grows by `cache_put_per_byte ≥ m`
+///   per byte and by a whole chunk's cost when the chunk count grows, so subtracting `m` a byte
+///   never subtracts more than was added. `W` is therefore monotone in `g`, and so is
 ///   `cost` and `fits` (a larger value fits no better; an overflow is "does not fit"), as
 ///   [`largest_fitting`] requires.
 /// - `Y(g)` bounds `used_end − L`: the actual pending entries cost `pending_cost(tx_len +
 ///   receipt_len)` and the event at most its reserve, and `tx_len ≤ bound`, `receipt_len ≤ 280 +
-///   ⌊g / 8⌋` (the lemma of [`max_leaves_len`]), so with `L = cache_put_per_byte ×
-///   (receipt_len − 280)⁺` the quantity `pending + event − L` is at most `R(g) − cache_put_per_byte ×
-///   ⌊g / 8⌋` (by the monotonicity above, and `L = 0` when `receipt_len ≤ 280`).
+///   ⌊g / 8⌋` (the lemma of [`max_leaves_len`]), so with `L = m × (receipt_len − 280)⁺` the
+///   quantity `pending + event − L` is at most `R(g) − m × ⌊g / 8⌋` (by the monotonicity above,
+///   and `L = 0` when `receipt_len ≤ 280`).
 /// - So on the success path the total `max(g_used × ratio + (used_end − I × ratio − L)⁺, used_end)`
 ///   is at most `W(effective)`: the first term because `g_used ≤ effective` and `used_end − L ≤
-///   Y`; the second because `used_end ≤ Y + L`, `L ≤ ratio × LOG gas` (the calibration constraint
-///   of [`log_storage_gas`]) and `I + LOG gas ≤ effective` (the intrinsic and the logs' gas are
+///   Y`; the second because `used_end ≤ Y + L`, `L ≤ ratio × LOG gas` (by construction of `m`,
+///   for every schedule: [`log_storage_gas`]) and `I + LOG gas ≤ effective` (the intrinsic and the logs' gas are
 ///   both spent from the limit). A failure after the run has `L = 0`, `used_end = u0` (nothing
 ///   was charged yet) and `g ≤ effective`, so its total is at most `W` too; a validation failure
 ///   pays `max(min(effective, 21,000) × ratio, u0)`, at most `max(W(effective), u0)`.

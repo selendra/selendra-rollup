@@ -145,6 +145,8 @@ impl<S: Spec, C: ChainInfo<S>> Evm<S, C> {
     /// this never fails after it: a defensive check, [`EvmError::Inconsistent`]). Then it runs as
     /// an `Execute` of the same recipient, value, data, gas limit and access list does, with the
     /// differences of [`Origin::Signed`]:
+    /// - a signed gas limit above the block's per-transaction cap is a validation failure
+    ///   ([`EvmError::GasLimitAboveTxCap`]), where an `Execute`'s is clamped to it;
     /// - `GASPRICE` is the effective price of the transaction's fee fields
     ///   ([`effective_gas_price`], Ethereum's), and a `max_fee_per_gas` below the base fee is a
     ///   validation failure ([`EvmError::MaxFeePerGasBelowBaseFee`]). The reservation refuses such
@@ -364,6 +366,21 @@ impl<S: Spec, C: ChainInfo<S>> Evm<S, C> {
         } else {
             (Charge::Native, Charge::Native)
         };
+
+        // An `Rlp` call that signs more than the per-transaction cap is invalid, as Ethereum
+        // refuses it, and is not run with less than it signed (P7-86). Checked before the block's
+        // remaining gas: an invalid transaction is invalid whatever the block holds.
+        if signed && gas_limit > env.tx_gas_cap {
+            return Err(self.validation_failure(
+                effective,
+                before_run,
+                EvmError::GasLimitAboveTxCap {
+                    gas_limit,
+                    cap: env.tx_gas_cap,
+                },
+                state,
+            ));
+        }
 
         // The block's gas limit is enforced per block (M3): a transaction whose gas limit
         // exceeds what is left of the block's is refused, not capped. It charges nothing

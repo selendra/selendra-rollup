@@ -8,6 +8,10 @@ publish = false
 cargo-fuzz = true
 
 [dependencies]
+# `rlp_authenticator`'s oracle, at the versions the workspace pins.
+alloy-consensus = { version = "=2.1.1", default-features = false, features = ["k256"] }
+alloy-eips = { version = "=2.1.1", default-features = false }
+alloy-primitives = { version = "=1.7.3", default-features = false }
 borsh = { version = "=1.8.1", features = ["derive", "de_strict_order"] }
 libfuzzer-sys = "0.4"
 # The version `selendra-state` pins (its proofs are fuzzed through nomt-core directly too).
@@ -20,8 +24,9 @@ selendra-modules-api = { path = "../crates/modules-api", features = ["test-utils
 # The modules of the `phase6_runtime_call` test runtime (Parts A and B).
 selendra-accounts = { path = "../crates/modules/accounts" }
 selendra-bank = { path = "../crates/modules/bank" }
-# The EVM's stored and signed types (`evm_types`).
-selendra-evm = { path = "../crates/modules/evm" }
+# The EVM's stored and signed types (`evm_types`), its calls (`phase6_runtime_call`, with the
+# test chain info) and its RLP authenticator (`rlp_authenticator`, with the native `decode_rlp`).
+selendra-evm = { path = "../crates/modules/evm", features = ["native", "test-utils"] }
 selendra-fee-params = { path = "../crates/modules/fee-params" }
 selendra-fee-sponsor = { path = "../crates/modules/fee-sponsor" }
 selendra-fee-tokens = { path = "../crates/modules/fee-tokens" }
@@ -89,6 +94,13 @@ bench = false
 [[bin]]
 name = "phase6_runtime_call"
 path = "fuzz_targets/phase6_runtime_call.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rlp_authenticator"
+path = "fuzz_targets/rlp_authenticator.rs"
 test = false
 doc = false
 bench = false

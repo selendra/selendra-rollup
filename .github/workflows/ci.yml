@@ -75,6 +75,53 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: make test32
 
+  # The Ethereum state tests (EEST), with a 64-bit and a 32-bit `usize`. The fixtures are a
+  # 257 MB download, cached by the tarball's digest as the fetch script pins it. No libclang:
+  # `selendra-evm` does not build RocksDB.
+  state-tests:
+    runs-on: ubuntu-24.04
+    if: hashFiles('crates/**/Cargo.toml') != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [state-tests, state-tests32]
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - id: pin
+        run: |
+          version="$(sed -n 's/^VERSION="\(.*\)"$/\1/p' scripts/fetch-state-tests.sh)"
+          sha256="$(sed -n 's/^SHA256="\(.*\)"$/\1/p' scripts/fetch-state-tests.sh)"
+          test -n "$version" && test -n "$sha256"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: target/fixtures/eest-${{ steps.pin.outputs.version }}
+          key: eest-${{ steps.pin.outputs.sha256 }}-${{ hashFiles('scripts/fetch-state-tests.sh') }}
+      - run: make ${{ matrix.target }}
+
+  # The checked-in Solidity artifacts match their sources, with the pinned solc (cached by its
+  # digest; the build script verifies it).
+  evm-contracts:
+    runs-on: ubuntu-24.04
+    if: hashFiles('crates/**/Cargo.toml') != ''
+    steps:
+      - uses: actions/checkout@v4
+      - id: pin
+        run: |
+          version="$(sed -n 's/^VERSION="\(.*\)"$/\1/p' scripts/build-evm-contracts.sh)"
+          sha256="$(sed -n 's/^SHA256="\(.*\)"$/\1/p' scripts/build-evm-contracts.sh)"
+          test -n "$version" && test -n "$sha256"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: target/solc-${{ steps.pin.outputs.version }}
+          key: solc-${{ steps.pin.outputs.sha256 }}
+      - run: make evm-contracts-check
+
   # Stable rustdoc does not check the error code a `compile_fail` doctest pins
   # (```compile_fail,E0277); nightly rustdoc does. See `make doctest-codes`.
   doctest-codes:
@@ -129,7 +176,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [addresses, authenticator, evm_types, keys, mock_adapters, modules_api_types, phase6_runtime_call, runtime_codec, safe_types, state_keys, state_witness, transactions, tx_decoding]
+        target: [addresses, authenticator, evm_types, keys, mock_adapters, modules_api_types, phase6_runtime_call, rlp_authenticator, runtime_codec, safe_types, state_keys, state_witness, transactions, tx_decoding]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
