@@ -43,6 +43,10 @@
 //!   ([`transaction::Multisig`]), what authentication establishes
 //!   ([`transaction::AuthorizationData`]) and what fees pay
 //!   ([`transaction::TransactionConsumption`]);
+//! - [`batch`]: a batch with its ID ([`BatchWithId`]) and a batch's receipt ([`BatchReceipt`],
+//!   [`BatchSequencerReceipt`]);
+//! - [`tx_receipt`]: a transaction's receipt ([`TransactionReceipt`], [`TxEffect`], their contents
+//!   and [`TxProcessingError`]);
 //! - [`capabilities`]: what a runtime provides the state transition function
 //!   ([`capabilities::HasCapabilities`]): gas enforcement, authentication and authorization of
 //!   transactions, the sequencer's authorization and pay, proof processing;
@@ -73,6 +77,7 @@
 extern crate self as selendra_modules_api;
 
 pub mod authenticator;
+pub mod batch;
 pub mod capabilities;
 mod chain_info;
 pub mod common;
@@ -89,6 +94,7 @@ pub mod state;
 #[cfg(feature = "test-utils")]
 pub mod test_utils;
 pub mod transaction;
+pub mod tx_receipt;
 
 // `selendra-interface/native` marks a node build, where this crate's node-only items are
 // expected too. Cargo cannot make the first imply the second (the dependency points the other
@@ -100,6 +106,7 @@ selendra_interface::__if_native! {
     );
 }
 
+pub use batch::{BatchReceipt, BatchSequencerOutcome, BatchSequencerReceipt, BatchWithId};
 pub use chain_info::ChainInfo;
 #[cfg(feature = "native")]
 pub use common::PrivateKeyExt;
@@ -155,6 +162,10 @@ pub use state::{
 pub use transaction::{
     AuthenticatedTransactionData, PriorityFeeApplyOverflowError, PriorityFeeBips, TxDetails,
     required_option,
+};
+pub use tx_receipt::{
+    IgnoredTxContents, RevertedTxContents, SkippedTxContents, SuccessfulTxContents,
+    TransactionReceipt, TxEffect, TxProcessingError, TxReceiptContents,
 };
 
 /// What the macros of this crate (and the module system's derives) expand to. Not public API.

@@ -326,6 +326,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_types)] // checks the `Hash` impl, which only a hash set uses
     fn traits_need_no_bounds_on_the_spec() {
         struct NotClone;
         let a = StorageRoot::<NotClone>::new([1; 32], [2; 32]);

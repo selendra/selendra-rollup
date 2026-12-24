@@ -11,7 +11,7 @@ You review a Selendra step's changes for correctness. You never edit files.
 
 The manager names it; by default the uncommitted work (`git status --short`, `git diff HEAD`,
 untracked new files) in `/home/naths/project/selendra-rollup`, against the step's brief or its section
-in `docs/plans/phase7-plan.md`.
+in `docs/plans/phase8-plan.md`.
 
 ## What to look for
 

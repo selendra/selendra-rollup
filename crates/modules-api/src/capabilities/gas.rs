@@ -1,14 +1,16 @@
 //! [`GasEnforcer`]: reserving a transaction's gas and settling it, and [`Rewards`], what a
 //! sequencer accumulates over a batch.
 
+use borsh::{BorshDeserialize, BorshSerialize};
 use selendra_interface::da::DaSpec;
 use selendra_state::VersionReader;
+use serde::{Deserialize, Serialize};
 
 use super::{GasReservation, SettleOutcome, TipTo};
 use crate::transaction::{AuthenticatedTransactionData, TransactionConsumption};
 use crate::{
-    Amount, CallTarget, Context, Gas, InfallibleKernelStateAccessor, InfallibleKernelStateReader,
-    InfallibleStateAccessor, OperatingMode, Spec, StateAccessor,
+    Amount, CallTarget, ConsensusType, Context, Gas, InfallibleKernelStateAccessor,
+    InfallibleKernelStateReader, InfallibleStateAccessor, OperatingMode, Spec, StateAccessor,
 };
 
 /// What a sequencer accumulated over a batch: rewards for the transactions it included, and
@@ -17,7 +19,24 @@ use crate::{
 /// Built by the state transition function (Phase 8; upstream `batch.rs`), passed to
 /// [`GasEnforcer::return_escrowed_funds_to_sequencer`]. The fields are private: it is built with
 /// [`new`](Self::new) or accumulated from [`ZERO`](Self::ZERO).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+///
+/// It is part of a batch receipt. Borsh: the reward, then the penalty (two [`Amount`]s, 32
+/// bytes). Serde: an object with `accumulated_reward` and `accumulated_penalty`, no unknown
+/// fields. A consensus type.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    BorshSerialize,
+    BorshDeserialize,
+    Serialize,
+    Deserialize,
+    ConsensusType,
+)]
+#[serde(deny_unknown_fields)]
 pub struct Rewards {
     accumulated_reward: Amount,
     accumulated_penalty: Amount,
@@ -315,5 +334,47 @@ mod tests {
         assert_eq!(full.checked_add_penalty(Amount::new(1)), None);
         assert_eq!(full, Rewards::new(Amount::MAX, Amount::MAX));
         assert_eq!(full.to_string(), "0");
+    }
+
+    /// P8-02: the reward, then the penalty, each a little-endian `u128`.
+    #[test]
+    fn rewards_borsh_is_two_amounts() {
+        let mut expected = [0; 32];
+        expected[0] = 1;
+        expected[16] = 2;
+        let ordered = Rewards::new(Amount::new(1), Amount::new(2));
+        assert_eq!(borsh::to_vec(&ordered).unwrap(), expected);
+
+        for rewards in [
+            Rewards::ZERO,
+            Rewards::new(Amount::MAX, Amount::ZERO),
+            Rewards::new(Amount::ZERO, Amount::MAX),
+            Rewards::new(Amount::MAX, Amount::MAX),
+        ] {
+            let mut bytes = borsh::to_vec(&rewards).unwrap();
+            assert_eq!(bytes.len(), 32);
+            assert_eq!(borsh::from_slice::<Rewards>(&bytes).unwrap(), rewards);
+            bytes.push(0);
+            assert!(borsh::from_slice::<Rewards>(&bytes).is_err());
+        }
+    }
+
+    #[test]
+    fn rewards_json_is_strict() {
+        let rewards = Rewards::new(Amount::new(1), Amount::MAX);
+        let mut value = serde_json::to_value(rewards).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "accumulated_reward": "1",
+                "accumulated_penalty": Amount::MAX.to_string(),
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<Rewards>(value.clone()).unwrap(),
+            rewards
+        );
+        value["extra"] = serde_json::json!("0");
+        assert!(serde_json::from_value::<Rewards>(value).is_err());
     }
 }

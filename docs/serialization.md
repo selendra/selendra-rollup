@@ -753,6 +753,28 @@ registry's `AllowedSequencer<S>`), and a spec's `Gas` and `Address`, a module's 
   format change; "Native transactions" below).
   `Context` and `AuthenticatedTransactionData` are never serialized.
 
+### Receipts (Phase 8 S1)
+
+Receipts are native records: not hashed, not in a proof's public data, not in state, so they are
+not consensus types (a revert reason is a `ModuleError`, arbitrary JSON that may hold floats). The
+API serves them as serde JSON; the ledger stores them as opaque bytes, whose encoding Phase 10
+picks.
+
+- **Transactions** (`tx_receipt`): the contents of a successful, reverted, skipped or ignored
+  transaction each hold `gas_used`, with no unknown fields. A reverted one adds `reason`, a skipped
+  one `error`, an ignored one `index`: its position in the batch, a `u32`.
+- **`TxProcessingError`** (externally tagged, `snake_case`, each with a string reason):
+  `authentication_failed`, `check_uniqueness_failed`, `cannot_reserve_gas`,
+  `cannot_resolve_context`, `mark_tx_attempted_failed`, `out_of_gas`, `settlement_failed`
+  (`GasEnforcer::settle` or `reward_prover_from_sequencer_balance` returned an error: a bug or
+  corrupt state; the transaction's writes were dropped and the sequencer is not penalized).
+- **Batches** (`batch`): `BatchSequencerReceipt` is `{da_address, gas_price, gas_used, outcome:
+  {rewards}}`, with no unknown fields. `BatchWithId` has no encoding.
+- **`Rewards`**: a consensus type. Borsh is two `Amount`s, the reward then the penalty (32 bytes);
+  JSON is `{"accumulated_reward": "…", "accumulated_penalty": "…"}`, with no unknown fields.
+- **Proof receipts**: `gas_used` and `gas_price` are typed (the STF's `Gas` and `GasPrice`), no
+  longer bare vectors.
+
 ### Modules
 
 A module's identity is two constants of `ModuleInfo`, written once, intrinsic to the module

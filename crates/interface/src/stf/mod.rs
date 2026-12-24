@@ -50,37 +50,37 @@ pub struct BatchReceipt<BatchReceiptContents, T: TxReceiptContents> {
 
 /// A receipt for data posted under the proof app_id
 #[derive(Debug, Clone)]
-pub struct ProofReceipt<Address, Da: DaSpec, Root> {
+pub struct ProofReceipt<Address, Da: DaSpec, Root, Gas, GasPrice> {
     /// The hash of the blob which contained the proof
     pub blob_hash: [u8; 32],
     /// The outcome of the proof
     pub outcome: ProofOutcome<Address, Da, Root>,
-    /// Total gas incurred for this proof. This does not include the priority fee.
-    pub gas_used: Vec<u64>,
-    /// Computed gas price for this proof.
-    pub gas_price: Vec<u128>,
+    /// The gas the proof consumed, per dimension; excludes the priority fee.
+    pub gas_used: Gas,
+    /// The gas price the proof was charged at, per dimension.
+    pub gas_price: GasPrice,
 }
 
 /// A receipt for data posted under the proof app_id
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(
-    bound = "Address: Serialize + DeserializeOwned, Da: DaSpec, Root: Serialize + DeserializeOwned"
-)]
-pub struct PartialProofReceipt<Address, Da: DaSpec, Root> {
+#[serde(bound = "Address: Serialize + DeserializeOwned, Da: DaSpec, \
+    Root: Serialize + DeserializeOwned, Gas: Serialize + DeserializeOwned, \
+    GasPrice: Serialize + DeserializeOwned")]
+pub struct PartialProofReceipt<Address, Da: DaSpec, Root, Gas, GasPrice> {
     /// The hash of the blob which contained the proof
     pub blob_hash: [u8; 32],
     /// The outcome of the proof
     pub outcome: PartialProofOutcome<Address, Da, Root>,
-    /// Total gas incurred for this proof. This does not include the priority fee.
-    pub gas_used: Vec<u64>,
-    /// Computed gas price for this proof.
-    pub gas_price: Vec<u128>,
+    /// The gas the proof consumed, per dimension; excludes the priority fee.
+    pub gas_used: Gas,
+    /// The gas price the proof was charged at, per dimension.
+    pub gas_price: GasPrice,
 }
 
-impl<Address, Da: DaSpec, Root> From<ProofReceipt<Address, Da, Root>>
-    for PartialProofReceipt<Address, Da, Root>
+impl<Address, Da: DaSpec, Root, Gas, GasPrice> From<ProofReceipt<Address, Da, Root, Gas, GasPrice>>
+    for PartialProofReceipt<Address, Da, Root, Gas, GasPrice>
 {
-    fn from(value: ProofReceipt<Address, Da, Root>) -> Self {
+    fn from(value: ProofReceipt<Address, Da, Root, Gas, GasPrice>) -> Self {
         PartialProofReceipt {
             blob_hash: value.blob_hash,
             gas_used: value.gas_used,
@@ -240,7 +240,8 @@ impl<Address, Da: DaSpec, Root> From<ProofOutcome<Address, Da, Root>>
     }
 }
 
-type ProofReceipts<Address, Da, StateRoot> = Vec<ProofReceipt<Address, Da, StateRoot>>;
+type ProofReceipts<Address, Da, StateRoot, Gas, GasPrice> =
+    Vec<ProofReceipt<Address, Da, StateRoot, Gas, GasPrice>>;
 
 /// The reason that a blob was discarded
 #[derive(
@@ -311,7 +312,7 @@ pub type ApplySlotOutput<Da: DaSpec, Stf: StateTransitionFunction<Da>> = ApplySl
     Stf::StateRoot,
     Stf::ChangeSet,
     BatchReceipt<Stf::BatchReceiptContents, Stf::TxReceiptContents>,
-    ProofReceipts<Stf::Address, Da, Stf::StateRoot>,
+    ProofReceipts<Stf::Address, Da, Stf::StateRoot, Stf::Gas, Stf::GasPrice>,
     Stf::Witness,
 >;
 
@@ -351,8 +352,11 @@ pub trait StateTransitionFunction<Da: DaSpec> {
     /// State of the rollup after transition.
     type ChangeSet;
 
+    /// The gas unit: the gas used, per dimension.
+    type Gas: Debug + Clone + Serialize + DeserializeOwned + Send + Sync + 'static;
+
     /// Gas price type.
-    type GasPrice: Debug;
+    type GasPrice: Debug + Clone + Serialize + DeserializeOwned + Send + Sync + 'static;
 
     /// The contents of a transaction for a successful transaction.
     type TxReceiptContents: TxReceiptContents;
