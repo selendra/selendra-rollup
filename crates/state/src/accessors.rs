@@ -118,6 +118,17 @@
 //! returns. `StateVec` orders its writes so that even
 //! then every element in `0..len` stays present and reads stay in bounds, but its contents are
 //! unspecified.
+//!
+//! An unmetered writer (the checkpoint's, a [`TxScratchpad`](crate::TxScratchpad)'s, and the
+//! block hooks' and kernel's accessors over them) refuses a value above
+//! [`MAX_STATE_VALUE_SIZE`](crate::metered::MAX_STATE_VALUE_SIZE) and still returns `Ok`, so a
+//! container operation can be partly applied without an error: a `StateVec::push` of an
+//! oversized element writes the new length but not the element (a hole: `get` returns `None`),
+//! and the `0..len` guarantee above no longer holds. Iteration stops at the hole, skipping the
+//! elements after it, and `pop` drops it. The refusal is recorded
+//! ([`StateCheckpoint::refused_writes`](crate::StateCheckpoint::refused_writes)), and the state
+//! transition function acts on the record: it reverts a settlement that has one and reports the
+//! others.
 
 use std::convert::Infallible;
 

@@ -49,7 +49,7 @@ use selendra_fee_sponsor::{
 };
 use selendra_fee_tokens::{FeeTokens, FeeTokensConfig};
 use selendra_governance::{Governance, GovernanceConfig};
-use selendra_interface::common::{RollupHeight, SafeVec};
+use selendra_interface::common::{RollupHeight, SafeVec, SlotNumber};
 use selendra_modules_api::authenticator::SelendraAuthenticator;
 use selendra_modules_api::capabilities::{GasEnforcer, TipTo, TransactionAuthenticator};
 use selendra_modules_api::test_utils::{
@@ -362,6 +362,7 @@ fn pre_exec_state(gas_price: GasPrice<2>) -> PreExecWorkingSet<S> {
         MockKernel::write_versions(
             state,
             CheckpointVersions {
+                true_slot_number: SlotNumber::new(5),
                 visible_slot_number: VisibleSlotNumber::new_dangerous(5),
                 rollup_height: RollupHeight::new(5),
             },

@@ -22,6 +22,7 @@ use crate::{
 };
 
 mod distinct_costs;
+mod kernel;
 
 type S = TestSpec;
 type Error = TxStateError<S>;
@@ -50,6 +51,7 @@ fn storage() -> TestStorage {
 
 fn versions(visible: u64, height: u64) -> CheckpointVersions {
     CheckpointVersions {
+        true_slot_number: SlotNumber::new(visible),
         visible_slot_number: VisibleSlotNumber::new_dangerous(visible),
         rollup_height: RollupHeight::new(height),
     }
@@ -792,6 +794,21 @@ fn genesis_needs_the_genesis_versions() {
     let mut checkpoint = MockKernel::checkpoint(storage_at_genesis(), ArrayWitness::default());
     MockKernel::advance(&mut checkpoint, versions(1, 1));
     assert!(GenesisStateAccessor::<S>::new(checkpoint).is_err());
+}
+
+/// P8-13: a true slot number past genesis alone is enough to refuse genesis.
+#[test]
+fn genesis_needs_the_genesis_true_slot_number() {
+    let at = CheckpointVersions {
+        true_slot_number: SlotNumber::new(1),
+        ..CheckpointVersions::GENESIS
+    };
+    let mut checkpoint = MockKernel::checkpoint(storage_at_genesis(), ArrayWitness::default());
+    MockKernel::advance(&mut checkpoint, at);
+    assert_eq!(
+        GenesisStateAccessor::<S>::new(checkpoint).unwrap_err(),
+        NotAtGenesis { versions: at }
+    );
 }
 
 // -------------------------------------------------------------------------------------------

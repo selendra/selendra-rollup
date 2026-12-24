@@ -232,7 +232,7 @@ impl UnchargedUse for PricedByEvmGas {}
 
 impl<'a, St: Storage, M: StateGasMeter> MeteredRef<'a, St, M, TxRights> {
     /// Narrows this accessor to uncharged User state access for `U` (see the
-    /// [module docs](self)): the same scope, the same phase, the same poison, no state gas.
+    /// module docs): the same scope, the same phase, the same poison, no state gas.
     /// Infallible; every access does the checks.
     ///
     /// Only for the transaction rights: pre-execution gets none. Any code holding a transaction
@@ -247,7 +247,7 @@ impl<'a, St: Storage, M: StateGasMeter> MeteredRef<'a, St, M, TxRights> {
     }
 }
 
-/// Uncharged User state access to a metered phase, at a scope (see the [module docs](self)):
+/// Uncharged User state access to a metered phase, at a scope (see the module docs):
 /// reads and writes charge no state gas but are journaled, poisoned, size-checked and recorded
 /// like metered ones.
 ///

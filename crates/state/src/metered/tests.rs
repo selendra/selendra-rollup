@@ -5,7 +5,7 @@ use std::mem::ManuallyDrop;
 
 use proptest::collection::vec as prop_vec;
 use proptest::prelude::any;
-use selendra_interface::common::{RollupHeight, VisibleSlotNumber};
+use selendra_interface::common::{RollupHeight, SlotNumber, VisibleSlotNumber};
 
 use super::*;
 use crate::test_state::UnwrapInfallible;
@@ -1317,6 +1317,7 @@ fn metered_view_reads_versions_and_meter_from_a_shared_ref() {
     let checkpoint = StateCheckpoint::new_with(storage, Default::default(), |reader| {
         let Ok(height) = height.get(reader);
         CheckpointVersions {
+            true_slot_number: SlotNumber::new(7),
             visible_slot_number: VisibleSlotNumber::new_dangerous(7),
             rollup_height: RollupHeight::new(height.unwrap_or(0)),
         }
@@ -1345,7 +1346,11 @@ fn metered_view_reads_versions_and_meter_from_a_shared_ref() {
         }
     );
     assert!(!view.is_poisoned());
-    assert_eq!(view.versions().rollup_height, RollupHeight::new(42));
+    assert_eq!(view.rollup_height(), RollupHeight::new(42));
+    assert_eq!(
+        view.visible_slot_number(),
+        VisibleSlotNumber::new_dangerous(7)
+    );
 }
 
 // -------------------------------------------------------------------------------------------

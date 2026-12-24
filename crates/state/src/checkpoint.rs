@@ -9,11 +9,14 @@ use std::marker::PhantomData;
 use selendra_interface::common::{RollupHeight, SlotNumber, VisibleSlotNumber};
 
 use crate::cache::{AccessSize, IsValueCached, ProvableStorageCache, StateAccesses};
+use crate::metered::MAX_STATE_VALUE_SIZE;
 use crate::namespaces::{Accessory, Kernel, Namespace, ProvableNamespace, User};
 use crate::per_block::{CacheSize, PerBlockCache, cache_key};
 use crate::storage::{NodeLeafAndMaybeValue, Storage};
 use crate::version::{BootstrapReader, CheckpointVersions, VersionReader};
-use crate::{SlotKey, SlotValue, StateReader, StateWriter};
+use crate::{
+    RefusedWrite, RefusedWrites, SlotKey, SlotValue, StateReader, StateWriter, UnmeteredTarget,
+};
 
 /// The read/write set of a block on top of a [`Storage`]: a cache per provable namespace, the
 /// accessory writes and the witness.
@@ -24,10 +27,11 @@ use crate::{SlotKey, SlotValue, StateReader, StateWriter};
 /// ([`freeze`](Self::freeze), [`materialize_update`](Self::materialize_update)).
 ///
 /// # Versions
-/// A checkpoint executes at a visible slot number and a rollup height ([`VersionReader`]),
-/// which it reads from its own state when it is created ([`new_with`](Self::new_with)) and
-/// again when the kernel moves them on ([`refresh_versions`](Self::refresh_versions)). They
-/// are never passed in: in the zk guest a value from outside the checkpoint is unverified.
+/// A checkpoint executes at a visible slot number and a rollup height ([`VersionReader`]), and
+/// knows the true slot number for the kernel ([`CheckpointVersions`]), all of which it reads
+/// from its own state when it is created ([`new_with`](Self::new_with)) and again when the
+/// kernel moves them on ([`refresh_versions`](Self::refresh_versions)). They are never passed
+/// in: in the zk guest a value from outside the checkpoint is unverified.
 ///
 /// # Access rights
 /// [`StateReader`] and [`StateWriter`] (both infallible) for [`User`] and [`Kernel`], and
@@ -73,6 +77,12 @@ use crate::{SlotKey, SlotValue, StateReader, StateWriter};
 /// }
 /// ```
 ///
+/// # Refused writes
+/// No write is metered here, so a value of more than
+/// [`MAX_STATE_VALUE_SIZE`](crate::metered::MAX_STATE_VALUE_SIZE) bytes is not applied: the
+/// writer returns `Ok` and the write is recorded ([`refused_writes`](Self::refused_writes)),
+/// in every build.
+///
 /// # Per-block cache
 /// The checkpoint also holds the block's [`PerBlockCache`]: in-memory values that are not state
 /// (see [`PerBlockCache`]), read and written without gas by the
@@ -93,6 +103,9 @@ pub struct StateCheckpoint<St: Storage> {
     /// `None` is a delete.
     accessory_writes: BTreeMap<SlotKey, Option<SlotValue>>,
     versions: CheckpointVersions,
+    /// The unmetered writes refused so far. Nothing clears it but
+    /// [`take_refused_writes`](Self::take_refused_writes).
+    refused: Option<RefusedWrites>,
     /// In-memory values of the block that are not state.
     pub(crate) per_block: PerBlockCache,
 }
@@ -124,11 +137,11 @@ impl<St: Storage> StateCheckpoint<St> {
     /// [`discard_revertable_storage_cache`](Self::discard_revertable_storage_cache) cannot drop
     /// them from verification (upstream's bootstrap reads stayed revertable).
     ///
-    /// The closure is the kernel's (Phase 8). E.g., reading the versions from two kernel values
+    /// The closure is the kernel's. E.g., reading the versions from two kernel values
     /// (absent before the first block):
     ///
     /// ```
-    /// use selendra_interface::common::{RollupHeight, VisibleSlotNumber};
+    /// use selendra_interface::common::{RollupHeight, SlotNumber, VisibleSlotNumber};
     /// use selendra_state::{
     ///     BorshCodec, CheckpointVersions, KernelStateValue, Prefix, StateCheckpoint, Storage,
     /// };
@@ -140,6 +153,7 @@ impl<St: Storage> StateCheckpoint<St> {
     ///         let Ok(visible) = visible.get(reader);
     ///         let Ok(height) = height.get(reader);
     ///         CheckpointVersions {
+    ///             true_slot_number: SlotNumber::new(visible.unwrap_or(0)),
     ///             visible_slot_number: VisibleSlotNumber::new_dangerous(visible.unwrap_or(0)),
     ///             rollup_height: RollupHeight::new(height.unwrap_or(0)),
     ///         }
@@ -181,6 +195,7 @@ impl<St: Storage> StateCheckpoint<St> {
             kernel_cache: Default::default(),
             accessory_writes: BTreeMap::new(),
             versions: CheckpointVersions::GENESIS,
+            refused: None,
             per_block: PerBlockCache::default(),
         }
     }
@@ -334,11 +349,41 @@ impl<St: Storage> StateCheckpoint<St> {
     }
 
     fn set_value(&mut self, namespace: ProvableNamespace, key: &SlotKey, value: SlotValue) {
-        debug_assert_unmetered_size(key, &value);
         match namespace {
-            ProvableNamespace::User => self.user_cache.set(key, value),
-            ProvableNamespace::Kernel => self.kernel_cache.set(key, value),
+            ProvableNamespace::User => {
+                if admit_value(&mut self.refused, Namespace::User, key, &value) {
+                    self.user_cache.set(key, value);
+                }
+            }
+            ProvableNamespace::Kernel => {
+                if admit_value(&mut self.refused, Namespace::Kernel, key, &value) {
+                    self.kernel_cache.set(key, value);
+                }
+            }
         }
+    }
+
+    /// The unmetered writes refused so far (values of more than
+    /// [`MAX_STATE_VALUE_SIZE`](crate::metered::MAX_STATE_VALUE_SIZE) bytes), if any,
+    /// including those of the scratchpads committed or reverted back into this checkpoint.
+    ///
+    /// For reports only (native receipts, the node log), never for a provable decision: the
+    /// record also holds `Accessory` refusals, which can come from native-only writes, so it
+    /// may differ natively and in the zk guest. A settlement is decided on its scratchpad's own
+    /// record ([`TxScratchpad::refused_writes`](crate::TxScratchpad::refused_writes)).
+    pub fn refused_writes(&self) -> Option<&RefusedWrites> {
+        self.refused.as_ref()
+    }
+
+    /// Takes the record of refused writes, leaving none. For reports only, like
+    /// [`refused_writes`](Self::refused_writes): it may differ natively and in the zk guest.
+    pub fn take_refused_writes(&mut self) -> Option<RefusedWrites> {
+        self.refused.take()
+    }
+
+    /// Adds a scratchpad's refused writes to the record.
+    pub(crate) fn merge_refused_writes(&mut self, refused: Option<RefusedWrites>) {
+        RefusedWrites::merge(&mut self.refused, refused);
     }
 
     fn delete_value(&mut self, namespace: ProvableNamespace, key: &SlotKey) {
@@ -362,18 +407,23 @@ impl<St: Storage> StateCheckpoint<St> {
     /// [`discard_revertable_storage_cache`](Self::discard_revertable_storage_cache) drops it
     /// and a [`commit_revertable_storage_cache`](Self::commit_revertable_storage_cache) (or a
     /// [`refresh_versions`](Self::refresh_versions)) keeps it. Like other unmetered
-    /// writes, a size above [`MAX_STATE_VALUE_SIZE`](crate::metered::MAX_STATE_VALUE_SIZE) is
-    /// only `debug_assert!`ed (a release-mode panic on a user-sized value would halt the chain), and
-    /// so is a key above [`MAX_CACHE_KEY_LEN`](crate::metered::MAX_CACHE_KEY_LEN), here and in
-    /// [`cache_get`](Self::cache_get).
+    /// writes, a put of a [`CacheSize::cache_size`] above
+    /// [`MAX_STATE_VALUE_SIZE`](crate::metered::MAX_STATE_VALUE_SIZE) is refused (the entry
+    /// there stays) and recorded ([`refused_writes`](Self::refused_writes)). A key above
+    /// [`MAX_CACHE_KEY_LEN`](crate::metered::MAX_CACHE_KEY_LEN) is only `debug_assert!`ed, here
+    /// and in [`cache_get`](Self::cache_get): keys are the modules' own, built from a prefix.
     pub fn cache_put<T: CacheSize + Any + Send + Sync>(&mut self, key: &SlotKey, value: T) {
         debug_assert_unmetered_cache_key(key);
-        debug_assert!(
-            usize::try_from(value.cache_size())
-                .is_ok_and(|size| size <= crate::metered::MAX_STATE_VALUE_SIZE),
-            "unmetered cache put of {} bytes to {key}",
-            value.cache_size()
-        );
+        let size = value.cache_size();
+        if !usize::try_from(size).is_ok_and(|len| len <= MAX_STATE_VALUE_SIZE) {
+            let write = RefusedWrite {
+                target: UnmeteredTarget::PerBlockCache,
+                key: key.clone(),
+                size,
+            };
+            RefusedWrites::record(&mut self.refused, write);
+            return;
+        }
         self.per_block
             .insert_revertable(cache_key::<T>(key), Box::new(value));
     }
@@ -435,6 +485,7 @@ impl<St: Storage> StateCheckpoint<St> {
             kernel_cache,
             accessory_writes,
             versions: _,
+            refused: _,
             per_block: _,
         } = self;
         let accesses = StateAccesses {
@@ -496,18 +547,32 @@ impl<St: Storage> VersionReader for StateCheckpoint<St> {
     }
 }
 
-/// Unmetered writes (the checkpoint's, a scratchpad's) are not bounded in release builds yet
-/// (Phase 8: a release-mode error, never a panic, which would halt the chain on a user-sized
-/// value); debug builds check them against `MAX_STATE_VALUE_SIZE` like metered writes.
-pub(crate) fn debug_assert_unmetered_size(key: &SlotKey, value: &SlotValue) {
-    debug_assert!(
-        value.len() <= crate::metered::MAX_STATE_VALUE_SIZE,
-        "unmetered write of {} bytes to {key}",
-        value.len()
-    );
+/// Whether an unmetered write of `value` is applied: the bound on unmetered writes (the
+/// checkpoint's, a scratchpad's). A value of more than [`MAX_STATE_VALUE_SIZE`] bytes is
+/// recorded and must not be applied. The same in every build, natively and in the zk guest
+/// (the buffer length is compared, which a 32-bit `usize` holds); never a panic, which
+/// would halt the chain.
+///
+/// `record` is the writer's: the checkpoint's, or a scratchpad's own.
+pub(crate) fn admit_value(
+    record: &mut Option<RefusedWrites>,
+    namespace: Namespace,
+    key: &SlotKey,
+    value: &SlotValue,
+) -> bool {
+    if value.len() <= MAX_STATE_VALUE_SIZE {
+        return true;
+    }
+    let write = RefusedWrite {
+        target: UnmeteredTarget::State(namespace),
+        key: key.clone(),
+        size: u64::try_from(value.len()).unwrap_or(u64::MAX),
+    };
+    RefusedWrites::record(record, write);
+    false
 }
 
-/// Unmetered cache gets and puts are bounded like metered ones in debug builds only:
+/// The key bound of unmetered cache gets and puts is checked in debug builds only:
 /// `MAX_CACHE_KEY_LEN` (the keys are the module's own, built from a prefix).
 pub(crate) fn debug_assert_unmetered_cache_key(key: &SlotKey) {
     debug_assert!(
@@ -557,8 +622,9 @@ impl<St: Storage> StateWriter<Accessory> for StateCheckpoint<St> {
     type Error = Infallible;
 
     fn set(&mut self, key: &SlotKey, value: SlotValue) -> Result<(), Self::Error> {
-        debug_assert_unmetered_size(key, &value);
-        self.accessory_writes.insert(key.clone(), Some(value));
+        if admit_value(&mut self.refused, Namespace::Accessory, key, &value) {
+            self.accessory_writes.insert(key.clone(), Some(value));
+        }
         Ok(())
     }
 
@@ -572,6 +638,9 @@ impl<St: Storage> StateWriter<Accessory> for StateCheckpoint<St> {
 
 /// The accessory writes of a frozen checkpoint, still writable (e.g. by finalize hooks after
 /// the state root is known), and natively readable.
+///
+/// Its writer has no size bound and records nothing: it runs natively, after the root (finalize
+/// hooks).
 pub struct AccessoryDelta<St: Storage> {
     /// `None` is a delete.
     writes: BTreeMap<SlotKey, Option<SlotValue>>,

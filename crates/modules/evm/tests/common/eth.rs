@@ -12,8 +12,8 @@ use alloy_eips::eip7702::SignedAuthorization;
 use alloy_primitives::{Address, B256, Bytes, Signature, TxKind, U256};
 use borsh::{BorshDeserialize, BorshSerialize};
 use selendra_evm::{CallMessage, RlpAuthenticator};
-use selendra_interface::common::RollupHeight;
 use selendra_interface::common::VisibleSlotNumber;
+use selendra_interface::common::{RollupHeight, SlotNumber};
 use selendra_interface::stf::{FullyBakedTx, RawTx};
 use selendra_modules_api::authenticator::{
     AuthenticatorInput, RuntimeVersions, SelendraAuthenticator,
@@ -82,6 +82,7 @@ fn storage(height: u64) -> TestStorage {
         MockKernel::write_versions(
             state,
             CheckpointVersions {
+                true_slot_number: SlotNumber::new(height),
                 visible_slot_number: VisibleSlotNumber::new_dangerous(height),
                 rollup_height: RollupHeight::new(height),
             },

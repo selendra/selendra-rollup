@@ -1,6 +1,6 @@
-//! The versions a [`StateCheckpoint`] executes at (the visible slot number and the rollup
-//! height), the [`VersionReader`] trait that exposes them, and the [`BootstrapReader`] through
-//! which they are read from the checkpoint's own state.
+//! The versions a [`StateCheckpoint`] executes at (the true and visible slot numbers and the
+//! rollup height), the [`VersionReader`] trait that exposes them, and the [`BootstrapReader`]
+//! through which they are read from the checkpoint's own state.
 //!
 //! The versions are never passed in from outside: [`StateCheckpoint::new_with`] and
 //! [`StateCheckpoint::refresh_versions`] take a closure that reads them through a
@@ -35,12 +35,11 @@ use crate::{SlotKey, SlotValue, StateCheckpoint, StateReader, Storage};
 pub trait VersionReader {
     /// Returns the largest slot number that the accessor is allowed to access.
     ///
-    /// Every accessor so far returns
-    /// [`current_visible_slot_number`](Self::current_visible_slot_number) here: the checkpoint,
-    /// the transaction and genesis accessors, and the block hooks' state, as upstream's
-    /// checkpoint, genesis and block-hook accessors do. Only the kernel's own accessor (Phase 8;
-    /// upstream's `KernelStateAccessor`) will return the true slot number, so code that needs
-    /// the true slot must run there.
+    /// The checkpoint, the transaction and genesis accessors, and the block hooks' state
+    /// return [`current_visible_slot_number`](Self::current_visible_slot_number) here, as
+    /// upstream's checkpoint, genesis and block-hook accessors do. Only the kernel's own
+    /// accessor (`selendra-modules-api`'s `KernelStateAccessor`) returns the true slot number,
+    /// so code that needs the true slot must run there.
     fn max_allowed_slot_number_to_access(&self) -> SlotNumber;
 
     /// Returns the current visible slot number.
@@ -52,8 +51,18 @@ pub trait VersionReader {
 
 /// The versions of a [`StateCheckpoint`], read from its own state by the closure given to
 /// [`StateCheckpoint::new_with`] or [`StateCheckpoint::refresh_versions`].
+///
+/// Invariant: `visible_slot_number.as_true() <= true_slot_number`. The kernel's writes keep it
+/// (chain-state). The checkpoint does not check it: nothing is ever written above the true slot,
+/// so a violation cannot reveal a future value.
+///
+/// User space must never learn the true slot number (a preferred sequencer executes before it
+/// knows which DA slot its batch lands in): only the checkpoint's holder and the kernel's
+/// accessor see it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CheckpointVersions {
+    /// The slot number of the DA slot being processed, for the kernel only.
+    pub true_slot_number: SlotNumber,
     /// The slot number visible to user-space modules.
     pub visible_slot_number: VisibleSlotNumber,
     /// The rollup height.
@@ -61,8 +70,9 @@ pub struct CheckpointVersions {
 }
 
 impl CheckpointVersions {
-    /// The versions before the first block: both zero.
+    /// The versions before the first block: all zero.
     pub const GENESIS: Self = Self {
+        true_slot_number: SlotNumber::GENESIS,
         visible_slot_number: VisibleSlotNumber::GENESIS,
         rollup_height: RollupHeight::GENESIS,
     };

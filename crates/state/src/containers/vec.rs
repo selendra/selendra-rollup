@@ -28,6 +28,14 @@ use crate::{Prefix, SlotKey, StateReader, StateReaderAndWriter, StateWriter};
 ///   [`remove`](Self::remove), [`clear`](Self::clear) and [`set_all`](Self::set_all) delete
 ///   what they drop.
 ///
+/// Both hold unless an unmetered writer refused an element (see "Errors and atomicity" in
+/// `accessors.rs`), which leaves a hole in `0..len`:
+/// [`get`](Self::get) and [`last`](Self::last) return `None` there,
+/// [`get_or_err`](Self::get_or_err) returns [`StateVecError::MissingValue`],
+/// [`iter`](Self::iter) and [`collect_infallible`](Self::collect_infallible) stop at the hole
+/// (later elements are skipped), [`pop`](Self::pop) drops it and [`set`](Self::set) on its
+/// index repairs it.
+///
 /// An operation whose accessor returns `Err` (e.g. out of gas) may have applied some of its
 /// writes: it can leave elements past `len` behind (unreadable, and overwritten by a later
 /// `push`/`set_all`) and leave `0..len` partly updated (e.g. `remove` mid-shift). Operations are
@@ -179,7 +187,8 @@ where
 
     /// Returns the value for the given index.
     /// If the index is out of bounds, returns an error.
-    /// If the value is absent (which the vector's invariant rules out), returns an error.
+    /// If the value is absent (a hole: only after an unmetered writer refused it, see the type's
+    /// invariants), returns an error.
     pub fn get_or_err<Reader: StateReader<N>>(
         &self,
         index: u64,
@@ -226,6 +235,9 @@ where
 
     /// Pops a value from the end of the vector and returns it. Shrinks the length, then deletes
     /// the element.
+    ///
+    /// If the last element is missing (a hole: see the type's invariants), shrinks the length
+    /// and returns `None`.
     pub fn pop<ReaderAndWriter: StateReaderAndWriter<N>>(
         &mut self,
         state: &mut ReaderAndWriter,
@@ -236,7 +248,9 @@ where
         };
 
         let Some(elem) = self.get_in_bounds(last_i, state)? else {
-            // Missing element (ruled out by the invariant): leave state as it is.
+            // A hole (an unmetered writer refused the element): drop it, so that popping
+            // until empty ends. Nothing is stored there, so there is nothing to delete.
+            self.set_len(last_i, state)?;
             return Ok(None);
         };
 
@@ -385,7 +399,7 @@ where
 /// An [`Iterator`] over a state vector, from both ends.
 ///
 /// See [`NamespacedStateVec::iter`]. The iterator ends after yielding an error (e.g. out of
-/// gas), or if an element is missing (which the vector's invariant rules out).
+/// gas), or if an element is missing (a hole: see the invariants of [`NamespacedStateVec`]).
 pub struct StateVecIter<'a, 'ws, N, V, Codec, Reader>
 where
     Codec: StateCodec,

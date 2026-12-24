@@ -41,7 +41,7 @@ use selendra_evm::{
     MAX_CALL_DATA_BYTES, MAX_EVM_TX_GAS, RlpAuthenticator, RlpTxError, Word, authentication_gas,
     priority_fee_bips,
 };
-use selendra_interface::common::{RollupHeight, VisibleSlotNumber};
+use selendra_interface::common::{RollupHeight, SlotNumber, VisibleSlotNumber};
 use selendra_interface::stf::{FullyBakedTx, RawTx};
 use selendra_modules_api::authenticator::{
     AuthenticatorInput, EthereumAuthenticator, RuntimeVersions, SelendraAuthenticator,
@@ -132,6 +132,7 @@ fn state(budget: GasUnit<2>, price: [u64; 2]) -> PreExecWorkingSet<S> {
             MockKernel::write_versions(
                 state,
                 CheckpointVersions {
+                    true_slot_number: SlotNumber::new(5),
                     visible_slot_number: VisibleSlotNumber::new_dangerous(5),
                     rollup_height: RollupHeight::new(5),
                 },

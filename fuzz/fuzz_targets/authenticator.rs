@@ -23,7 +23,7 @@ use std::sync::OnceLock;
 
 use libfuzzer_sys::fuzz_target;
 use selendra_interface::Bytes;
-use selendra_interface::common::{RollupHeight, VisibleSlotNumber};
+use selendra_interface::common::{RollupHeight, SlotNumber, VisibleSlotNumber};
 use selendra_interface::stf::FullyBakedTx;
 use selendra_modules_api::authenticator::{
     AuthenticatorInput, AuthenticatorKind, Eip712Transaction, Envelope, RuntimeVersions,
@@ -137,6 +137,7 @@ fn storages() -> &'static [TestStorage; 3] {
                 MockKernel::write_versions(
                     state,
                     CheckpointVersions {
+                        true_slot_number: SlotNumber::new(height),
                         visible_slot_number: VisibleSlotNumber::new_dangerous(height),
                         rollup_height: RollupHeight::new(height),
                     },

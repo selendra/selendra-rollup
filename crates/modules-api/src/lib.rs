@@ -8,8 +8,10 @@
 //!   metered utilities ([`MeteredHasher`], [`MeteredReader`], [`MeteredBorshDeserialize`]);
 //! - [`state`]: the state module code runs on: the transaction accessors ([`WorkingSet`],
 //!   [`PreExecWorkingSet`], [`RevertableTxState`], [`GenesisStateAccessor`]), the block hooks'
-//!   [`BlockState`], the traits module code is written against ([`TxState`], [`GenesisState`],
-//!   [`StateAccessor`]) and events ([`EventContainer`], [`TypeErasedEvent`]);
+//!   [`BlockState`], the kernel's [`KernelStateAccessor`], the traits module code is written
+//!   against ([`TxState`], [`GenesisState`], [`StateAccessor`]) and events
+//!   ([`EventContainer`], [`TypeErasedEvent`]);
+//! - [`VersionedStateValue`]: a kernel value kept per slot number;
 //! - [`module`]: the traits a module implements ([`ModuleInfo`], [`Module`], with its hooks) and
 //!   those built on them ([`Genesis`], [`EventEmitter`]), its calls and events ([`CallMessage`],
 //!   [`ModuleEvent`]), what a runtime implements over its modules ([`DispatchCall`],
@@ -95,6 +97,7 @@ pub mod state;
 pub mod test_utils;
 pub mod transaction;
 pub mod tx_receipt;
+mod versioned_value;
 
 // `selendra-interface/native` marks a node build, where this crate's node-only items are
 // expected too. Cargo cannot make the first imply the second (the dependency points the other
@@ -155,9 +158,9 @@ pub use selendra_state::{
 pub use state::{
     BlockState, EventContainer, FinalizedGenesis, FinalizedPreExec, FinalizedWorkingSet,
     GenesisState, GenesisStateAccessor, InfallibleKernelStateAccessor, InfallibleKernelStateReader,
-    InfallibleStateAccessor, NotAtGenesis, PreExecWorkingSet, PrivilegedKernelAccessor,
-    RevertableTxState, SpecCheckpoint, StateAccessor, TxOutcome, TxState, TxStateError,
-    TypeErasedEvent, WorkingSet,
+    InfallibleStateAccessor, KernelStateAccessor, NotAtGenesis, PreExecWorkingSet,
+    PrivilegedKernelAccessor, RevertableTxState, SpecCheckpoint, StateAccessor, TxOutcome, TxState,
+    TxStateError, TypeErasedEvent, WorkingSet,
 };
 pub use transaction::{
     AuthenticatedTransactionData, PriorityFeeApplyOverflowError, PriorityFeeBips, TxDetails,
@@ -167,6 +170,7 @@ pub use tx_receipt::{
     IgnoredTxContents, RevertedTxContents, SkippedTxContents, SuccessfulTxContents,
     TransactionReceipt, TxEffect, TxProcessingError, TxReceiptContents,
 };
+pub use versioned_value::VersionedStateValue;
 
 /// What the macros of this crate (and the module system's derives) expand to. Not public API.
 #[doc(hidden)]

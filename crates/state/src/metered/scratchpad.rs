@@ -7,10 +7,12 @@ use selendra_interface::common::{RollupHeight, SlotNumber, VisibleSlotNumber};
 use std::any::Any;
 
 use super::journal::Journal;
+use crate::checkpoint::admit_value;
 use crate::namespaces::{Accessory, Kernel, Namespace, ProvableNamespace, User};
 use crate::per_block::{cache_key, downcast};
 use crate::{
-    SlotKey, SlotValue, StateCheckpoint, StateReader, StateWriter, Storage, VersionReader,
+    RefusedWrites, SlotKey, SlotValue, StateCheckpoint, StateReader, StateWriter, Storage,
+    VersionReader,
 };
 
 /// One transaction's writes over a block's [`StateCheckpoint`]: a journal the state transition
@@ -26,7 +28,9 @@ use crate::{
 ///
 /// # Access
 /// Unmetered and infallible, like upstream's: [`StateReader`] for [`User`] and [`Kernel`],
-/// [`StateWriter`] for [`User`], and [`VersionReader`]. Gas is charged by the
+/// [`StateWriter`] for [`User`], and [`VersionReader`]. A write of more than
+/// [`MAX_STATE_VALUE_SIZE`](super::MAX_STATE_VALUE_SIZE) bytes is refused and recorded
+/// ([`refused_writes`](Self::refused_writes)). Gas is charged by the
 /// [`MeteredTx`](super::MeteredTx) built on it, never here: a `TxScratchpad` never implements
 /// [`Metered`](super::Metered) (the blanket impls would overlap these, E0119), and modules
 /// never hold one.
@@ -36,6 +40,9 @@ use crate::{
 pub struct TxScratchpad<St: Storage> {
     checkpoint: StateCheckpoint<St>,
     journal: Journal,
+    /// The refused writes made through this scratchpad, added to the checkpoint's record by
+    /// [`commit`](Self::commit) and [`revert`](Self::revert).
+    refused: Option<RefusedWrites>,
 }
 
 impl<St: Storage> std::fmt::Debug for TxScratchpad<St> {
@@ -52,6 +59,7 @@ impl<St: Storage> TxScratchpad<St> {
         Self {
             checkpoint,
             journal: Journal::default(),
+            refused: None,
         }
     }
 
@@ -68,7 +76,9 @@ impl<St: Storage> TxScratchpad<St> {
         let Self {
             mut checkpoint,
             journal,
+            refused,
         } = self;
+        checkpoint.merge_refused_writes(refused);
         let (writes, cache) = journal.into_parts();
         for (key, value) in cache {
             checkpoint.per_block.insert_revertable(key, value);
@@ -95,14 +105,25 @@ impl<St: Storage> TxScratchpad<St> {
     }
 
     /// Drops the transaction's writes (accessory writes and per-block cache puts included) and
-    /// returns the checkpoint. Its reads stay recorded and verified.
+    /// returns the checkpoint. Its reads stay recorded and verified, and its refused writes are
+    /// added to the checkpoint's record.
     pub fn revert(self) -> StateCheckpoint<St> {
-        self.checkpoint
+        let Self {
+            mut checkpoint,
+            journal: _,
+            refused,
+        } = self;
+        checkpoint.merge_refused_writes(refused);
+        checkpoint
     }
 
-    /// The versions of the checkpoint.
-    pub(crate) fn versions(&self) -> crate::CheckpointVersions {
-        self.checkpoint.versions()
+    /// The unmetered writes made through this scratchpad that were refused, if any: not those
+    /// the checkpoint refused before or beside it. The state transition function checks a
+    /// settlement with it before committing; it is the same natively and in the zk guest.
+    /// [`commit`](Self::commit) and [`revert`](Self::revert) add it to the checkpoint's record
+    /// ([`StateCheckpoint::refused_writes`]).
+    pub fn refused_writes(&self) -> Option<&RefusedWrites> {
+        self.refused.as_ref()
     }
 
     pub(crate) fn journal_mut(&mut self) -> &mut Journal {
@@ -168,8 +189,10 @@ impl<St: Storage> StateWriter<User> for TxScratchpad<St> {
     type Error = Infallible;
 
     fn set(&mut self, key: &SlotKey, value: SlotValue) -> Result<(), Self::Error> {
-        crate::checkpoint::debug_assert_unmetered_size(key, &value);
-        self.journal.set(Namespace::User, key, Some(value));
+        // Checked before journaling: a refused write leaves the journal as it was.
+        if admit_value(&mut self.refused, Namespace::User, key, &value) {
+            self.journal.set(Namespace::User, key, Some(value));
+        }
         Ok(())
     }
 

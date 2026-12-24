@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use proptest::collection::vec as prop_vec;
 use proptest::prelude::any;
-use proptest::prop_assert_eq;
+use proptest::{prop_assert, prop_assert_eq};
 use selendra_state::test_utils::{
     InMemoryState, KERNEL_MAP, MAP, Model, Op, VALUE, VEC, accessory_map, borsh_roundtrip,
     kernel_map, map, run,
@@ -251,16 +251,25 @@ fn witness_replay_on_overlay_storage(
     assert_state(&finalized, state_a3);
     prop_assert_eq!(finalized.root().unwrap(), *root_a3);
     // The discarded fork's storage reads its own state (also keys only the main fork wrote),
-    // but cannot iterate (rockbound would merge the main fork's committed rows) nor compute.
+    // but cannot iterate (rockbound would merge the main fork's committed rows) nor compute,
+    // unless both forks reached the same state.
     let (state_b3, root_b3) = &states[&b3.hash];
     assert_point_reads(&after_b3, state_b3);
-    let err = after_b3
-        .maybe_iter_user_values_with_prefix(SlotKey::singleton(&MAP), None)
-        .err()
-        .unwrap();
-    assert_stale(&err, true);
-    let err = after_b3
-        .compute_state_update(Default::default(), &Default::default(), *root_b3)
-        .unwrap_err();
-    assert_stale(&err, true);
+    // If both forks reached the same state (e.g. every write deleted an absent key), the checks
+    // by root cannot tell them apart, and need not: the rows and the trees are the same.
+    let same_state = root_b3 == root_a3;
+    match after_b3.maybe_iter_user_values_with_prefix(SlotKey::singleton(&MAP), None) {
+        Ok(_) => prop_assert!(same_state, "a discarded fork iterated"),
+        Err(err) => {
+            prop_assert!(!same_state, "{err:#}");
+            assert_stale(&err, true);
+        }
+    }
+    match after_b3.compute_state_update(Default::default(), &Default::default(), *root_b3) {
+        Ok(_) => prop_assert!(same_state, "a discarded fork computed an update"),
+        Err(err) => {
+            prop_assert!(!same_state, "{err:#}");
+            assert_stale(&err, true);
+        }
+    }
 }

@@ -5,10 +5,10 @@ use std::fmt;
 
 use borsh::BorshSerialize;
 use selendra_interface::common::SlotNumber;
+use selendra_state::CheckpointVersions;
 use selendra_state::metered::{
     Metered, MeteredRef, MeteredTx, MeteredView, PhaseOutcome, TxRights, TxScratchpad,
 };
-use selendra_state::{CheckpointVersions, VersionReader};
 
 use super::events::{ChargedEvents, EventContainer, EventSink, TypeErasedEvent, charge_event};
 use super::{SpecCheckpoint, TxOutcome, TxStateError};
@@ -136,15 +136,13 @@ impl<S: Spec> EventSink<S> for GenesisStateAccessor<S> {
     }
 }
 
-/// At genesis the true slot number is the genesis one (and the checkpoint's versions are
+/// At genesis the true slot number is the genesis one (the checkpoint's versions are
 /// [`CheckpointVersions::GENESIS`], checked by [`GenesisStateAccessor::new`]).
 impl<S: Spec> PrivilegedKernelAccessor for GenesisStateAccessor<S> {
     fn true_slot_number(&self) -> SlotNumber {
-        debug_assert_eq!(
-            self.current_visible_slot_number().as_true(),
-            SlotNumber::GENESIS
-        );
-        SlotNumber::GENESIS
+        // `new` checked the versions, and nothing refreshes them while genesis owns the
+        // checkpoint.
+        CheckpointVersions::GENESIS.true_slot_number
     }
 }
 

@@ -10,7 +10,7 @@ use core::cell::Cell;
 use borsh::{BorshDeserialize, BorshSerialize};
 use selendra_interface::Bytes;
 use selendra_interface::TxHash;
-use selendra_interface::common::{HexHash, RollupHeight, VisibleSlotNumber};
+use selendra_interface::common::{HexHash, RollupHeight, SlotNumber, VisibleSlotNumber};
 use selendra_interface::stf::{FullyBakedTx, MAX_RAW_TX_SIZE, RawTx};
 use selendra_primitives::crypto::{
     Ed25519CryptoSpec, Ed25519PublicKey, EthereumPublicKey, EvmCryptoSpec,
@@ -96,6 +96,7 @@ fn storage(height: u64) -> TestStorage {
         MockKernel::write_versions(
             state,
             CheckpointVersions {
+                true_slot_number: SlotNumber::new(height),
                 visible_slot_number: VisibleSlotNumber::new_dangerous(height),
                 rollup_height: RollupHeight::new(height),
             },

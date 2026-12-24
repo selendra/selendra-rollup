@@ -2,17 +2,18 @@
 
 use std::convert::Infallible;
 
-use selendra_interface::common::{RollupHeight, VisibleSlotNumber};
+use selendra_interface::common::{RollupHeight, SlotNumber, VisibleSlotNumber};
 use selendra_state::{
     BootstrapReader, BorshCodec, CheckpointVersions, Kernel, KernelStateValue, Prefix,
     StateCheckpoint, StateReader, StateWriter, Storage,
 };
 
-/// A kernel for tests: it keeps the visible slot number and the rollup height in two kernel
-/// state values at fixed prefixes ([`MockKernel::VISIBLE_SLOT_NUMBER`],
-/// [`MockKernel::ROLLUP_HEIGHT`]; module byte `0`, which no module may use), and supplies the
-/// closures that read them on a checkpoint ([`StateCheckpoint::new_with`],
-/// [`StateCheckpoint::refresh_versions`]), like Phase 8's kernel will.
+/// A kernel for tests: it keeps the visible slot number, the rollup height and the true slot
+/// number in three kernel state values at fixed prefixes ([`MockKernel::VISIBLE_SLOT_NUMBER`],
+/// [`MockKernel::ROLLUP_HEIGHT`], [`MockKernel::TRUE_SLOT_NUMBER`]; module byte `0`, which no
+/// module may use), and supplies the closures that read them on a checkpoint
+/// ([`StateCheckpoint::new_with`], [`StateCheckpoint::refresh_versions`]), like Phase 8's kernel
+/// will.
 ///
 /// Upstream's `MockKernel` held the slot numbers in fields and handed them to the checkpoint
 /// from outside; here they are read from the checkpoint's own state, so the reads are recorded
@@ -25,6 +26,8 @@ impl MockKernel {
     pub const VISIBLE_SLOT_NUMBER: Prefix = Prefix::new(0, 0);
     /// The prefix of the rollup height (a `RollupHeight`, borsh).
     pub const ROLLUP_HEIGHT: Prefix = Prefix::new(0, 1);
+    /// The prefix of the true slot number (a `SlotNumber`, borsh).
+    pub const TRUE_SLOT_NUMBER: Prefix = Prefix::new(0, 2);
 
     fn visible_slot_number() -> KernelStateValue<VisibleSlotNumber> {
         KernelStateValue::with_codec(Self::VISIBLE_SLOT_NUMBER, BorshCodec)
@@ -34,13 +37,20 @@ impl MockKernel {
         KernelStateValue::with_codec(Self::ROLLUP_HEIGHT, BorshCodec)
     }
 
+    fn true_slot_number() -> KernelStateValue<SlotNumber> {
+        KernelStateValue::with_codec(Self::TRUE_SLOT_NUMBER, BorshCodec)
+    }
+
     /// Reads the versions from kernel state ([`CheckpointVersions::GENESIS`]'s values where
     /// absent): the closure for [`StateCheckpoint::new_with`] and
     /// [`StateCheckpoint::refresh_versions`].
     pub fn read_versions<St: Storage>(reader: &mut BootstrapReader<'_, St>) -> CheckpointVersions {
         let Ok(visible_slot_number) = Self::visible_slot_number().get(reader);
         let Ok(rollup_height) = Self::rollup_height().get(reader);
+        let Ok(true_slot_number) = Self::true_slot_number().get(reader);
         CheckpointVersions {
+            true_slot_number: true_slot_number
+                .unwrap_or(CheckpointVersions::GENESIS.true_slot_number),
             visible_slot_number: visible_slot_number
                 .unwrap_or(CheckpointVersions::GENESIS.visible_slot_number),
             rollup_height: rollup_height.unwrap_or(CheckpointVersions::GENESIS.rollup_height),
@@ -60,6 +70,7 @@ impl MockKernel {
     {
         let Ok(()) = Self::visible_slot_number().set(&versions.visible_slot_number, state);
         let Ok(()) = Self::rollup_height().set(&versions.rollup_height, state);
+        let Ok(()) = Self::true_slot_number().set(&versions.true_slot_number, state);
     }
 
     /// Moves `checkpoint` to `versions`: writes them to its kernel state, then refreshes its

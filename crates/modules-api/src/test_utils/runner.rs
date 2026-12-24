@@ -527,6 +527,8 @@ where
     fn start_block(&mut self, storage: TestStorage) {
         let mut visible_slot_number = self.versions.visible_slot_number;
         self.versions = CheckpointVersions {
+            // Based sequencing: the true slot advances with the visible one.
+            true_slot_number: self.versions.true_slot_number.saturating_add(1),
             visible_slot_number: visible_slot_number.advance(1),
             rollup_height: self.versions.rollup_height.saturating_add(1),
         };

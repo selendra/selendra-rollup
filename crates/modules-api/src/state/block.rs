@@ -53,9 +53,10 @@ use crate::Spec;
 /// not there. Never put a value derived from native-only data: the cache must be the same
 /// natively and in the zk guest (see `selendra-state`'s `PerBlockCache` docs).
 ///
-/// Its writes are not bounded in release builds yet (a debug assertion checks
-/// `MAX_STATE_VALUE_SIZE`, and `MAX_CACHE_KEY_LEN` for cache keys, on gets and puts): Phase 8
-/// adds a release-mode error. A cache put goes into the checkpoint's revertable part, like a
+/// A write or cache put of more than `MAX_STATE_VALUE_SIZE` bytes is not applied, and the
+/// checkpoint records it (`StateCheckpoint::refused_writes`): this accessor cannot fail. Cache
+/// keys above `MAX_CACHE_KEY_LEN` are only `debug_assert!`ed, on gets and puts: keys are the
+/// modules' own. A cache put goes into the checkpoint's revertable part, like a
 /// hook's state writes. Cached values must have no interior mutability (see `CacheSize`).
 pub struct BlockState<'a, S: Spec> {
     checkpoint: &'a mut SpecCheckpoint<S>,
@@ -64,7 +65,11 @@ pub struct BlockState<'a, S: Spec> {
 impl<S: Spec> fmt::Debug for BlockState<'_, S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("BlockState")
-            .field("versions", &self.checkpoint.versions())
+            .field(
+                "visible_slot_number",
+                &self.checkpoint.current_visible_slot_number(),
+            )
+            .field("rollup_height", &self.checkpoint.rollup_height_to_access())
             .finish_non_exhaustive()
     }
 }
@@ -83,9 +88,9 @@ impl<S: Spec> BlockState<'_, S> {
         self.checkpoint.cache_get::<T>(key)
     }
 
-    /// Puts `value` under `key` in the per-block cache, replacing a `T` there. Unmetered; the
-    /// size bound (`MAX_STATE_VALUE_SIZE`) is only `debug_assert!`ed, like this accessor's
-    /// other writes.
+    /// Puts `value` under `key` in the per-block cache, replacing a `T` there. Unmetered; a
+    /// size above `MAX_STATE_VALUE_SIZE` is refused and recorded, like this accessor's other
+    /// writes.
     pub fn cache_put<T: CacheSize + Any + Send + Sync>(&mut self, key: &SlotKey, value: T) {
         self.checkpoint.cache_put(key, value);
     }

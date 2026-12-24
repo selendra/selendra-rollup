@@ -6,6 +6,9 @@
 //! a block's reads and writes, and the versions it executes at ([`VersionReader`], read from
 //! its own state through a [`BootstrapReader`]).
 //!
+//! An unmetered write of more than [`metered::MAX_STATE_VALUE_SIZE`] bytes is refused and
+//! recorded on the checkpoint ([`RefusedWrites`]), never applied and never a panic.
+//!
 //! Transactions run on top of the checkpoint with metered access ([`metered`]): a journal per
 //! transaction ([`TxScratchpad`]), metered phases ([`MeteredTx`]) whose first failed access
 //! poisons and reverts them, nested scopes, and the hook ([`Metered`]) through which every
@@ -74,6 +77,7 @@ mod test_state;
 pub mod test_storage;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test_utils;
+mod unmetered;
 mod version;
 mod witness;
 
@@ -135,6 +139,7 @@ pub use storage::{
 #[cfg(feature = "native")]
 pub use storage::{NativeStorage, ProofOutput};
 pub use storage_root::{GLOBAL_ROOT_TAG, StorageRoot};
+pub use unmetered::{RefusedWrite, RefusedWrites, UnmeteredTarget};
 pub use version::{BootstrapReader, CheckpointVersions, VersionReader};
 pub use witness::{ArrayWitness, InvalidWitness, Witness};
 

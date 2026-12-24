@@ -41,6 +41,7 @@ fn read_versions<St: Storage>(reader: &mut BootstrapReader<'_, St>) -> Checkpoin
     let Ok(height) = height().get(reader);
     let Ok(_) = user_height().get(reader);
     CheckpointVersions {
+        true_slot_number: SlotNumber::new(visible.unwrap_or(0)),
         visible_slot_number: VisibleSlotNumber::new_dangerous(visible.unwrap_or(0)),
         rollup_height: RollupHeight::new(height.unwrap_or(0)),
     }
@@ -48,6 +49,7 @@ fn read_versions<St: Storage>(reader: &mut BootstrapReader<'_, St>) -> Checkpoin
 
 fn versions(visible: u64, height: u64) -> CheckpointVersions {
     CheckpointVersions {
+        true_slot_number: SlotNumber::new(visible),
         visible_slot_number: VisibleSlotNumber::new_dangerous(visible),
         rollup_height: RollupHeight::new(height),
     }
@@ -265,6 +267,65 @@ fn debug_does_not_dump_state() {
         assert_eq!(format!("{reader:?}"), "BootstrapReader { .. }");
         CheckpointVersions::GENESIS
     });
+}
+
+// -------------------------------------------------------------------------------------------
+// The true slot number
+
+/// Where the kernel keeps the true slot number.
+fn true_slot() -> KernelStateValue<u64> {
+    KernelStateValue::with_codec(Prefix::new(9, 4), BorshCodec)
+}
+
+/// [`read_versions`], with the true slot number read from its own kernel value.
+fn read_versions_with_true_slot<St: Storage>(
+    reader: &mut BootstrapReader<'_, St>,
+) -> CheckpointVersions {
+    let Ok(true_slot) = true_slot().get(reader);
+    CheckpointVersions {
+        true_slot_number: SlotNumber::new(true_slot.unwrap_or(0)),
+        ..read_versions(reader)
+    }
+}
+
+#[test]
+fn genesis_versions_are_zero() {
+    assert_eq!(CheckpointVersions::GENESIS, versions(0, 0));
+}
+
+/// `new_with` and `refresh_versions` read the true slot through the closure; a refresh after a
+/// kernel write sees the new value, from the write cache (no hint, no first read).
+#[test]
+fn the_versions_carry_the_true_slot() {
+    let storage = TestStorage::default().commit_with(|state| {
+        write_versions(state, versions(3, 2));
+        true_slot().set(&5, state).unwrap_infallible();
+    });
+    let mut state = StateCheckpoint::new_with(
+        storage.clone(),
+        Default::default(),
+        read_versions_with_true_slot,
+    );
+    assert_eq!(state.versions().true_slot_number, SlotNumber::new(5));
+    // Never the largest slot the checkpoint may access.
+    assert_eq!(
+        state.max_allowed_slot_number_to_access(),
+        SlotNumber::new(3)
+    );
+
+    true_slot().set(&6, &mut state).unwrap_infallible();
+    assert_eq!(state.versions().true_slot_number, SlotNumber::new(5));
+    state.refresh_versions(read_versions_with_true_slot);
+    assert_eq!(state.versions().true_slot_number, SlotNumber::new(6));
+
+    let (accesses, _, _) = state.freeze();
+    let true_slot_reads = accesses
+        .kernel
+        .ordered_reads
+        .iter()
+        .filter(|(key, _)| *key == true_slot().slot_key())
+        .count();
+    assert_eq!(true_slot_reads, 1);
 }
 
 // -------------------------------------------------------------------------------------------

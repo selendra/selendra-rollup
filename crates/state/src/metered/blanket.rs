@@ -81,14 +81,14 @@ impl_metered_writer!(Accessory, WritesAccessory);
 /// the visible one.
 impl<T: Metered> VersionReader for T {
     fn max_allowed_slot_number_to_access(&self) -> SlotNumber {
-        self.metered_view().versions().visible_slot_number.as_true()
+        self.metered_view().visible_slot_number().as_true()
     }
 
     fn current_visible_slot_number(&self) -> VisibleSlotNumber {
-        self.metered_view().versions().visible_slot_number
+        self.metered_view().visible_slot_number()
     }
 
     fn rollup_height_to_access(&self) -> RollupHeight {
-        self.metered_view().versions().rollup_height
+        self.metered_view().rollup_height()
     }
 }

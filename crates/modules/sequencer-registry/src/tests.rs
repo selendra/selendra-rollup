@@ -4,7 +4,7 @@
 
 use selendra_bank::{Bank, BankConfig, BankError, Coins, GAS_TOKEN_ID, TokenHolder};
 use selendra_governance::{Governance, GovernanceConfig};
-use selendra_interface::common::{RollupHeight, VisibleSlotNumber};
+use selendra_interface::common::{RollupHeight, SlotNumber, VisibleSlotNumber};
 use selendra_interface::crypto::CredentialId;
 use selendra_interface::stf::ExecutionContext;
 use selendra_mock_da::MockAddress;
@@ -170,6 +170,7 @@ fn at_visible_slot<T>(
     MockKernel::advance(
         &mut checkpoint,
         CheckpointVersions {
+            true_slot_number: SlotNumber::new(slot),
             visible_slot_number: VisibleSlotNumber::new_dangerous(slot),
             rollup_height: RollupHeight::ONE,
         },

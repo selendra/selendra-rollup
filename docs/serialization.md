@@ -196,7 +196,10 @@ state root (a fork).
 | `StateMap` | `[module, item] ‖ key_codec(key)` | `codec(value)` |
 | `StateVec` length | `[module, item]` | `codec(len: u64)` |
 | `StateVec` element `i` | `[module, item] ‖ i` as `u64` LE (8 bytes, = borsh) | `codec(element)` |
+| `VersionedStateValue` at slot `s` | `[module, item] ‖ s` as a `SlotNumber` (borsh `u64` LE) | `codec(value)` |
 
+- `VersionedStateValue` (`selendra-modules-api`) is a kernel map with key `SlotNumber` under its
+  prefix; its value is in the field's codec.
 - The default codec is `BorshCodec` (borsh for keys and values). E.g. `StateMap<u64, _>` at
   prefix `(1, 2)` stores key `5` under `[1, 2, 5, 0, 0, 0, 0, 0, 0, 0]`.
 - `StateVec` element keys use fixed little-endian bytes whatever the codec, so the 2-byte length
@@ -276,8 +279,10 @@ checked: an overflow is a `GasOverflow` failure, never a wrap or a panic.
 - **Value size bound:** a metered write of more than `MAX_STATE_VALUE_SIZE` = 1 MiB
   (`1 << 20` bytes, checked on the value's length before any charge) fails with
   `ValueTooLarge`. Genesis writes are metered (`GenesisStateAccessor`, below), so the bound
-  applies to them. Unmetered writes (kernel, block hooks) are only checked in debug builds
-  until Phase 8.
+  applies to them. An unmetered write (kernel, block hooks, settlement) above the bound is
+  refused and recorded, in every build: not applied, the writer returns `Ok`, and the
+  checkpoint keeps the first refused write and a count (`RefusedWrites`). The native-only
+  `AccessoryDelta` writer (finalize hooks, after the root) is not bounded.
 - **Event key bound:** an event key of more than `MAX_EVENT_KEY_LEN` = 256 bytes (its UTF-8
   length, `key.len()`; checked before the event is charged) fails with `EventKeyTooLong`
   (`MeteredRef::check_event_key`, called by every `EventContainer::add_event`). It is the
@@ -314,7 +319,8 @@ pending transactions and receipts that the end hook reads (Phase 7).
   `GasOverflow`, unreachable today: size at most 1 MiB, key at most 256 bytes), then stored: a
   failed put stores nothing. Upstream's cache was free (P5-49), so a transaction
   could fill memory for nothing. The unmetered `StateCheckpoint::cache_put` (state transition
-  function, block hooks) only `debug_assert!`s the bounds (size and key length).
+  function, block hooks) refuses and records a size above the bound, like other unmetered
+  writes; it only `debug_assert!`s the key length (keys are the modules' own).
 - *`CacheSize`* (upstream `BorshSerializedSize`) is an estimate of the memory a value holds,
   not an encoding: `bool`/`u8`/`i8` 1, `u16`/`i16` 2, `u32`/`i32` 4, `u64`/`i64`/`usize`/
   `isize` 8, `u128`/`i128` 16, `[u8; N]` `N`, `Vec<u8>`/`String` `8 + len`, `Box<T>` as `T`,

@@ -3,15 +3,16 @@
 use std::marker::PhantomData;
 
 use borsh::{BorshDeserialize, BorshSerialize};
-use selendra_interface::common::RollupHeight;
+use selendra_interface::common::{RollupHeight, SlotNumber};
 use selendra_state::metered::{PhaseOutcome, RevertReason};
 use selendra_state::{
-    AccessoryStateReaderAndWriter, BorshCodec, Prefix, ProvableNamespace, SlotKey, StateRoot,
-    StateValue, Storage,
+    AccessoryStateReaderAndWriter, BorshCodec, KernelStateValue, Prefix, ProvableNamespace,
+    SlotKey, StateRoot, StateValue, Storage,
 };
 use serde::{Deserialize, Serialize};
 
 use super::*;
+use crate::test_utils::MockKernel;
 use crate::transaction::AuthenticatedTransactionData;
 use crate::*;
 
@@ -321,6 +322,22 @@ fn genesis_then_block_one() {
 }
 
 /// A genesis error is returned (`u64::MAX` fails `tally`'s).
+/// P8-13: the runner sequences as a based rollup: starting a block advances the true slot number
+/// with the visible one.
+#[test]
+fn a_new_block_advances_the_true_slot_with_the_visible_one() {
+    let mut runner = runner(0);
+    runner.advance_blocks(3);
+    let (true_slot, visible) = runner.with_block_state(|_, state| {
+        let value =
+            KernelStateValue::<SlotNumber>::with_codec(MockKernel::TRUE_SLOT_NUMBER, BorshCodec);
+        let Ok(true_slot) = value.get(state);
+        (true_slot, state.current_visible_slot_number().get())
+    });
+    assert_eq!(visible, 4);
+    assert_eq!(true_slot, Some(SlotNumber::new(4)));
+}
+
 #[test]
 fn genesis_error_is_returned() {
     let error = TestRunner::<S, Rt<S>>::new(

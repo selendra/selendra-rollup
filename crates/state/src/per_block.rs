@@ -38,7 +38,9 @@
 //! A metered get is charged `cache_get`, a put `cache_put + cache_put_per_byte·(key_len +
 //! size)` where `size` is [`CacheSize::cache_size`], before the value is stored (P5-49:
 //! upstream charged nothing, so a transaction could fill memory for free). A size above
-//! [`MAX_STATE_VALUE_SIZE`](crate::metered::MAX_STATE_VALUE_SIZE) is refused.
+//! [`MAX_STATE_VALUE_SIZE`](crate::metered::MAX_STATE_VALUE_SIZE) is refused: a metered put
+//! fails (`ValueTooLarge`), an unmetered one is not applied and is recorded
+//! ([`RefusedWrites`](crate::RefusedWrites)).
 //!
 //! # Determinism
 //! A cache hit can change a later transaction's gas, because it skips work, and under D8 the
@@ -60,6 +62,7 @@
 //! # Keys
 //! A key of more than [`MAX_CACHE_KEY_LEN`](crate::metered::MAX_CACHE_KEY_LEN) bytes is refused
 //! (`CacheKeyTooLong`, poisons), so the flat `cache_get` charge covers a bounded key compare.
+//! Unmetered gets and puts only `debug_assert!` it: keys are the modules' own.
 
 use std::any::{Any, TypeId};
 use std::collections::BTreeMap;
@@ -83,7 +86,7 @@ pub(crate) fn downcast<T: Any>(value: &CacheValue) -> Option<&T> {
     value.downcast_ref::<T>()
 }
 
-/// The per-block cache (see the [module docs](self)): the in-memory values of a block, keyed by
+/// The per-block cache (see the module docs): the in-memory values of a block, keyed by
 /// type and [`SlotKey`]. A field of [`StateCheckpoint`](crate::StateCheckpoint) with no public
 /// operation: modules reach it through the metered accessors (`MeteredRef::cache_get`,
 /// `MeteredRef::cache_put`) and `BlockState`.
