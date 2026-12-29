@@ -6,7 +6,8 @@
 //! [`RegistryState`]: a transaction's state, genesis state and the block hooks' state are all
 //! one. Every one checks everything before its first write: the checks include the balances the
 //! bank would find short or overflowing, so a payout of two transfers never leaves one done
-//! (upstream deleted the escrow entry, then `expect`ed the transfers, P6-11).
+//! (upstream deleted the escrow entry, then `expect`ed the transfers, P6-11). A state access that
+//! fails after the first write is not undone: see [`SequencerRegistry::slash_sequencer`].
 
 use selendra_bank::{BankError, DerivedHolder, GAS_TOKEN_ID, TokenHolder};
 use selendra_modules_api::{Amount, Spec, StateAccessor};
@@ -53,36 +54,33 @@ impl<S: Spec> SequencerRegistry<S> {
             .map_err(SequencerRegistryError::state)
     }
 
-    /// Burns `amount` of a sequencer's stake: the SEL moves to the bank's module account and is
-    /// burned there, so the stake and the total supply fall by `amount`. The sequencer stays
-    /// registered (it may be preferred and is still active).
+    /// Charges `amount` of a sequencer's stake to `owed_burn`: the stake falls and `owed_burn`
+    /// grows, to be burned later. Both are kernel records: no SEL moves and the supply stays. The
+    /// sequencer stays registered (it may be preferred and is still active).
     ///
-    /// Called by Phase 8's blob storage for a blob's decoding cost (upstream sent it to the
-    /// registry's account, where it was stranded: no SEL is ever stranded there). It refuses a
-    /// sequencer whose withdrawal is pending ([`SequencerRegistryError::NotActive`], upstream's);
-    /// pinned by `burn_part_of_the_stake_errors_write_nothing`.
+    /// Called by blob storage for a blob's decoding cost, at blob selection, where user state must
+    /// not depend on what the preferred sequencer has not seen. (Upstream sent it to the
+    /// registry's account, where it was stranded.) It refuses a sequencer whose withdrawal is
+    /// pending ([`SequencerRegistryError::NotActive`], upstream's); pinned by
+    /// `charge_stake_to_owed_burn_errors_write_nothing`.
     ///
     /// # Errors
-    /// Not registered, not active (a withdrawal is pending), the stake is below `amount`, the
-    /// bank refuses the transfer or the burn (the supply below `amount`: corrupt state), or a
-    /// state access failed; nothing is written then. `amount` 0 changes nothing.
-    pub fn burn_part_of_the_stake<A: RegistryState>(
+    /// Not registered, not active (a withdrawal is pending), the stake is below `amount` or
+    /// `owed_burn` would overflow (nothing is written then), or a state access failed. On a
+    /// fallible accessor, a failure after the first write leaves a partial write: run this on an
+    /// infallible accessor (the kernel's), or in a scratchpad that is reverted on error.
+    /// `amount` 0 changes no amount.
+    pub fn charge_stake_to_owed_burn<A: StateReaderAndWriter<Kernel>>(
         &mut self,
         da_address: &DaAddress<S>,
         amount: Amount,
         state: &mut A,
     ) -> Result<(), SequencerRegistryError> {
         let updated = self.stake_minus(da_address, amount, state)?;
-        self.check_supply_covers(amount, state)?;
-        let bank_account = self.bank.module_account();
-        self.check_payouts(&[(bank_account, amount)], state)?;
-        let registry = self.account();
-        self.bank
-            .transfer_from(registry, bank_account, sel(amount), state)
-            .map_err(SequencerRegistryError::from_bank)?;
-        self.bank
-            .burn_from_module(sel(amount), state)
-            .map_err(SequencerRegistryError::from_bank)?;
+        let owed = self.owed_burn_plus(amount, state)?;
+        self.owed_burn
+            .set(&owed, state)
+            .map_err(SequencerRegistryError::state)?;
         self.known_sequencers
             .set(da_address, &updated, state)
             .map_err(SequencerRegistryError::state)
@@ -273,22 +271,25 @@ impl<S: Spec> SequencerRegistry<S> {
             .map_err(AddToStakeError::state)
     }
 
-    /// Removes a sequencer (it posted an invalid batch) and burns its stake: the SEL moves to the
-    /// bank's module account and is burned there, so the total supply falls by the stake and
-    /// both accounts end as they were. The preferred sequencer is cleared if it is this one.
-    /// The sequencer's escrow entries are untouched: they belong to its deferred blobs, which
-    /// Phase 8 settles.
+    /// Removes a sequencer (it posted an undecodable blob or an invalid batch) and bans its DA
+    /// address: the stake becomes `owed_burn`, the preferred sequencer is cleared if it is this
+    /// one, and the DA address is recorded in `slashed`, so that it never registers again. The
+    /// sequencer's escrow entries are untouched: they belong to its deferred blobs, which Phase 8
+    /// settles.
     ///
-    /// Upstream left the slashed stake in the registry's account for good (P6-18): the supply
-    /// counted tokens nobody could ever move.
+    /// Kernel records only: no SEL moves and nothing is burned here (it happens at blob selection,
+    /// where user state must not depend on what the preferred sequencer has not seen). Upstream
+    /// left the slashed stake in the registry's account for good (P6-18); `owed_burn` is burned
+    /// later.
     ///
-    /// Called by Phase 8's remuneration when a sequencer's batch is invalid.
+    /// Called by blob storage and by Phase 8's remuneration when a sequencer's batch is invalid.
     ///
     /// # Errors
-    /// Not registered ([`SequencerRegistryError::NotRegistered`]), the bank refuses the transfer
-    /// or the burn (SEL missing, or the supply below the stake: corrupt state), or a state access
-    /// failed; nothing is written then.
-    pub fn slash_sequencer<A: RegistryState>(
+    /// Not registered ([`SequencerRegistryError::NotRegistered`]) or `owed_burn` would overflow
+    /// (nothing is written then), or a state access failed. On a fallible accessor, a failure
+    /// after the first write leaves a partial write: run this on an infallible accessor (the
+    /// kernel's), or in a scratchpad that is reverted on error.
+    pub fn slash_sequencer<A: StateReaderAndWriter<Kernel>>(
         &mut self,
         da_address: &DaAddress<S>,
         state: &mut A,
@@ -298,26 +299,21 @@ impl<S: Spec> SequencerRegistry<S> {
                 da_address: da_address.to_string(),
             }
         })?;
-        self.check_supply_covers(sequencer.balance, state)?;
-        let bank_account = self.bank.module_account();
-        self.check_payouts(&[(bank_account, sequencer.balance)], state)?;
-        let registry = self.account();
-        self.bank
-            .transfer_from(registry, bank_account, sel(sequencer.balance), state)
-            .map_err(SequencerRegistryError::from_bank)?;
-        self.bank
-            .burn_from_module(sel(sequencer.balance), state)
-            .map_err(SequencerRegistryError::from_bank)?;
+        let owed = self.owed_burn_plus(sequencer.balance, state)?;
+        let preferred = self
+            .preferred_sequencer
+            .get(state)
+            .map_err(SequencerRegistryError::state)?;
+        self.owed_burn
+            .set(&owed, state)
+            .map_err(SequencerRegistryError::state)?;
         self.known_sequencers
             .delete(da_address, state)
             .map_err(SequencerRegistryError::state)?;
-        if self
-            .preferred_sequencer
-            .get(state)
-            .map_err(SequencerRegistryError::state)?
-            .as_ref()
-            == Some(da_address)
-        {
+        self.slashed
+            .set(da_address, &(), state)
+            .map_err(SequencerRegistryError::state)?;
+        if preferred.as_ref() == Some(da_address) {
             self.preferred_sequencer
                 .delete(state)
                 .map_err(SequencerRegistryError::state)?;
@@ -325,35 +321,20 @@ impl<S: Spec> SequencerRegistry<S> {
         Ok(())
     }
 
-    /// Checks that the SEL supply is at least `amount`, which a burn needs (it comes after a
-    /// transfer, so it is checked first). Reads only.
-    fn check_supply_covers<A: RegistryState>(
-        &mut self,
+    /// `owed_burn` with `amount` added: nothing is written.
+    fn owed_burn_plus<A: StateReaderAndWriter<Kernel>>(
+        &self,
         amount: Amount,
         state: &mut A,
-    ) -> Result<(), SequencerRegistryError> {
-        let supply = self
-            .bank
-            .total_supply(&GAS_TOKEN_ID, state)
-            .map_err(SequencerRegistryError::from_bank)?
-            .ok_or_else(|| {
-                SequencerRegistryError::from_bank(BankError::TokenNotFound {
-                    token_id: GAS_TOKEN_ID.to_string(),
-                })
-            })?;
-        if supply < amount {
-            return Err(SequencerRegistryError::from_bank(
-                BankError::SupplyUnderflow {
-                    token_id: GAS_TOKEN_ID.to_string(),
-                },
-            ));
-        }
-        Ok(())
+    ) -> Result<Amount, SequencerRegistryError> {
+        let owed = self.owed_burn(state)?;
+        owed.checked_add(amount)
+            .ok_or(SequencerRegistryError::OwedBurnOverflow { owed, amount })
     }
 
     /// The sequencer's entry with `amount` taken off its stake: nothing is written; the caller
     /// stores the entry once it has accounted for the amount.
-    fn stake_minus<A: RegistryState>(
+    fn stake_minus<A: StateReaderAndWriter<Kernel>>(
         &self,
         da_address: &DaAddress<S>,
         amount: Amount,

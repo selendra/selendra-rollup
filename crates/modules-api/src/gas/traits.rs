@@ -163,6 +163,11 @@ pub const PREFERRED_DATA_FRACTION: Fraction = match Fraction::new(9, 10) {
     None => panic!("9/10 is a valid fraction"),
 };
 
+/// The most pre-execution gas a sequencer pays for one transaction that fails before it pays for
+/// itself. Blob selection escrows it per transaction (at the block's price); the pre-execution
+/// meter is to be capped at it (Phase 8). Upstream's value, which Phase 12 calibrates.
+pub const MAX_SEQUENCER_EXEC_GAS_PER_TX: [u64; GAS_DIMENSIONS] = [1_000_000_000, 1_000_000_000];
+
 #[cfg(test)]
 mod tests {
     use super::*;

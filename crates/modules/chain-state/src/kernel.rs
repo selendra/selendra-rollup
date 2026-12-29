@@ -53,8 +53,7 @@ impl<S: Spec> ChainState for ChainStateModule<S> {
         block: &RollupBlockInfo,
         state: &mut KernelStateAccessor<'_, S>,
     ) -> BlockGasInfo<S::Gas> {
-        let Ok(height) = self.rollup_height.get(state);
-        let height = height.unwrap_or(RollupHeight::GENESIS).saturating_add(1);
+        let height = self.next_height(state);
         let Ok(()) = self.rollup_height.set(&height, state);
 
         let Ok(visible) = self.visible_slot_number.get(state);
@@ -113,6 +112,24 @@ impl<S: Spec> ChainState for ChainStateModule<S> {
 }
 
 impl<S: Spec> ChainStateModule<S> {
+    /// The base fee the next rollup block will have: exactly what
+    /// [`begin_rollup_block`](ChainState::begin_rollup_block) gives it, with the same fallbacks.
+    /// For blob selection, which runs before the block begins and after its parent has ended. It
+    /// reads a fixed number of items and writes nothing.
+    pub fn next_base_fee_per_gas(
+        &self,
+        state: &mut KernelStateAccessor<'_, S>,
+    ) -> <S::Gas as Gas>::Price {
+        let height = self.next_height(state);
+        *self.next_block_gas(height, state).base_fee_per_gas()
+    }
+
+    /// The height of the next rollup block.
+    fn next_height(&self, state: &mut KernelStateAccessor<'_, S>) -> RollupHeight {
+        let Ok(height) = self.rollup_height.get(state);
+        height.unwrap_or(RollupHeight::GENESIS).saturating_add(1)
+    }
+
     /// The gas info of the block at `height`, from the current one (its parent's).
     ///
     /// The fallbacks cannot happen after a validated genesis; they keep the block going without a

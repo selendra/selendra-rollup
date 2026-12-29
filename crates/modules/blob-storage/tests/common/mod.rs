@@ -1,0 +1,240 @@
+//! Shared by the test files: the test runtime, its genesis, the mock blobs and helpers running
+//! the selection.
+//!
+//! Genesis: the base fee is 10 per unit of gas, so a decoding charge is 20 per byte and a
+//! pre-execution check is escrowed at [`CHECK`]. `SEQ` is the genesis (preferred) sequencer, DA
+//! address `da(0)`, bonding [`BOND`].
+#![allow(dead_code)]
+
+use selendra_bank::{Bank, BankConfig, GAS_TOKEN_ID, TokenHolder};
+use selendra_blob_storage::BlobStorage;
+use selendra_chain_state::{ChainStateConfig, ChainStateModule};
+use selendra_fee_params::{FeeParams, FeeParamsConfig, FeeParamsModule};
+use selendra_governance::{Governance, GovernanceConfig};
+use selendra_interface::crypto::CredentialId;
+use selendra_interface::da::RelevantBlobIters;
+use selendra_interface::stf::{BlobDiscardReason, DiscardedBlob, ExecutionContext, FullyBakedTx};
+use selendra_mock_da::{MockAddress, MockBlob};
+use selendra_mock_zkvm::MockCodeCommitment;
+use selendra_modules_api::test_utils::{TestRunner, TestSpec, standard_address};
+use selendra_modules_api::{
+    Amount, Context, Credential, DispatchCall, GasPrice, GasUnit, Genesis, Hooks, MessageCodec,
+    Percent, SelectedBlob, SequencerType, Spec,
+};
+use selendra_sequencer_registry::{CallMessage, SequencerRegistry, SequencerRegistryConfig};
+
+pub type S = TestSpec;
+
+#[derive(Clone, Default, DispatchCall, MessageCodec, Genesis, Hooks)]
+pub struct Rt<S: Spec> {
+    pub governance: Governance<S>,
+    pub bank: Bank<S>,
+    pub sequencer_registry: SequencerRegistry<S>,
+    pub fee_params: FeeParamsModule<S>,
+    pub chain_state: ChainStateModule<S>,
+    pub blob_storage: BlobStorage<S>,
+}
+
+pub type Runner = TestRunner<S, Rt<S>>;
+
+pub const A: u8 = 1;
+pub const U: u8 = 2;
+pub const SEQ: u8 = 10;
+
+pub const BOND: u128 = 1_000_000_000_000;
+pub const MINIMUM_BOND: u128 = 500;
+pub const FUNDS: u128 = 10_000_000_000_000;
+pub const PRICE: u128 = 10;
+/// The decoding charge per byte: `decode_per_byte` `[1, 1]` at [`PRICE`].
+pub const PER_BYTE: u128 = 2 * PRICE;
+/// The escrow of one pre-execution check: `[1e9, 1e9]` at [`PRICE`].
+pub const CHECK: u128 = 2 * 1_000_000_000 * PRICE;
+/// The non-preferred senders' bytes of a slot.
+pub const BUDGET: usize = 5_033_172;
+
+pub fn addr(byte: u8) -> <S as Spec>::Address {
+    standard_address::<S>(byte)
+}
+
+/// The DA address of 32 `byte`s. `da(0)` is the genesis sequencer's.
+pub fn da(byte: u8) -> MockAddress {
+    MockAddress::new([byte; 32])
+}
+
+pub fn price(value: u128) -> GasPrice<2> {
+    GasPrice::from([Amount::new(value); 2])
+}
+
+pub fn runner() -> Runner {
+    let gas = |value| GasUnit::<2>::from([value; 2]);
+    let config = RtGenesisConfig {
+        governance: GovernanceConfig { admin: addr(A) },
+        bank: BankConfig {
+            gas_token_balances: vec![
+                (addr(U), Amount::new(FUNDS)),
+                (addr(SEQ), Amount::new(FUNDS)),
+            ],
+            tokens: Vec::new(),
+        },
+        sequencer_registry: SequencerRegistryConfig {
+            seq_rollup_address: addr(SEQ),
+            seq_da_address: da(0),
+            seq_bond: Amount::new(BOND),
+            minimum_bond: Amount::new(MINIMUM_BOND),
+            is_preferred_sequencer: true,
+        },
+        fee_params: FeeParamsConfig {
+            params: FeeParams::new(
+                gas(100_000_000_000),
+                gas(1_000_000_000),
+                gas(500_000),
+                price(1),
+                48,
+                2,
+                Percent::new(10).unwrap(),
+            )
+            .unwrap(),
+            initial_base_fee_per_gas: price(PRICE),
+        },
+        chain_state: ChainStateConfig {
+            chain_id: 1961,
+            inner_code_commitment: MockCodeCommitment([1; 32]),
+            outer_code_commitment: MockCodeCommitment([2; 32]),
+        },
+        blob_storage: (),
+    };
+    TestRunner::new(Rt::default(), &config).unwrap()
+}
+
+fn context(sender: u8, da_address: u8) -> Context<S> {
+    Context::new(
+        addr(sender),
+        Credential::Multisig(CredentialId::from_bytes([0; 32])),
+        addr(SEQ),
+        da(da_address),
+        ExecutionContext::Node,
+        SequencerType::NonPreferred,
+    )
+}
+
+fn call(runner: &mut Runner, sender: u8, da_address: u8, message: CallMessage<S>) {
+    runner
+        .call_module::<SequencerRegistry<S>>(message, &context(sender, da_address))
+        .expect_committed();
+}
+
+/// `U` registers `da(5)` with `bond`.
+pub fn register(runner: &mut Runner, bond: u128) {
+    let message = CallMessage::Register {
+        da_address: da(5),
+        amount: Amount::new(bond),
+    };
+    call(runner, U, 5, message);
+}
+
+/// `da(5)`'s owner adds `amount` to its stake.
+pub fn deposit(runner: &mut Runner, amount: u128) {
+    let message = CallMessage::Deposit {
+        da_address: da(5),
+        amount: Amount::new(amount),
+    };
+    call(runner, U, 5, message);
+}
+
+/// `da(5)`'s owner starts its withdrawal: it is no longer active.
+pub fn start_withdrawal(runner: &mut Runner) {
+    let message = CallMessage::InitiateWithdrawal { da_address: da(5) };
+    call(runner, U, 7, message);
+}
+
+/// A blob of `da(sender)` with the id `[id; 32]`. A node reads it itself; the guest gets it
+/// verified.
+pub fn blob(id: u8, sender: u8, data: Vec<u8>) -> MockBlob {
+    #[allow(unused_mut)]
+    let mut blob = MockBlob::new(data, da(sender), [id; 32]);
+    #[cfg(not(feature = "native"))]
+    blob.advance_all();
+    blob
+}
+
+pub fn tx(len: usize) -> FullyBakedTx {
+    FullyBakedTx::new(vec![7; len].into()).unwrap()
+}
+
+/// A batch blob's bytes: `count` transactions of one byte.
+pub fn batch(count: usize) -> Vec<u8> {
+    borsh::to_vec(&vec![tx(1); count]).unwrap()
+}
+
+/// A proof blob's bytes, `len` bytes of proof.
+pub fn proof(len: usize) -> Vec<u8> {
+    borsh::to_vec(&vec![9u8; len]).unwrap()
+}
+
+pub fn select(
+    runner: &mut Runner,
+    mut batches: Vec<MockBlob>,
+    mut proofs: Vec<MockBlob>,
+) -> (Vec<SelectedBlob<S>>, Vec<DiscardedBlob>) {
+    runner.with_kernel_state(|rt, state| {
+        let blobs = RelevantBlobIters {
+            proof_blobs: proofs.as_mut_slice(),
+            batch_blobs: batches.as_mut_slice(),
+        };
+        rt.blob_storage.select_blobs_in_da_order(blobs, state)
+    })
+}
+
+/// The discarded blobs as `(id byte, reason)`.
+pub fn reasons(discarded: &[DiscardedBlob]) -> Vec<(u8, BlobDiscardReason)> {
+    discarded
+        .iter()
+        .map(|blob| (blob.hash.0[0], blob.reason.clone()))
+        .collect()
+}
+
+/// The SEL selection may move: the stakes of `da(0)` and `da(5)`, `owed_burn`, the registry's and
+/// the bank module's accounts, the supply.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub struct Funds {
+    pub seq: Option<u128>,
+    pub u: Option<u128>,
+    pub owed_burn: u128,
+    pub registry: u128,
+    pub bank_account: u128,
+    pub supply: u128,
+}
+
+pub fn funds(runner: &mut Runner) -> Funds {
+    runner.query(|rt, state| {
+        let registry = &rt.sequencer_registry;
+        let stake = |byte, state: &mut _| {
+            registry
+                .sender_balance(&da(byte), state)
+                .unwrap()
+                .map(Amount::get)
+        };
+        let seq = stake(0, state);
+        let u = stake(5, state);
+        let owed_burn = registry.owed_burn(state).unwrap().get();
+        let held = |holder: TokenHolder<S>, state: &mut _| {
+            rt.bank
+                .balance_of(holder, &GAS_TOKEN_ID, state)
+                .unwrap()
+                .get()
+        };
+        Funds {
+            seq,
+            u,
+            owed_burn,
+            registry: held(registry.account(), state),
+            bank_account: held(rt.bank.module_account(), state),
+            supply: rt
+                .bank
+                .total_supply(&GAS_TOKEN_ID, state)
+                .unwrap()
+                .unwrap()
+                .get(),
+        }
+    })
+}

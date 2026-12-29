@@ -137,9 +137,10 @@ pub use derives::{
 };
 pub use gas::{
     BasicGasMeter, BlockGasInfo, Fraction, GAS_DIMENSIONS, Gas, GasArray, GasInfo, GasMeter,
-    GasMeteringError, GasPrice, GasUnit, ImpossibleToRefundGasDetails, MeteredBorshDeserialize,
-    MeteredBorshDeserializeError, MeteredHasher, MeteredReader, OutOfFundsDetails, OutOfGasDetails,
-    PREFERRED_DATA_FRACTION, SlotGasMeter, SlotOutOfGasDetails, TxMeter, UnlimitedGasMeter,
+    GasMeteringError, GasPrice, GasUnit, ImpossibleToRefundGasDetails,
+    MAX_SEQUENCER_EXEC_GAS_PER_TX, MeteredBorshDeserialize, MeteredBorshDeserializeError,
+    MeteredHasher, MeteredReader, OutOfFundsDetails, OutOfGasDetails, PREFERRED_DATA_FRACTION,
+    SlotGasMeter, SlotOutOfGasDetails, TxMeter, UnlimitedGasMeter,
 };
 pub use hooks::{BlockHooks, FinalizeHook, TxHooks};
 pub use kernel::{

@@ -22,7 +22,7 @@ fn hex(text: &str) -> Vec<u8> {
         .collect()
 }
 
-/// Discriminant 6, name `sequencer_registry`, five state items (upstream's four, then `owed_burn`), holding
+/// Discriminant 6, name `sequencer_registry`, six state items (upstream's four, then `owed_burn` and `slashed`), holding
 /// the bank (2).
 #[test]
 fn module_layout_known_answer() {
@@ -35,6 +35,7 @@ fn module_layout_known_answer() {
             StateItem::new(2, "minimum_bond"),
             StateItem::new(3, "escrow"),
             StateItem::new(4, "owed_burn"),
+            StateItem::new(5, "slashed"),
         ],
         &[(2, "bank")],
     );
@@ -254,6 +255,12 @@ fn error_details() {
     assert_eq!(
         detail(&insufficient(user(U), 1, 2))["error"]["error_code"],
         "insufficient_balance"
+    );
+    assert_eq!(
+        detail(&SequencerRegistryError::Slashed {
+            da_address: "a".to_owned()
+        }),
+        serde_json::json!({"error_code": "slashed", "da_address": "a"})
     );
     for (error, code) in [
         (

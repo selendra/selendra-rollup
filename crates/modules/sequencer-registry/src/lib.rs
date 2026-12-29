@@ -19,13 +19,18 @@
 //! - **For other modules** ([`SequencerRegistry::is_sender_allowed`], the stake and escrow
 //!   functions in `capabilities`, [`SequencerRegistry::slash_sequencer`]): Phase 8's blob
 //!   storage, authorization and remuneration capabilities call them. The stake is kernel state.
+//! - **Slashing** ([`SequencerRegistry::slash_sequencer`]): the sequencer is removed, its stake
+//!   becomes `owed_burn`, and its DA address is banned (`slashed`): it never registers again.
+//!   Kernel state only, as is the charge for a blob's decoding
+//!   ([`SequencerRegistry::charge_stake_to_owed_burn`]): a preferred sequencer that has not seen
+//!   the blob computes the same user state.
 //!
 //! All stake and escrowed tokens are SEL held in the registry's own bank account
 //! (`TokenHolder::Module(<the registry's id>)`); the `escrow` map records how much of it is
 //! escrowed for each [`DerivedHolder`] (a deferred blob), a sequencer's [`KnownSequencer`]
-//! entry how much is its stake (6d0894e), and `owed_burn` how much is waiting to be burned (the
-//! escrow of a batch whose sequencer was slashed meanwhile). The account holds exactly the
-//! stakes, the escrow entries and `owed_burn`.
+//! entry how much is its stake (6d0894e), and `owed_burn` how much is waiting to be burned
+//! (slashed stakes, decoding charges, and the escrow of a batch whose sequencer was slashed
+//! meanwhile). The account holds exactly the stakes, the escrow entries and `owed_burn`.
 //!
 //! **One key, one registration (plan D7).** The registry is keyed by DA address alone: it relies
 //! on no rollup-address or credential uniqueness (one rollup address may own several DA
@@ -70,9 +75,10 @@ use selendra_modules_api::{
 use selendra_state::{Kernel, KernelStateMap, KernelStateValue, StateReader, StateValue, User};
 use serde::{Deserialize, Serialize};
 
-/// How many slots a blob is deferred at most. Upstream's production value; Phase 8's blob storage
-/// uses this same constant: a sequencer's withdrawal waits for it ([`WITHDRAWAL_DELAY_SLOTS`]).
-pub const DEFERRED_SLOTS_COUNT: u64 = 120;
+/// How many slots a blob is deferred at most. Selendra's genesis value (upstream's was 120), above
+/// `max_age_secs / avail_slot_secs` = 180. Phase 8's blob storage uses this same constant: a
+/// sequencer's withdrawal waits for it ([`WITHDRAWAL_DELAY_SLOTS`]).
+pub const DEFERRED_SLOTS_COUNT: u64 = 240;
 
 /// How many visible slots after [`InitiateWithdrawal`](CallMessage::InitiateWithdrawal) a
 /// sequencer may withdraw: the slot after the longest deferral ([`DEFERRED_SLOTS_COUNT`]), by
@@ -172,9 +178,10 @@ pub struct SequencerRegistry<S: Spec> {
     /// through the DA layer). Kernel state: Phase 8's kernel and blob selection read it.
     #[state(item = 0)]
     known_sequencers: KernelStateMap<DaAddress<S>, KnownSequencer<S>>,
-    /// The preferred sequencer, if any: its batches are processed first in a block.
+    /// The preferred sequencer, if any: its batches are processed first in a block. Kernel state
+    /// (a slash at blob selection clears it): genesis sets it and no call does.
     #[state(item = 1)]
-    preferred_sequencer: StateValue<DaAddress<S>>,
+    preferred_sequencer: KernelStateValue<DaAddress<S>>,
     /// The least a sequencer bonds when it registers.
     #[state(item = 2)]
     minimum_bond: StateValue<Amount>,
@@ -182,12 +189,17 @@ pub struct SequencerRegistry<S: Spec> {
     /// stake). Kernel state.
     #[state(item = 3)]
     escrow: KernelStateMap<DerivedHolder, Amount>,
-    /// The SEL in the registry's account that is owed to a burn: the escrow of batches whose
-    /// sequencer was no longer registered when they ended
+    /// The SEL in the registry's account that is owed to a burn: slashed stakes
+    /// ([`slash_sequencer`](SequencerRegistry::slash_sequencer)), decoding charges
+    /// ([`charge_stake_to_owed_burn`](SequencerRegistry::charge_stake_to_owed_burn)) and the
+    /// escrow of batches whose sequencer was no longer registered when they ended
     /// ([`absorb_unregistered_escrow`](SequencerRegistry::absorb_unregistered_escrow)). Missing
     /// is zero. Kernel state; Phase 8 burns it where the preferred sequencer and the nodes agree.
     #[state(item = 4)]
     owed_burn: KernelStateValue<Amount>,
+    /// The DA addresses that were slashed: none registers again. Kernel state.
+    #[state(item = 5)]
+    slashed: KernelStateMap<DaAddress<S>, ()>,
 }
 
 impl<S: Spec> Module for SequencerRegistry<S> {
@@ -264,11 +276,11 @@ impl<S: Spec> SequencerRegistry<S> {
     ///
     /// The `preferred_sequencer` item is cleared by a slash only, not by [`CallMessage::Withdraw`]
     /// (upstream's): a preferred sequencer that withdrew and registers the same DA address again
-    /// is preferred again, as upstream; a slashed one is not.
+    /// is preferred again, as upstream; a slashed one cannot register again.
     ///
     /// # Errors
     /// A read failed.
-    pub fn preferred_sequencer<A: StateReader<Kernel> + StateReader<User>>(
+    pub fn preferred_sequencer<A: StateReader<Kernel>>(
         &self,
         state: &mut A,
     ) -> Result<Option<SequencerAddresses<S>>, SequencerRegistryError> {
@@ -379,8 +391,9 @@ impl<S: Spec> SequencerRegistry<S> {
             .ok_or(SequencerRegistryError::MinimumBondUnset)
     }
 
-    /// The SEL in the registry's account that waits to be burned: what
-    /// [`absorb_unregistered_escrow`](Self::absorb_unregistered_escrow) took in. Zero if none.
+    /// The SEL in the registry's account that waits to be burned: slashed stakes, decoding
+    /// charges and what [`absorb_unregistered_escrow`](Self::absorb_unregistered_escrow) took in.
+    /// Zero if none.
     ///
     /// # Errors
     /// The read failed.

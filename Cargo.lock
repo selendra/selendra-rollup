@@ -2821,6 +2821,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "selendra-blob-storage"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "borsh",
+ "proptest",
+ "selendra-bank",
+ "selendra-blob-storage",
+ "selendra-chain-state",
+ "selendra-fee-params",
+ "selendra-governance",
+ "selendra-interface",
+ "selendra-mock-da",
+ "selendra-mock-zkvm",
+ "selendra-modules-api",
+ "selendra-sequencer-registry",
+ "selendra-state",
+ "serde",
+]
+
+[[package]]
 name = "selendra-capabilities"
 version = "0.1.0"
 dependencies = [

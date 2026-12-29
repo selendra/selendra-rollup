@@ -140,7 +140,8 @@ pub trait BlobSelector {
     /// - when the visible slot number lags the true one by the deferral window, returns a block
     ///   that advances it (the forced catch-up), so an empty block list cannot postpone forced
     ///   inclusion, or the burns that wait on the visible slot, forever;
-    /// - charges no user state;
+    /// - changes no user state except to move the escrow of the blobs that run in this slot;
+    ///   penalties are kernel records only;
     /// - never sets a visible slot increase that would take the visible slot number past the
     ///   true one (chain-state clamps it anyway).
     fn get_blobs_for_this_slot(

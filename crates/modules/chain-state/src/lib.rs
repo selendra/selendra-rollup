@@ -21,6 +21,8 @@
 //!   [`next_base_fee`](selendra_fee_params::next_base_fee) from the parent's usage, with the
 //!   [`FeeParams`](selendra_fee_params::FeeParams) at the new height. Nothing decays it for DA
 //!   slots, seconds or visible slots without blocks.
+//!   [`next_base_fee_per_gas`](ChainStateModule::next_base_fee_per_gas) reads the next block's
+//!   before it begins.
 //! - **Chain ID and code commitments**: set by genesis, never changed.
 //!
 //! Ported from upstream `sov-chain-state` (c7046e2). Changed: the per-height gas history and the

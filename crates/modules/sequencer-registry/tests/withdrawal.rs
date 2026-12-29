@@ -2,7 +2,7 @@
 //! `DEFERRED_SLOTS_COUNT + 1` visible slots; `Withdraw` pays the stake out once it is over.
 //!
 //! Upstream's `registration_mechanism.rs` cases of leaving, module part: `test_exit_happy_path`
-//! (`initiate_sets_ready_at_121_slots_on`, `withdraw_waits_for_the_delay`,
+//! (`initiate_sets_ready_at_241_slots_on`, `withdraw_waits_for_the_delay`,
 //! `withdraw_pays_the_stake_and_deletes_the_entry`), `cannot_exit_with_own_batch`
 //! (`initiate_during_the_own_batch_is_rejected`), `test_exit_different_sender_fails`
 //! (`initiate_by_another_sender_is_rejected`,
@@ -57,17 +57,17 @@ fn ready_at(runner: &mut Runner, target: u8) -> Option<u64> {
 
 #[test]
 fn the_delay_is_one_slot_after_the_longest_deferral() {
-    assert_eq!(DEFERRED_SLOTS_COUNT, 120);
-    assert_eq!(WITHDRAWAL_DELAY_SLOTS, 121);
+    assert_eq!(DEFERRED_SLOTS_COUNT, 240);
+    assert_eq!(WITHDRAWAL_DELAY_SLOTS, 241);
 }
 
-/// `ready_at` is the current visible slot plus 121, wherever the chain is.
+/// `ready_at` is the current visible slot plus 241, wherever the chain is.
 #[test]
-fn initiate_sets_ready_at_121_slots_on() {
+fn initiate_sets_ready_at_241_slots_on() {
     let mut runner = runner();
     let now = visible_slot(&mut runner);
     initiate(&mut runner, SEQ, 7, 0).expect_committed();
-    assert_eq!(ready_at(&mut runner, 0), Some(now + 121));
+    assert_eq!(ready_at(&mut runner, 0), Some(now + 241));
     // The stake is untouched, and the sequencer is no longer allowed.
     assert_eq!(stake(&mut runner, 0), Some(GENESIS_BOND));
     runner.query(|rt, state| {
@@ -88,7 +88,7 @@ fn initiate_sets_ready_at_121_slots_on() {
     let later = visible_slot(&mut runner);
     assert_eq!(later, now + 30);
     initiate(&mut runner, U, 7, 5).expect_committed();
-    assert_eq!(ready_at(&mut runner, 5), Some(later + 121));
+    assert_eq!(ready_at(&mut runner, 5), Some(later + 241));
 }
 
 #[cfg(feature = "native")]
@@ -103,7 +103,7 @@ fn initiate_and_withdraw_emit_events() {
             sequencer: addr(SEQ)
         }]
     );
-    runner.advance_blocks(121);
+    runner.advance_blocks(241);
     let result = withdraw(&mut runner, SEQ, 7, 0).expect_committed();
     assert_eq!(
         result.events_of::<Event<S>>(),
@@ -173,11 +173,11 @@ fn withdraw_waits_for_the_delay() {
     let mut runner = runner();
     let now = visible_slot(&mut runner);
     initiate(&mut runner, SEQ, 7, 0).expect_committed();
-    let ready = now + 121;
+    let ready = now + 241;
 
-    // Straight away, then 119 and 120 slots after initiating (the last is one before ready, the
-    // delay being 121 visible slots): rejected, naming `ready_at`.
-    for blocks in [0, 119, 1] {
+    // Straight away, then 239 and 240 slots after initiating (the last is one before ready, the
+    // delay being 241 visible slots): rejected, naming `ready_at`.
+    for blocks in [0, 239, 1] {
         runner.advance_blocks(blocks);
         assert_rejected(
             &withdraw(&mut runner, SEQ, 7, 0),
@@ -211,7 +211,7 @@ fn withdraw_pays_the_stake_and_deletes_the_entry() {
     )
     .expect_committed();
     initiate(&mut runner, U, 7, 5).expect_committed();
-    runner.advance_blocks(121);
+    runner.advance_blocks(241);
     withdraw(&mut runner, U, 7, 5).expect_committed();
     assert_eq!(known(&mut runner, 5), None);
     assert_eq!(balance(&mut runner, user(U)), 10_000);
@@ -238,7 +238,7 @@ fn withdraw_pays_the_stake_and_deletes_the_entry() {
 fn a_withdrawn_preferred_sequencer_is_no_longer_preferred() {
     let mut runner = runner();
     initiate(&mut runner, SEQ, 7, 0).expect_committed();
-    runner.advance_blocks(121);
+    runner.advance_blocks(241);
     withdraw(&mut runner, SEQ, 7, 0).expect_committed();
     runner.query(|rt, state| {
         assert_eq!(
@@ -258,7 +258,7 @@ fn withdraw_without_a_pending_withdrawal_or_by_another_sender_is_rejected() {
         },
     );
     initiate(&mut runner, SEQ, 7, 0).expect_committed();
-    runner.advance_blocks(121);
+    runner.advance_blocks(241);
     assert_rejected(
         &withdraw(&mut runner, U, 7, 0),
         SequencerRegistryError::SenderMismatch {
@@ -295,7 +295,7 @@ fn a_preferred_sequencer_with_a_pending_withdrawal_is_not_preferred() {
     assert_eq!(preferred(&mut runner), Some(da(0)));
     initiate(&mut runner, SEQ, 7, 0).expect_committed();
     assert_eq!(preferred(&mut runner), None);
-    runner.advance_blocks(121);
+    runner.advance_blocks(241);
     assert_eq!(preferred(&mut runner), None);
     // A deposit cancels the withdrawal.
     call(
@@ -311,7 +311,7 @@ fn a_preferred_sequencer_with_a_pending_withdrawal_is_not_preferred() {
     assert_eq!(preferred(&mut runner), Some(da(0)));
     // After `Withdraw` too.
     initiate(&mut runner, SEQ, 7, 0).expect_committed();
-    runner.advance_blocks(121);
+    runner.advance_blocks(241);
     withdraw(&mut runner, SEQ, 7, 0).expect_committed();
     assert_eq!(preferred(&mut runner), None);
 }
@@ -332,25 +332,35 @@ fn another_sequencers_pending_withdrawal_leaves_the_preferred_one() {
 fn a_preferred_sequencer_that_withdrew_and_registers_again_is_preferred_again() {
     let mut runner = runner();
     initiate(&mut runner, SEQ, 7, 0).expect_committed();
-    runner.advance_blocks(121);
+    runner.advance_blocks(241);
     withdraw(&mut runner, SEQ, 7, 0).expect_committed();
     assert_eq!(preferred(&mut runner), None);
     register(&mut runner, SEQ, 0, 600).expect_committed();
     assert_eq!(preferred(&mut runner), Some(da(0)));
 }
 
-/// Review finding 3 (S8): a slashed preferred sequencer that registers again is not preferred
-/// (the slash deleted the item).
+/// A slashed preferred sequencer is banned: it cannot register its DA address again (so it cannot
+/// be preferred again), and the refusal writes nothing.
 #[test]
-fn a_slashed_preferred_sequencer_that_registers_again_is_not_preferred() {
+fn a_slashed_sequencer_cannot_register_again() {
     let mut runner = runner();
     runner
         .transact(|rt, state| rt.sequencer_registry.slash_sequencer(&da(0), state))
         .unwrap();
-    // `SEQ` has 500 left after the burned bond: exactly the minimum.
-    register(&mut runner, SEQ, 0, MINIMUM_BOND).expect_committed();
-    assert_eq!(known(&mut runner, 0), Some(active(addr(SEQ), MINIMUM_BOND)));
+    let (balance_before, held_before) = (balance(&mut runner, user(SEQ)), held(&mut runner));
+    let result = register(&mut runner, SEQ, 0, MINIMUM_BOND);
+    assert_rejected(
+        &result,
+        SequencerRegistryError::Slashed {
+            da_address: da(0).to_string(),
+        },
+    );
+    assert_eq!(known(&mut runner, 0), None);
+    assert_eq!(balance(&mut runner, user(SEQ)), balance_before);
+    assert_eq!(held(&mut runner), held_before);
     assert_eq!(preferred(&mut runner), None);
+    // The ban is on the DA address: the owner may register another one.
+    register(&mut runner, SEQ, 6, MINIMUM_BOND).expect_committed();
 }
 
 /// The own-batch guard is on the DA address of the blob, not on the owner (WA finding C1-F3;

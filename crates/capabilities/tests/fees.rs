@@ -1970,17 +1970,19 @@ fn a_slashed_sequencers_escrow_is_owed_to_a_burn() {
     });
     let supply0 = supply(&mut runner, None);
     let registry0 = bal(&mut runner, registry_account(), None);
-    assert_eq!(owed_burn(&mut runner), 0);
+    // The slashed stake (the genesis 1000 less the 700 bonded) is owed to a burn already.
+    let slashed = owed_burn(&mut runner);
+    assert_eq!(slashed, 300);
     // 700 and no reward, less 10 of penalties: 690 are taken in, 10 stay.
     return_escrow(&mut runner, 700, 0, 10).unwrap();
     assert_eq!(supply(&mut runner, None), supply0);
     assert_eq!(bal(&mut runner, bank_account(), None), 10);
     assert_eq!(bal(&mut runner, registry_account(), None), registry0 + 690);
-    assert_eq!(owed_burn(&mut runner), 690);
+    assert_eq!(owed_burn(&mut runner), slashed + 690);
     assert_supply_is_the_sum(&mut runner);
     // It adds up.
     return_escrow(&mut runner, 10, 0, 0).unwrap();
-    assert_eq!(owed_burn(&mut runner), 700);
+    assert_eq!(owed_burn(&mut runner), slashed + 700);
     assert_eq!(bal(&mut runner, registry_account(), None), registry0 + 700);
 
     // The bank's account cannot pay either: an error, nothing written.
@@ -1991,7 +1993,7 @@ fn a_slashed_sequencers_escrow_is_owed_to_a_burn() {
         FeeEnforcerError::SequencerRegistry(_)
     ));
     assert_eq!(snapshot(&mut runner, &[]), before);
-    assert_eq!(owed_burn(&mut runner), 700);
+    assert_eq!(owed_burn(&mut runner), slashed + 700);
 }
 
 /// S13 review V1: the end of a batch writes the same user state whether its sequencer is

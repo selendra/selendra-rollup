@@ -7,7 +7,7 @@
 //! `test_reward_sequencer_registry`, `test_penalize_sequencer`,
 //! `test_authentication_out_of_gas_error`): Phase 8's (`docs/provenance.md`). The module-level
 //! parts are tested here with the functions called directly: `add_to_stake_adds_to_the_stake`
-//! (the reward), `slash_burns_the_stake` (the penalty), and for cc4758a's rewards of slashed
+//! (the reward), `slash_moves_the_stake_to_owed_burn` (the penalty), and for cc4758a's rewards of slashed
 //! sequencers `add_to_stake_for_a_slashed_sequencer_is_an_error`, and for what Phase 8 burns later
 //! `absorb_unregistered_escrow_takes_what_add_to_stake_takes`. In-crate (`tests.rs`): the
 //! stake overflows, which need state no call can reach.
@@ -35,8 +35,8 @@ fn with_u() -> Runner {
 }
 
 /// What the capability functions may change: the stakes of `da(0)` and `da(5)`, the SEL of the
-/// registry's account, `V`, the bank's module account, the supply, the escrow of `holder(1)` and
-/// `holder(2)`, and the preferred sequencer.
+/// registry's account, `V`, the bank's module account, the supply, `owed_burn`, the escrow of
+/// `holder(1)` and `holder(2)`, and the preferred sequencer.
 #[derive(Debug, PartialEq, Eq)]
 struct Snapshot {
     stakes: [Option<u128>; 2],
@@ -44,6 +44,7 @@ struct Snapshot {
     v: u128,
     bank_account: u128,
     supply: u128,
+    owed_burn: u128,
     escrow: [Option<u128>; 2],
     preferred: Option<Da>,
 }
@@ -72,6 +73,7 @@ fn snapshot(rt: &Rt<S>, state: &mut WorkingSet<S>) -> Snapshot {
             .unwrap()
             .unwrap()
             .get(),
+        owed_burn: registry.owed_burn(state).unwrap().get(),
         escrow: [1, 2].map(|byte| {
             registry
                 .escrowed(&holder(byte), state)
@@ -746,11 +748,10 @@ fn absorb_unregistered_escrow_errors_write_nothing() {
 // -------------------------------------------------------------------------------------------
 // slash_sequencer
 
-/// P6-18: the slashed stake is burned: the supply falls by the stake, the registry's account
-/// keeps only what is still owed (the other stakes), and the bank's module account ends where it
-/// began. Fails without the burn: the supply and the registry's account would keep the 600.
+/// The slashed stake is owed to a burn: no SEL moves and nothing is burned at once (the registry's
+/// account and the supply stay), the preferred sequencer is cleared if it is this one.
 #[test]
-fn slash_burns_the_stake() {
+fn slash_moves_the_stake_to_owed_burn() {
     let mut runner = with_u();
     let before = snap(&mut runner);
     assert_eq!(before.registry, GENESIS_BOND + 600);
@@ -758,8 +759,9 @@ fn slash_burns_the_stake() {
         .transact(|rt, state| rt.sequencer_registry.slash_sequencer(&da(5), state))
         .unwrap();
     let after = snap(&mut runner);
-    assert_eq!(after.supply, before.supply - 600);
-    assert_eq!(after.registry, GENESIS_BOND);
+    assert_eq!(after.supply, before.supply);
+    assert_eq!(after.registry, before.registry);
+    assert_eq!(after.owed_burn, 600);
     assert_eq!(after.bank_account, 0);
     assert_eq!(after.stakes, [Some(GENESIS_BOND), None]);
     // The preferred sequencer is not this one.
@@ -773,8 +775,9 @@ fn slash_burns_the_stake() {
         .transact(|rt, state| rt.sequencer_registry.slash_sequencer(&da(0), state))
         .unwrap();
     let after = snap(&mut runner);
-    assert_eq!(after.supply, before.supply - 600 - GENESIS_BOND);
-    assert_eq!(after.registry, 0);
+    assert_eq!(after.supply, before.supply);
+    assert_eq!(after.registry, before.registry);
+    assert_eq!(after.owed_burn, 600 + GENESIS_BOND);
     assert_eq!(after.bank_account, 0);
     assert_eq!(after.stakes, [None, None]);
     assert_eq!(after.preferred, None);
@@ -786,7 +789,7 @@ fn slash_burns_the_stake() {
     });
 }
 
-/// Money the bank's module account already holds (reserved fees) is not burned with the stake.
+/// Money the bank's module account already holds (reserved fees) is not touched by a slash.
 #[test]
 fn slash_leaves_the_bank_accounts_other_balance() {
     let mut runner = with_u();
@@ -808,7 +811,7 @@ fn slash_leaves_the_bank_accounts_other_balance() {
         .unwrap();
     let after = snap(&mut runner);
     assert_eq!(after.bank_account, 40);
-    assert_eq!(after.supply, before.supply - 600);
+    assert_eq!(after.supply, before.supply);
 }
 
 /// A sequencer with a pending withdrawal is slashed too, and the escrow of its deferred blobs is
@@ -828,9 +831,10 @@ fn slash_applies_to_a_pending_withdrawal_and_leaves_the_escrow() {
         .transact(|rt, state| rt.sequencer_registry.slash_sequencer(&da(5), state))
         .unwrap();
     let after = snap(&mut runner);
-    // The stake (400) was burned; the escrow (200) is still there and still held.
-    assert_eq!(after.supply, before.supply - 400);
-    assert_eq!(after.registry, before.registry - 400);
+    // The stake (400) is owed to a burn; the escrow (200) is still there and still held.
+    assert_eq!(after.supply, before.supply);
+    assert_eq!(after.registry, before.registry);
+    assert_eq!(after.owed_burn, 400);
     assert_eq!(after.escrow, [Some(200), None]);
     assert_eq!(after.stakes[1], None);
     // The blob's settlement still works.
@@ -840,7 +844,7 @@ fn slash_applies_to_a_pending_withdrawal_and_leaves_the_escrow() {
                 .refund_all_reserved_gas(&holder(1), user(V), state)
         })
         .unwrap();
-    assert_eq!(snap(&mut runner).registry, GENESIS_BOND);
+    assert_eq!(snap(&mut runner).registry, GENESIS_BOND + 400);
 }
 
 #[test]
@@ -852,14 +856,13 @@ fn slash_of_an_unknown_sequencer_is_an_error() {
 }
 
 // -------------------------------------------------------------------------------------------
-// burn_part_of_the_stake
+// charge_stake_to_owed_burn
 
-/// Review finding 6 (S8): the stake, the registry's account and the SEL supply fall by exactly
-/// `amount`; the bank's module account ends where it began, other stakes are untouched, and the
-/// registry's account still holds the sum of the stakes and the escrow. Fails without the burn
-/// (a payment to the registry's account instead): the registry's balance and supply would stay.
+/// The stake falls and `owed_burn` rises by exactly `amount`: no SEL moves, other stakes and the
+/// escrow are untouched, and the registry's account still holds the stakes, the escrow and
+/// `owed_burn`.
 #[test]
-fn burn_part_of_the_stake_burns_exactly_the_amount() {
+fn charge_stake_to_owed_burn_moves_exactly_the_amount() {
     let mut runner = with_u();
     runner
         .transact(|rt, state| {
@@ -871,37 +874,39 @@ fn burn_part_of_the_stake_burns_exactly_the_amount() {
     runner
         .transact(|rt, state| {
             rt.sequencer_registry
-                .burn_part_of_the_stake(&da(5), amount(150), state)
+                .charge_stake_to_owed_burn(&da(5), amount(150), state)
         })
         .unwrap();
     let after = snap(&mut runner);
     assert_eq!(after.stakes, [Some(GENESIS_BOND), Some(350)]);
-    assert_eq!(after.registry, before.registry - 150);
-    assert_eq!(after.supply, before.supply - 150);
+    assert_eq!(after.owed_burn, 150);
+    assert_eq!(after.registry, before.registry);
+    assert_eq!(after.supply, before.supply);
     assert_eq!(after.bank_account, before.bank_account);
     assert_eq!(after.escrow, [Some(100), None]);
     assert_eq!(after.preferred, Some(da(0)));
-    // The registry's account holds the stakes and the escrow, exactly.
-    assert_eq!(after.registry, GENESIS_BOND + 350 + 100);
-    // The whole remaining stake, down to zero, may be burned.
+    assert_eq!(after.registry, GENESIS_BOND + 350 + 100 + 150);
+    // The whole remaining stake, down to zero, may be charged; it adds up.
     runner
         .transact(|rt, state| {
             rt.sequencer_registry
-                .burn_part_of_the_stake(&da(5), amount(350), state)
+                .charge_stake_to_owed_burn(&da(5), amount(350), state)
         })
         .unwrap();
-    assert_eq!(snap(&mut runner).stakes[1], Some(0));
+    let after = snap(&mut runner);
+    assert_eq!(after.stakes[1], Some(0));
+    assert_eq!(after.owed_burn, 500);
 }
 
 /// Review finding 6 (S8): `amount` 0 succeeds and changes nothing (as `remove_part_of_the_stake`).
 #[test]
-fn burn_part_of_the_stake_of_zero_changes_nothing() {
+fn charge_stake_to_owed_burn_of_zero_changes_nothing() {
     let mut runner = with_u();
     let before = snap(&mut runner);
     runner
         .transact(|rt, state| {
             rt.sequencer_registry
-                .burn_part_of_the_stake(&da(5), amount(0), state)
+                .charge_stake_to_owed_burn(&da(5), amount(0), state)
         })
         .unwrap();
     assert_eq!(snap(&mut runner), before);
@@ -910,11 +915,11 @@ fn burn_part_of_the_stake_of_zero_changes_nothing() {
 /// Review finding 6 (S8): an unknown sequencer, a pending withdrawal and a stake below the amount
 /// are errors that write nothing.
 #[test]
-fn burn_part_of_the_stake_errors_write_nothing() {
+fn charge_stake_to_owed_burn_errors_write_nothing() {
     let mut runner = with_u();
     fails_cleanly(&mut runner, not_registered(9), |rt, state| {
         rt.sequencer_registry
-            .burn_part_of_the_stake(&da(9), amount(1), state)
+            .charge_stake_to_owed_burn(&da(9), amount(1), state)
     });
     fails_cleanly(
         &mut runner,
@@ -925,7 +930,7 @@ fn burn_part_of_the_stake_errors_write_nothing() {
         },
         |rt, state| {
             rt.sequencer_registry
-                .burn_part_of_the_stake(&da(5), amount(601), state)
+                .charge_stake_to_owed_burn(&da(5), amount(601), state)
         },
     );
     start_withdrawal(&mut runner, 5);
@@ -936,7 +941,7 @@ fn burn_part_of_the_stake_errors_write_nothing() {
         },
         |rt, state| {
             rt.sequencer_registry
-                .burn_part_of_the_stake(&da(5), amount(1), state)
+                .charge_stake_to_owed_burn(&da(5), amount(1), state)
         },
     );
 }
@@ -945,13 +950,12 @@ fn burn_part_of_the_stake_errors_write_nothing() {
 // The supply invariant
 
 /// Over a sequence of calls and capability functions the SEL adds up: the balances of every
-/// holder sum to the supply (less what slashing burned), and the registry's account holds exactly
+/// holder sum to the supply (which nothing here changes), and the registry's account holds exactly
 /// the stakes, the escrow and `owed_burn`.
 #[test]
 fn the_registry_account_matches_the_stakes_and_the_escrow() {
     let mut runner = runner();
-    let mut burned = 0;
-    let check = |runner: &mut Runner, burned: u128| {
+    let check = |runner: &mut Runner| {
         let (registry, stakes, escrow, owed, total, supply_now) = runner.query(|rt, state| {
             let registry = &rt.sequencer_registry;
             let stakes: u128 = [0, 5, 6]
@@ -994,14 +998,14 @@ fn the_registry_account_matches_the_stakes_and_the_escrow() {
         });
         assert_eq!(registry, stakes + escrow + owed, "the registry's account");
         assert_eq!(total, supply_now, "the balances sum to the supply");
-        assert_eq!(supply_now, SUPPLY - burned, "only slashing burns");
+        assert_eq!(supply_now, SUPPLY, "nothing burns here");
     };
-    check(&mut runner, burned);
+    check(&mut runner);
 
     register(&mut runner, U, 5, 600).expect_committed();
-    check(&mut runner, burned);
+    check(&mut runner);
     register(&mut runner, V, 6, 700).expect_committed();
-    check(&mut runner, burned);
+    check(&mut runner);
     call(
         &mut runner,
         U,
@@ -1012,7 +1016,7 @@ fn the_registry_account_matches_the_stakes_and_the_escrow() {
         },
     )
     .expect_committed();
-    check(&mut runner, burned);
+    check(&mut runner);
     runner
         .transact(|rt, state| {
             rt.sequencer_registry.reserve_part_of_the_stake(
@@ -1031,7 +1035,7 @@ fn the_registry_account_matches_the_stakes_and_the_escrow() {
                 .reserve_part_of_the_stake(&da(0), amount(10), holder(3), state)
         })
         .unwrap();
-    check(&mut runner, burned);
+    check(&mut runner);
     runner
         .transact(|rt, state| {
             rt.sequencer_registry.retrieve_funds_from_escrow(
@@ -1043,21 +1047,21 @@ fn the_registry_account_matches_the_stakes_and_the_escrow() {
             )
         })
         .unwrap();
-    check(&mut runner, burned);
+    check(&mut runner);
     runner
         .transact(|rt, state| {
             rt.sequencer_registry
                 .refund_all_reserved_gas(&holder(2), user(V), state)
         })
         .unwrap();
-    check(&mut runner, burned);
+    check(&mut runner);
     runner
         .transact(|rt, state| {
             rt.sequencer_registry
                 .absorb_unregistered_escrow(amount(35), user(U), state)
         })
         .unwrap();
-    check(&mut runner, burned);
+    check(&mut runner);
     runner
         .transact(|rt, state| {
             rt.sequencer_registry
@@ -1069,7 +1073,7 @@ fn the_registry_account_matches_the_stakes_and_the_escrow() {
                 })
         })
         .unwrap();
-    check(&mut runner, burned);
+    check(&mut runner);
     // `da(6)` leaves; `da(5)` is slashed with an escrow entry (holder 3 is `da(0)`'s).
     call(
         &mut runner,
@@ -1078,7 +1082,7 @@ fn the_registry_account_matches_the_stakes_and_the_escrow() {
         selendra_sequencer_registry::CallMessage::InitiateWithdrawal { da_address: da(6) },
     )
     .expect_committed();
-    runner.advance_blocks(121);
+    runner.advance_blocks(241);
     call(
         &mut runner,
         V,
@@ -1086,18 +1090,16 @@ fn the_registry_account_matches_the_stakes_and_the_escrow() {
         selendra_sequencer_registry::CallMessage::Withdraw { da_address: da(6) },
     )
     .expect_committed();
-    check(&mut runner, burned);
-    let slashed_stake = stake(&mut runner, 5).unwrap();
+    check(&mut runner);
     runner
         .transact(|rt, state| rt.sequencer_registry.slash_sequencer(&da(5), state))
         .unwrap();
-    burned += slashed_stake;
-    check(&mut runner, burned);
+    check(&mut runner);
     runner
         .transact(|rt, state| {
             rt.sequencer_registry
                 .refund_all_reserved_gas(&holder(3), user(SEQ), state)
         })
         .unwrap();
-    check(&mut runner, burned);
+    check(&mut runner);
 }

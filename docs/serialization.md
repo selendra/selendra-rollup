@@ -701,6 +701,18 @@ commitment) and the guest decodes them. Every public borsh type is a consensus t
   added 1 to a `u64` and overflowed at `u64::MAX`). `MockBlob::new_with_hash` hashes the data
   as `SHA-256(SHA-256(data))`.
 
+## Blob formats
+
+What a DA blob holds, borsh, the whole blob with no trailing bytes. A blob's id is the DA blob
+hash (P8-08). The preferred sequencer's format, with its sequence number, visible increase and
+timestamp, comes with Phase 8 S7.
+
+| Namespace | Sender | Contents |
+|---|---|---|
+| batch | a registered, active sequencer | `Vec<FullyBakedTx>` |
+| batch | anyone else (an emergency registration) | one `FullyBakedTx`, the blob at most 1_000 bytes |
+| proof | a registered, active sequencer | `Vec<u8>` |
+
 ## Module system types
 
 `selendra-modules-api` (Phase 5). Every public borsh type is a consensus type (`Amount`,
@@ -736,6 +748,10 @@ registry's `AllowedSequencer<S>`), and a spec's `Gas` and `Address`, a module's 
   (upstream accepted any: 16 strings per id).
 - **Gas arithmetic** is checked per dimension; an overflow is an error or `None`, never a wrap,
   a saturation or a panic. A gas value in tokens is `Σ gas[i] · price[i]` (`checked_value`).
+- **`MAX_SEQUENCER_EXEC_GAS_PER_TX`** = `[1_000_000_000, 1_000_000_000]`: the most pre-execution
+  gas a sequencer pays for one transaction that fails before it pays for itself. Blob selection
+  escrows it per transaction; the pre-execution meter is to be capped at it. Upstream's value,
+  which Phase 12 calibrates.
 - **Gas meters** change only through atomic charges: a refused charge changes nothing (upstream's
   slot meter reduced the preferred sequencer's budget before checking the slot's), and their
   fields are private. A transaction meter keeps `remaining + used == initial` and the value of
@@ -829,7 +845,7 @@ module crate pins its row (`test_utils::assert_module_layout`).
 | 11 | `fee_tokens` | `selendra-fee-tokens` | 6 |
 | 12 | `fee_sponsor` | `selendra-fee-sponsor` | 6 |
 | 13 | `chain_state` | `selendra-chain-state` | 8 |
-| 14 | `blob_storage` | reserved | 8 |
+| 14 | `blob_storage` | `selendra-blob-storage` | 8 |
 | 15 | `evm` | `selendra-evm` | 7 |
 | 16 | `sequencing_params` | reserved | 11 |
 | 17 | `timelock` | reserved | later |
@@ -1640,10 +1656,11 @@ bank account, `TokenHolder::Module(<the module's id>)`.
 | Item | Name | Namespace | Key → value |
 |---|---|---|---|
 | 0 | `known_sequencers` | kernel | DA address → `KnownSequencer` |
-| 1 | `preferred_sequencer` | user | the preferred DA address (genesis sets it, a slash clears it) |
+| 1 | `preferred_sequencer` | kernel | the preferred DA address (genesis sets it, a slash clears it; no call writes it) |
 | 2 | `minimum_bond` | user | `Amount` |
 | 3 | `escrow` | kernel | `DerivedHolder` → `Amount`: how much of the registry's SEL is escrowed for each holder (a deferred blob's reserved stake) |
-| 4 | `owed_burn` | kernel | `Amount` (borsh `u128` LE; missing is zero): SEL in the registry's account that waits for a burn (the escrow of a batch whose sequencer was slashed meanwhile; Phase 8 burns it) |
+| 4 | `owed_burn` | kernel | `Amount` (borsh `u128` LE; missing is zero): SEL in the registry's account that waits for a burn (slashed stakes, blob decoding charges, and the escrow of a batch whose sequencer was slashed meanwhile; Phase 8 burns it) |
+| 5 | `slashed` | kernel | DA address → nothing (the value is empty): the slashed DA addresses, which cannot register again |
 
 The key of item 0 is the DA layer's address type (the mock's: 32 bytes; JSON `"0x…"`). Phase 9:
 the DA layer's address type must be the canonical form the layer reports as a blob's sender.
@@ -1676,15 +1693,16 @@ borsh: the tag, the 32-byte DA address, then (calls 0 and 1) the amount (`u128` 
   rollup-address or credential uniqueness (one rollup address may own several DA registrations,
   as upstream). With the binding, a DA address is registered only by the holder of its DA key, so
   no ed25519 prime-order check is needed (the mixed-order note on `Ed25519PublicKey`).
-- **Order of checks.** `Register`: the binding, not registered yet (`already_registered`), the
+- **Order of checks.** `Register`: the binding, never slashed (`slashed`), not registered yet
+  (`already_registered`), the
   minimum bond set (`minimum_bond_unset`) and `amount ≥ minimum_bond` (`bond_too_small`), then
   the transfer, then the write. `Deposit`, `InitiateWithdrawal`, `Withdraw`: registered
   (`not_registered`), the sender is the registered rollup address (`sender_mismatch`), then the
   call's own checks, the transfer, the write. `Deposit` re-activates a pending withdrawal
   (`balance_overflow` if the stake would pass `u128::MAX`). `InitiateWithdrawal` not in a batch of
   the sequencer's own DA address (`cannot_withdraw_during_own_batch`), only when active
-  (`withdrawal_already_pending`): `ready_at = current visible slot + 121`
-  (`DEFERRED_SLOTS_COUNT = 120`, plus one; Phase 8's blob storage uses the same constant;
+  (`withdrawal_already_pending`): `ready_at = current visible slot + 241`
+  (`DEFERRED_SLOTS_COUNT = 240`, plus one; Phase 8's blob storage uses the same constant;
   `slot_overflow` if the sum passes `u64::MAX`, upstream panicked). `Withdraw` needs a pending
   withdrawal (`no_pending_withdrawal`) and `ready_at ≤` the current visible slot
   (`withdrawal_not_ready`, with `ready_at`), pays the stake to the sender **first**, then deletes
@@ -1704,7 +1722,7 @@ borsh: the tag, the 32-byte DA address, then (calls 0 and 1) the amount (`u128` 
   minimum after registering, so the genesis sequencer skipped it). `minimum_bond` must be at least
   1 (`minimum_bond_zero`, checked first: with 0, `Register { amount: 0 }` would make an active
   sequencer with no stake).
-- **Errors**: `{"error_code": "da_address_not_sender" | "already_registered" |
+- **Errors**: `{"error_code": "da_address_not_sender" | "slashed" | "owed_burn_overflow" | "already_registered" |
   "minimum_bond_unset" | "minimum_bond_zero" | "bond_too_small" | "not_registered" |
   "sender_mismatch" | "balance_overflow" | "cannot_withdraw_during_own_batch" |
   "withdrawal_already_pending" | "no_pending_withdrawal" | "withdrawal_not_ready" |
@@ -1720,9 +1738,9 @@ short included): `is_sender_allowed(da)` (known and active), `is_sender_known`, 
 `None` from `InitiateWithdrawal` on; `Withdraw` leaves the stored item, so registering the same DA
 address again makes it preferred again, as upstream, and a slash deletes it), `escrowed`,
 `minimum_bond`; `remove_part_of_the_stake(da, amount, beneficiary)` (stake down, SEL to the
-beneficiary); `burn_part_of_the_stake(da, amount)` (stake down, the SEL burned as in a slash, for
-Phase 8's blob decoding cost: upstream paid it to the registry's own account, where it was stranded;
-no SEL is ever stranded there); `reserve_part_of_the_stake(da, amount, holder)` (stake down, escrow
+beneficiary); `charge_stake_to_owed_burn(da, amount)` (stake down, `owed_burn` up, kernel records only: blob
+storage's decoding cost, which upstream sent to the registry's own account, where it was
+stranded); `reserve_part_of_the_stake(da, amount, holder)` (stake down, escrow
 entry, no transfer; a holder with an entry is `escrow_holder_in_use`, upstream `assert!`ed);
 `retrieve_funds_from_escrow(holder, needed, recipient, beneficiary)` (`needed` to the beneficiary,
 the rest to the recipient, then the entry is deleted: P6-11);
@@ -1732,11 +1750,13 @@ pending withdrawal); `absorb_unregistered_escrow(amount, from)` (what `add_to_st
 sequencer that is no longer registered: the very same bank transfer from `from` to the registry's
 account, and `owed_burn` grows by `amount`; nothing is burned, so the user state does not depend
 on kernel state; `owed_burn_overflow` if the sum passes `u128::MAX`), `owed_burn()` (the read); `slash_sequencer(da)` (removes the sequencer, clears the preferred sequencer if
-it is this one, and **burns the stake**: SEL goes to the bank's module account and is burned there,
-so the supply falls and the account ends as it was; P6-18: upstream left it in the registry's
-account for good). The slashed sequencer's escrow entries are untouched: they belong to its deferred
-blobs. None of these accepts the registry's own account as payer or payee
-(`registry_account_as_holder`): the transfer would move nothing while the records changed.
+it is this one, moves the **stake to `owed_burn`** and records the DA address in `slashed`: kernel
+records only, no SEL moves and the supply stays, so user state does not depend on a slash the
+preferred sequencer has not seen; `owed_burn_overflow`, which the supply bound excludes, writes
+nothing; P6-18: upstream left the SEL in the registry's account for good). The slashed
+sequencer's escrow entries are untouched: they belong to its deferred blobs. None of these accepts
+the registry's own account as payer or payee (`registry_account_as_holder`): the transfer would
+move nothing while the records changed.
 
 ### `operator_incentives` (7)
 
@@ -2153,7 +2173,8 @@ milliseconds are rounded down, and `0` for a time before 1970.
   base fee is `next_base_fee` from the parent's `BlockGasInfo` (the first block's is
   `initial_base_fee_per_gas`, which `ChainInfo::base_fee_per_gas` also returns before the first
   block). Nothing decays it for DA slots, seconds or visible slots without
-  blocks. Only the current block's info is kept. After a validated genesis the parameters are
+  blocks. `next_base_fee_per_gas` computes the next block's base fee the same way before that
+  block begins, and writes nothing. Only the current block's info is kept. After a validated genesis the parameters are
   always there; if they were not, a block keeps its parent's limit and fee (a first block gets
   zero of both, so no transaction fits), and a missing initial fee is the parameters' floor.
 - **Visible state root**: `slot_roots[max(visible, 1)]`, so every block of a visible slot sees the
@@ -2170,6 +2191,39 @@ time (the block time replaces it), the operating mode (`operating_mode`), the pe
 history, the slot and height histories and `KernelWithSlotMapping`, the DA slot hash (no reader
 before Phase 13), the queries (archival and APIs), the delayed user-space state root, the genesis DA height (the node's config) and the state
 version (the version table).
+
+### `blob_storage` (14)
+
+`selendra-blob-storage`. Holds `sequencer_registry`, `chain_state` and `bank` (the escrow goes to
+the bank's module account), so a runtime lists them before it. No state items (Phase 8 S7 adds the
+deferred blobs'), no calls, no events, genesis `null`. It is the kernel's blob selection, in DA
+order for based sequencing, `select_blobs_in_da_order` (from `sov-blob-storage` d9bd0556a). The
+blob formats are in "Blob formats".
+
+It takes the batch namespace's blobs, then the proof namespace's, each in DA order. Per blob:
+
+1. **Size:** the blob's length must fit what is left of the slot's non-preferred bytes, else
+   `OutOfCapacity` (the blob is not read). `MAX_ALLOWED_DATA_SIZE_RETURNED_BY_BLOB_STORAGE` =
+   48 MiB (50_331_648); the preferred share is 9/10 (`PREFERRED_DATA_FRACTION`) and the rest,
+   5_033_172 bytes, is the others'. Only a selected blob takes its length from it.
+2. **A batch blob of a sender that may not sequence** (unknown, or withdrawing) is an emergency
+   registration: after `UNREGISTERED_BLOBS_PER_SLOT` = 5 of them,
+   `MaxAllowedUnregisteredBlobs`; above 1_000 bytes, `EmergencyRegistrationTooLarge` (it does not
+   count towards the five); undecodable, `InvalidSerialization`. Nobody is charged or slashed,
+   and nothing is escrowed.
+3. **A batch or proof blob of an active registered sequencer:** it is charged
+   `decode_per_byte · length · price` (stake to the registry's `owed_burn`), decoded (an
+   undecodable one slashes the sender), then `checks · MAX_SEQUENCER_EXEC_GAS_PER_TX · price` is
+   moved from its stake to the bank's module account, where the fee enforcer expects it
+   (`checks`: the batch's transaction count, or 1 for a proof). `price` is the base fee of the
+   next block (chain-state's `next_base_fee_per_gas`, as upstream's: selection runs before the
+   block begins, so `ChainInfo::base_fee_per_gas` would give the parent's). Every failure, a slash included, discards the blob
+   with `SenderInsufficientStake`: a product that overflows, a stake below the charge
+   (no slash) or below the escrow (the charge is kept).
+4. **A proof blob of any other sender:** `SenderInsufficientStake`.
+
+The only user state written is the escrow transfer of each selected blob of a registered
+sequencer: the charge and the slash are kernel records.
 
 ### EVM module (Phase 7 S3)
 

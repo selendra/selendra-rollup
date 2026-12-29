@@ -12,6 +12,7 @@ members = [
     "crates/modules-api",
     "crates/modules/accounts",
     "crates/modules/bank",
+    "crates/modules/blob-storage",
     "crates/modules/evm",
     "crates/modules/fee-params",
     "crates/modules/chain-state",
@@ -62,6 +63,7 @@ mem_forget = "deny"
 # Add `selendra-<name> = { path = "crates/<name>", default-features = false }` with each new crate.
 selendra-accounts = { path = "crates/modules/accounts", default-features = false }
 selendra-bank = { path = "crates/modules/bank", default-features = false }
+selendra-blob-storage = { path = "crates/modules/blob-storage", default-features = false }
 selendra-capabilities = { path = "crates/capabilities", default-features = false }
 selendra-db = { path = "crates/db", default-features = false }
 selendra-evm = { path = "crates/modules/evm", default-features = false }

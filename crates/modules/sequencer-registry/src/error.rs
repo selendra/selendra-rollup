@@ -27,6 +27,21 @@ pub enum SequencerRegistryError {
         /// The DA address of the blob's sender.
         blob_sender: String,
     },
+    /// The DA address was slashed: it is banned and never registers again.
+    #[error("{da_address} was slashed and cannot register again")]
+    Slashed {
+        /// The DA address.
+        da_address: String,
+    },
+    /// `owed_burn` would exceed `Amount::MAX`. It cannot: the registry's account holds it beside
+    /// the stakes, so the sum is at most the SEL supply.
+    #[error("adding {amount} to the {owed} owed to a burn would overflow")]
+    OwedBurnOverflow {
+        /// What is owed to a burn now.
+        owed: Amount,
+        /// The amount to add.
+        amount: Amount,
+    },
     /// The DA address is registered already.
     #[error("{da_address} is registered already, by {address}")]
     AlreadyRegistered {

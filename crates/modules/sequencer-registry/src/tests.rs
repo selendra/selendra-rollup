@@ -431,3 +431,44 @@ fn owed_burn_overflow_is_an_error() {
         assert_eq!(rt.sequencer_registry.owed_burn(state), Ok(Amount::MAX));
     });
 }
+
+/// The preferred sequencer is kernel state (a slash at blob selection clears it).
+#[test]
+fn the_preferred_sequencer_is_a_kernel_value() {
+    let registry = SequencerRegistry::<S>::default();
+    let _: &selendra_state::KernelStateValue<MockAddress> = &registry.preferred_sequencer;
+}
+
+/// A slash and a decoding charge that would overflow `owed_burn` are errors that write nothing:
+/// the sequencer keeps its stake and is not banned.
+#[test]
+fn a_slash_or_charge_that_overflows_owed_burn_writes_nothing() {
+    let mut runner = runner();
+    runner.query(|rt, state| {
+        let registry = &mut rt.sequencer_registry;
+        registry.owed_burn.set(&Amount::MAX, state).unwrap();
+        let overflow = |amount| {
+            Err(SequencerRegistryError::OwedBurnOverflow {
+                owed: Amount::MAX,
+                amount,
+            })
+        };
+        assert_eq!(
+            registry.slash_sequencer(&da(0), state),
+            overflow(Amount::new(1000))
+        );
+        assert_eq!(
+            registry.charge_stake_to_owed_burn(&da(0), Amount::new(1), state),
+            overflow(Amount::new(1))
+        );
+        assert_eq!(
+            registry.sender_balance(&da(0), state),
+            Ok(Some(Amount::new(1000)))
+        );
+        assert_eq!(registry.slashed.get(&da(0), state).unwrap(), None);
+        assert_eq!(
+            registry.preferred_sequencer.get(state).unwrap(),
+            Some(da(0))
+        );
+    });
+}

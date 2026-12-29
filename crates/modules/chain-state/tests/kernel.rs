@@ -217,6 +217,46 @@ fn base_fee_follows_the_parents_usage_and_the_params_at_the_height() {
     }
 }
 
+/// P8-37: the next block's base fee, read before it begins, is the one it then gets: after a
+/// full and an empty parent, with new parameters scheduled at its height, and with no parent.
+#[test]
+fn next_base_fee_is_the_fee_of_the_block_that_begins() {
+    let next_then_begin = |runner: &mut Runner| {
+        let next =
+            runner.with_kernel_state(|rt, state| rt.chain_state.next_base_fee_per_gas(state));
+        let info = begin(runner, block(0, None));
+        assert_eq!(*info.base_fee_per_gas(), next);
+        next
+    };
+    let mut runner = runner();
+    // A higher floor from the fourth block.
+    runner
+        .call_module::<FeeParamsModule<S>>(
+            CallMessage::SetFeeParams {
+                params: other_params(),
+                activate_at: RollupHeight::new(4),
+            },
+            &context(addr(A)),
+        )
+        .expect_committed();
+
+    // No parent.
+    let first = next_then_begin(&mut runner);
+    assert_eq!(first, price(INITIAL_BASE_FEE));
+    // After a full block.
+    end(&mut runner, 100_000_000_000);
+    let second = next_then_begin(&mut runner);
+    assert_ne!(second, first);
+    // After an empty one.
+    end(&mut runner, 0);
+    let third = next_then_begin(&mut runner);
+    assert_ne!(third, second);
+    // At the activation height.
+    end(&mut runner, 50_000_000_000);
+    let fourth = next_then_begin(&mut runner);
+    assert_eq!(fourth, other_params().min_base_fee_per_gas());
+}
+
 /// DA slots without rollup blocks do not decay the base fee.
 #[test]
 fn no_decay_over_empty_slots() {

@@ -1,0 +1,67 @@
+[package]
+name = "selendra-blob-storage"
+description = "Selendra's blob_storage module: which DA blobs of a slot run, in what order, with their decoding, penalties and pre-execution escrow."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+# Holds the bank for its module account, where the pre-execution escrow goes.
+selendra-bank = { workspace = true }
+# A batch is `borsh Vec<FullyBakedTx>`, a proof `borsh Vec<u8>`.
+borsh = { workspace = true }
+# The price of the escrow and of the decoding charge: the module holds `chain_state`.
+selendra-chain-state = { workspace = true }
+# The DA blob (`BlobReaderTrait`), the discard reasons.
+selendra-interface = { workspace = true }
+selendra-modules-api = { workspace = true }
+# Senders, stake, charges and slashing: the module holds `sequencer_registry`.
+selendra-sequencer-registry = { workspace = true }
+
+# The self dev-dependency turns on `test-utils` only, never `native`: the tests also build and run
+# in the guest configuration (`make guest`).
+[dev-dependencies]
+selendra-blob-storage = { path = ".", features = ["test-utils"] }
+# The test runtime's fee parameters and governance.
+selendra-fee-params = { workspace = true }
+selendra-governance = { workspace = true }
+# The mock DA blobs and addresses, the mock code commitments.
+selendra-mock-da = { workspace = true }
+selendra-mock-zkvm = { workspace = true }
+# The state root's namespaces.
+selendra-state = { workspace = true }
+# Selection over random blobs.
+proptest = { workspace = true }
+# `BlobReaderTrait` requires serde of the test blob.
+serde = { workspace = true }
+
+[features]
+default = []
+# Node-only code (never in the zk guest): blob selection reads the whole blob itself.
+native = [
+    "selendra-interface/native",
+    "selendra-modules-api/native",
+    "selendra-bank/native",
+    "selendra-chain-state/native",
+    "selendra-sequencer-registry/native",
+]
+# `arbitrary::Arbitrary` for the types of this crate's dependencies.
+arbitrary = [
+    "selendra-modules-api/arbitrary",
+    "selendra-bank/arbitrary",
+    "selendra-chain-state/arbitrary",
+    "selendra-sequencer-registry/arbitrary",
+]
+# Test support. Never in a node or guest build.
+test-utils = [
+    "selendra-modules-api/test-utils",
+    "selendra-bank/test-utils",
+    "selendra-chain-state/test-utils",
+    "selendra-sequencer-registry/test-utils",
+]
+
+[lints]
+workspace = true

@@ -33,5 +33,7 @@ pub use metered_reader::MeteredReader;
 pub use metered_utils::{MeteredBorshDeserialize, MeteredBorshDeserializeError, MeteredHasher};
 pub use meters::{BasicGasMeter, GasInfo, SlotGasMeter, UnlimitedGasMeter};
 pub use price::GasPrice;
-pub use traits::{Fraction, GAS_DIMENSIONS, Gas, GasArray, PREFERRED_DATA_FRACTION};
+pub use traits::{
+    Fraction, GAS_DIMENSIONS, Gas, GasArray, MAX_SEQUENCER_EXEC_GAS_PER_TX, PREFERRED_DATA_FRACTION,
+};
 pub use unit::GasUnit;

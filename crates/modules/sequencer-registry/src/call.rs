@@ -36,7 +36,8 @@ use crate::{
 pub enum CallMessage<S: Spec> {
     /// Registers a sequencer: bonds `amount` SEL of the sender's, who becomes the sequencer's
     /// rollup address. `da_address` must be the DA address of the blob that carries this call
-    /// (P6-17), `amount` at least the minimum bond, and the DA address not registered yet.
+    /// (P6-17), `amount` at least the minimum bond, and the DA address not registered yet and
+    /// never slashed.
     Register {
         /// The DA address of the sequencer.
         da_address: DaAddress<S>,
@@ -84,6 +85,16 @@ impl<S: Spec> SequencerRegistry<S> {
             return Err(SequencerRegistryError::DaAddressNotSender {
                 da_address: da_address.to_string(),
                 blob_sender: context.sequencer_da_address().to_string(),
+            });
+        }
+        if self
+            .slashed
+            .get(da_address, state)
+            .map_err(SequencerRegistryError::state)?
+            .is_some()
+        {
+            return Err(SequencerRegistryError::Slashed {
+                da_address: da_address.to_string(),
             });
         }
         if let Some(existing) = self.known_sequencer(da_address, state)? {
