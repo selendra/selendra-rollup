@@ -11,6 +11,10 @@
 //!   fee token and settles it (the refund, the burn, the operator's or provers' share, the
 //!   treasury, the tip).
 //!
+//! - [`SelendraCapabilities`]: every capability of a runtime over its modules: the two above, the
+//!   sequencer registry's preferred sequencer, and proof processing, which refuses every proof
+//!   until Phase 8 S11.
+//!
 //! This is a consensus library like the module crates, but not a module: it has no state and no
 //! discriminant.
 //!
@@ -25,6 +29,8 @@
 
 mod authorizer;
 mod fees;
+mod standard;
 
 pub use authorizer::AccountsAuthorizer;
 pub use fees::{FeeEnforcer, FeeEnforcerError};
+pub use standard::SelendraCapabilities;

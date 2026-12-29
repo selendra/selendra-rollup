@@ -79,9 +79,8 @@ impl<T> Guard<T> {
 ///
 /// Take great care when overriding a capability: some are coupled with others (the gas
 /// enforcer and the sequencer's pay move the same escrow), and a non-standard implementation
-/// can break them in subtle ways. Phase 8 provides the standard capabilities
-/// (TODO.md, Phase 8: "Standard capabilities struct"), over Phase 6's bank, sequencer registry
-/// and prover incentives modules.
+/// can break them in subtle ways. The standard capabilities, over the real modules, are
+/// `selendra-capabilities`' `SelendraCapabilities`.
 pub trait HasCapabilities<S: Spec> {
     /// The type implementing every capability.
     type Capabilities<'a>: GasEnforcer<S>

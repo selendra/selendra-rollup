@@ -5,7 +5,7 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use selendra_interface::da::DaSpec;
 use serde::{Deserialize, Serialize};
 
-use crate::{Amount, ConsensusType, InfallibleStateAccessor, Spec};
+use crate::{Amount, ConsensusType, InfallibleKernelStateReader, Spec};
 
 /// A sequencer allowed to sequence: its rollup address and staked balance.
 ///
@@ -31,12 +31,14 @@ pub struct AllowedSequencer<S: Spec> {
 }
 
 /// Authorizes the sequencer to submit and process batches.
+///
+/// It reads Kernel state (the sequencer registry's) and writes nothing.
 pub trait SequencerAuthorization<S: Spec> {
     /// Whether `sequencer` is the preferred sequencer (e.g. by its current balance).
     fn is_preferred_sequencer(
         &self,
         sequencer: &<S::Da as DaSpec>::Address,
-        state: &mut impl InfallibleStateAccessor,
+        state: &mut impl InfallibleKernelStateReader,
     ) -> bool;
 }
 
@@ -44,7 +46,7 @@ impl<S: Spec, T: SequencerAuthorization<S> + ?Sized> SequencerAuthorization<S> f
     fn is_preferred_sequencer(
         &self,
         sequencer: &<S::Da as DaSpec>::Address,
-        state: &mut impl InfallibleStateAccessor,
+        state: &mut impl InfallibleKernelStateReader,
     ) -> bool {
         (**self).is_preferred_sequencer(sequencer, state)
     }
@@ -61,18 +63,20 @@ impl<S: Spec, T: SequencerAuthorization<S> + ?Sized> SequencerAuthorization<S> f
 ///
 /// Coupled with the [`GasEnforcer`](super::GasEnforcer) and the blob selector (Phase 8): they
 /// move the same funds.
+///
+/// It reads Kernel state (the sequencer registry's) and writes nothing.
 pub trait SequencerRemuneration<S: Spec> {
     /// The preferred sequencer, if there is one.
     fn preferred_sequencer(
         &self,
-        state: &mut impl InfallibleStateAccessor,
+        state: &mut impl InfallibleKernelStateReader,
     ) -> Option<<S::Da as DaSpec>::Address>;
 }
 
 impl<S: Spec, T: SequencerRemuneration<S> + ?Sized> SequencerRemuneration<S> for &mut T {
     fn preferred_sequencer(
         &self,
-        state: &mut impl InfallibleStateAccessor,
+        state: &mut impl InfallibleKernelStateReader,
     ) -> Option<<S::Da as DaSpec>::Address> {
         (**self).preferred_sequencer(state)
     }

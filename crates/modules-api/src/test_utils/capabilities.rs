@@ -456,7 +456,7 @@ impl<S: Spec> SequencerAuthorization<S> for MockCapabilities<S> {
     fn is_preferred_sequencer(
         &self,
         sequencer: &<S::Da as DaSpec>::Address,
-        _state: &mut impl InfallibleStateAccessor,
+        _state: &mut impl InfallibleKernelStateReader,
     ) -> bool {
         self.preferred_sequencer.as_ref() == Some(sequencer)
     }
@@ -465,7 +465,7 @@ impl<S: Spec> SequencerAuthorization<S> for MockCapabilities<S> {
 impl<S: Spec> SequencerRemuneration<S> for MockCapabilities<S> {
     fn preferred_sequencer(
         &self,
-        _state: &mut impl InfallibleStateAccessor,
+        _state: &mut impl InfallibleKernelStateReader,
     ) -> Option<<S::Da as DaSpec>::Address> {
         self.preferred_sequencer
     }

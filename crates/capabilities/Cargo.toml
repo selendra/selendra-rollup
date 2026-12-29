@@ -1,6 +1,6 @@
 [package]
 name = "selendra-capabilities"
-description = "Selendra's capabilities: AccountsAuthorizer (the transaction authorizer over the accounts and uniqueness modules) and FeeEnforcer (the gas enforcer over the bank, fee tokens, sponsorships, fee parameters and incentive modules)."
+description = "Selendra's capabilities: AccountsAuthorizer (the transaction authorizer over the accounts and uniqueness modules), FeeEnforcer (the gas enforcer over the bank, fee tokens, sponsorships, fee parameters and incentive modules) and SelendraCapabilities (every capability, for a runtime)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
