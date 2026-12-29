@@ -2143,7 +2143,8 @@ with the same manager twice fails `duplicate_manager`.
 
 `selendra-chain-state`. Holds `fee_params`, so a runtime lists `governance` and `fee_params` before
 it. It implements `Kernel`, `ChainState` and `ChainInfo`; it has no runtime hooks (the kernel
-calls it). Every item is **kernel** state, borsh.
+calls it). Every item is **kernel** state, borsh. The based kernel (`selendra-kernels`,
+`BasicKernel`) owns no state.
 
 | Item | Name | Key → value | Written by |
 |---|---|---|---|

@@ -104,6 +104,12 @@ fn versions(state: &KernelStateAccessor<'_, S>) -> CheckpointVersions {
     }
 }
 
+impl KernelOperatingMode<S> for StubKernel<'_> {
+    fn operating_mode(&self, _state: &mut KernelStateAccessor<'_, S>) -> OperatingMode {
+        OperatingMode::Operator
+    }
+}
+
 impl ChainState for StubKernel<'_> {
     type Spec = S;
 

@@ -1,15 +1,16 @@
 //! The kernel: what runs before and around user space in each DA slot. It keeps the versions
 //! ([`Kernel`]), the chain's bookkeeping ([`ChainState`]) and decides which blobs run in which
-//! rollup block ([`BlobSelector`]). A runtime hands out one type implementing all three through
-//! [`HasKernel`].
+//! rollup block ([`BlobSelector`]), and reads the operating mode ([`KernelOperatingMode`]). A
+//! runtime hands out one type implementing all four through [`HasKernel`].
 //!
 //! For each DA slot the state transition function:
 //! 1. calls [`ChainState::synchronize_chain`], then refreshes the versions with
 //!    [`Kernel::read_versions`];
 //! 2. calls [`BlobSelector::get_blobs_for_this_slot`];
 //! 3. for each selected rollup block, in order: calls [`ChainState::begin_rollup_block`],
-//!    refreshes the versions, runs the begin hooks (with [`ChainState::visible_hash`]), the
-//!    block's blobs and the end hooks, then calls [`ChainState::end_rollup_block`].
+//!    refreshes the versions, runs the begin hooks (with [`ChainState::visible_hash`]), reads
+//!    the block's mode ([`KernelOperatingMode::operating_mode`]), runs the block's blobs and the
+//!    end hooks, then calls [`ChainState::end_rollup_block`].
 //!
 //! None of these methods returns an error or may panic: they run on every slot, natively and in
 //! the zk guest, and a failure there would halt the chain.
@@ -22,7 +23,7 @@ use selendra_interface::stf::DiscardedBlob;
 use selendra_state::{BootstrapReader, CheckpointVersions, Storage};
 
 use crate::batch::SelectedBlob;
-use crate::{BlockGasInfo, KernelStateAccessor, Spec};
+use crate::{BlockGasInfo, KernelStateAccessor, OperatingMode, Spec};
 
 /// Where the versions (true slot number, visible slot number, rollup height) are kept.
 pub trait Kernel<S: Spec> {
@@ -34,6 +35,18 @@ pub trait Kernel<S: Spec> {
     /// O(1). A value that is absent is the genesis one
     /// ([`CheckpointVersions::GENESIS`]). It does not panic.
     fn read_versions(&self, reader: &mut BootstrapReader<'_, S::Storage>) -> CheckpointVersions;
+}
+
+/// How the current rollup block is secured, as the operating-mode module says. A trait apart
+/// from [`Kernel`]: chain-state implements that one and holds no operating-mode module.
+pub trait KernelOperatingMode<S: Spec> {
+    /// The mode of the current rollup block.
+    ///
+    /// The state transition function calls it **after the block's begin hooks**: the
+    /// operating-mode module's hook applies a due switch, so a block never sees two modes.
+    /// It is O(1), one read, and does not panic. On corrupt state (no mode, which genesis
+    /// sets) it is [`OperatingMode::Operator`], the genesis value.
+    fn operating_mode(&self, state: &mut KernelStateAccessor<'_, S>) -> OperatingMode;
 }
 
 /// The chain's bookkeeping, per DA slot and per rollup block.
@@ -198,10 +211,14 @@ impl<B> BlobSelectorOutput<B> {
     }
 }
 
-/// A runtime's kernel: one type implementing [`Kernel`], [`ChainState`] and [`BlobSelector`].
+/// A runtime's kernel: one type implementing [`Kernel`], [`KernelOperatingMode`],
+/// [`ChainState`] and [`BlobSelector`].
 pub trait HasKernel<S: Spec> {
-    /// The kernel. It borrows the runtime's chain-state and blob-storage modules.
-    type Kernel<'a>: Kernel<S> + ChainState<Spec = S> + BlobSelector<Spec = S>
+    /// The kernel. It borrows the runtime's chain-state, blob-storage and operating-mode modules.
+    type Kernel<'a>: Kernel<S>
+        + KernelOperatingMode<S>
+        + ChainState<Spec = S>
+        + BlobSelector<Spec = S>
     where
         Self: 'a;
 

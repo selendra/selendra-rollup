@@ -8,6 +8,7 @@ members = [
     "crates/capabilities",
     "crates/db",
     "crates/interface",
+    "crates/kernels",
     "crates/macros",
     "crates/modules-api",
     "crates/modules/accounts",
@@ -73,6 +74,7 @@ selendra-fee-sponsor = { path = "crates/modules/fee-sponsor", default-features =
 selendra-fee-tokens = { path = "crates/modules/fee-tokens", default-features = false }
 selendra-governance = { path = "crates/modules/governance", default-features = false }
 selendra-interface = { path = "crates/interface", default-features = false }
+selendra-kernels = { path = "crates/kernels", default-features = false }
 selendra-macros = { path = "crates/macros", default-features = false }
 selendra-mock-da = { path = "crates/adapters/mock-da", default-features = false }
 selendra-mock-zkvm = { path = "crates/adapters/mock-zkvm", default-features = false }

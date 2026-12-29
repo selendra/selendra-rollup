@@ -38,8 +38,9 @@
 //! - [`ChainInfo`]: the block's base fee and time, which chain-state provides and the EVM reads;
 //! - [`runtime`]: what the state transition function needs of a runtime ([`Runtime`]), and
 //!   [`OperatingMode`];
-//! - [`kernel`]: the kernel's traits ([`Kernel`], [`ChainState`], [`BlobSelector`],
-//!   [`HasKernel`]) and the rollup blocks a DA slot makes ([`BlobSelectorOutput`]);
+//! - [`kernel`]: the kernel's traits ([`Kernel`], [`KernelOperatingMode`], [`ChainState`],
+//!   [`BlobSelector`], [`HasKernel`]) and the rollup blocks a DA slot makes
+//!   ([`BlobSelectorOutput`]);
 //! - [`transaction`]: a transaction's details ([`TxDetails`], [`AuthenticatedTransactionData`],
 //!   [`PriorityFeeBips`]), native transactions (single-key or multisig, ed25519 or secp256k1:
 //!   [`transaction::Transaction`]), what they sign ([`transaction::TransactionSigningPayload`],
@@ -144,8 +145,8 @@ pub use gas::{
 };
 pub use hooks::{BlockHooks, FinalizeHook, TxHooks};
 pub use kernel::{
-    BlobSelector, BlobSelectorOutput, ChainState, HasKernel, Kernel, RollupBlockInfo,
-    SelectedRollupBlock,
+    BlobSelector, BlobSelectorOutput, ChainState, HasKernel, Kernel, KernelOperatingMode,
+    RollupBlockInfo, SelectedRollupBlock,
 };
 pub use layout::{LayoutError, check_layout, validate_layout};
 pub use module::{

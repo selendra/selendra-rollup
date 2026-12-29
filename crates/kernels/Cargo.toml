@@ -1,0 +1,68 @@
+[package]
+name = "selendra-kernels"
+description = "Selendra's kernels: which blobs run in each DA slot and in which rollup blocks, over the chain_state, blob_storage and operating_mode modules."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The blob selection the kernel makes blocks of.
+selendra-blob-storage = { workspace = true }
+# The versions, the slot and block bookkeeping the kernel delegates to.
+selendra-chain-state = { workspace = true }
+# The DA types, the discarded blobs and the slot numbers.
+selendra-interface = { workspace = true }
+# The kernel traits this crate implements.
+selendra-modules-api = { workspace = true }
+# The operating mode the kernel reads.
+selendra-operating-mode = { workspace = true }
+# The version reader and the storage.
+selendra-state = { workspace = true }
+
+# The self dev-dependency turns on `test-utils` only, never `native`: the tests also build and run
+# in the guest configuration (`make guest`).
+[dev-dependencies]
+selendra-kernels = { path = ".", features = ["test-utils"] }
+# The test runtime's other modules.
+selendra-bank = { workspace = true }
+selendra-fee-params = { workspace = true }
+selendra-governance = { workspace = true }
+selendra-prover-incentives = { workspace = true }
+selendra-sequencer-registry = { workspace = true }
+# The mock DA blobs, headers and addresses, the mock code commitments.
+selendra-mock-da = { workspace = true }
+selendra-mock-zkvm = { workspace = true }
+# The blobs' encodings.
+borsh = { workspace = true }
+# Slots of random blobs.
+proptest = { workspace = true }
+
+[features]
+default = []
+# Node-only code (never in the zk guest): blob selection reads the whole blob itself.
+native = [
+    "selendra-interface/native",
+    "selendra-modules-api/native",
+    "selendra-blob-storage/native",
+    "selendra-chain-state/native",
+    "selendra-operating-mode/native",
+]
+# `arbitrary::Arbitrary` for the types of this crate's dependencies.
+arbitrary = [
+    "selendra-modules-api/arbitrary",
+    "selendra-blob-storage/arbitrary",
+    "selendra-chain-state/arbitrary",
+    "selendra-operating-mode/arbitrary",
+]
+# Test support. Never in a node or guest build.
+test-utils = [
+    "selendra-modules-api/test-utils",
+    "selendra-blob-storage/test-utils",
+    "selendra-chain-state/test-utils",
+    "selendra-operating-mode/test-utils",
+]
+
+[lints]
+workspace = true

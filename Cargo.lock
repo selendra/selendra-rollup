@@ -3061,6 +3061,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "selendra-kernels"
+version = "0.1.0"
+dependencies = [
+ "borsh",
+ "proptest",
+ "selendra-bank",
+ "selendra-blob-storage",
+ "selendra-chain-state",
+ "selendra-fee-params",
+ "selendra-governance",
+ "selendra-interface",
+ "selendra-kernels",
+ "selendra-mock-da",
+ "selendra-mock-zkvm",
+ "selendra-modules-api",
+ "selendra-operating-mode",
+ "selendra-prover-incentives",
+ "selendra-sequencer-registry",
+ "selendra-state",
+]
+
+[[package]]
 name = "selendra-macros"
 version = "0.1.0"
 dependencies = [
