@@ -1,0 +1,52 @@
+[package]
+name = "selendra-chain-state"
+description = "Selendra's chain_state module: the chain's bookkeeping (slot numbers, rollup height, per-slot state roots, block time, block gas and base fee, chain ID, code commitments), which the kernel drives each DA slot and rollup block."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+# The genesis configuration's JSON schema.
+schemars = { workspace = true }
+# The base-fee update and the parameters at a height; the module holds `fee_params`.
+selendra-fee-params = { workspace = true }
+# `SlotNumber`, `VisibleSlotNumber`, `RollupHeight`, the DA header's time, the code commitments
+# and the strict object-only JSON decoding.
+selendra-interface = { workspace = true }
+# The kernel traits this module implements (`Kernel`, `ChainState`, `ChainInfo`).
+selendra-modules-api = { workspace = true }
+# The kernel state containers, the accessor traits and the state root.
+selendra-state = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+# The self dev-dependency turns on `test-utils` only, never `native`: the tests also build and run
+# in the guest configuration (`make guest`).
+[dev-dependencies]
+selendra-chain-state = { path = ".", features = ["test-utils"] }
+# The stored values' encodings, and deleting items to reach the fallbacks.
+borsh = { workspace = true }
+# The test runtime's governance (held by `fee_params`).
+selendra-governance = { workspace = true }
+# The mock DA header and code commitments.
+selendra-mock-da = { workspace = true }
+selendra-mock-zkvm = { workspace = true }
+# The kernel's properties over random call sequences.
+proptest = { workspace = true }
+# The genesis configuration's JSON.
+serde_json = { workspace = true }
+
+[features]
+default = []
+# Node-only code (never in the zk guest).
+native = ["selendra-modules-api/native", "selendra-fee-params/native"]
+# `arbitrary::Arbitrary` for the types of this crate's dependencies (the round-trip tests).
+arbitrary = ["selendra-modules-api/arbitrary", "selendra-fee-params/arbitrary"]
+# Test support. Never in a node or guest build.
+test-utils = ["selendra-modules-api/test-utils", "selendra-fee-params/test-utils"]
+
+[lints]
+workspace = true

@@ -14,9 +14,11 @@
 //!   kernel reads them before a block's transactions, and the admin's call writes them through
 //!   the transaction's kernel write right (`TxRights`).
 //! - **The base fee** ([`next_base_fee`], [`base_fee_after_empty_slots`]): chain-state calls
-//!   these (Phase 8) with the parameters in effect at the new block's height. They are exact
-//!   for every input and never panic (upstream's asserted and panicked: P6-01, P6-03), and the
-//!   catch-up over empty slots is bounded (P6-02).
+//!   [`next_base_fee`] with the parameters in effect at the new block's height.
+//!   [`base_fee_after_empty_slots`] is unused since the 2026-12-29 decision: no gap decay with a
+//!   rollup block per preferred batch. Both are exact for every input and never panic
+//!   (upstream's asserted and panicked: P6-01, P6-03), and the catch-up over empty slots is
+//!   bounded (P6-02).
 //!
 //! # The gas dimensions
 //!

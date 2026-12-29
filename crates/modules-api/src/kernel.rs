@@ -46,7 +46,7 @@ pub trait ChainState {
     type Spec: Spec;
 
     /// Starts a DA slot: moves the true slot number on by one and records the slot (the DA
-    /// header's hash and time, and `pre_state_root`, the state root after the previous slot).
+    /// header's time, and `pre_state_root`, the state root after the previous slot).
     ///
     /// Called once per DA slot, first, before blob selection. The caller then refreshes the
     /// versions.
@@ -68,8 +68,13 @@ pub trait ChainState {
     ///   overflow), and it never passes the true slot number (the checkpoint does not check
     ///   this);
     /// - the block's time, in seconds, is
-    ///   `max(parent, min(block.timestamp.unwrap_or(da_s), da_s))`, where `parent` is the parent
-    ///   block's time and `da_s = max(da_millis, 0) / 1000` (rounded down) is the DA block's.
+    ///   `max(parent, visible_da_s, min(block.timestamp.unwrap_or(da_s), da_s))`, where `parent`
+    ///   is the parent block's time, `da_s` is the current (true) slot's DA time and
+    ///   `visible_da_s` that of the block's visible slot, after this block's increase (slot 0:
+    ///   the genesis header's). A DA time in seconds is `max(da_millis, 0) / 1000` (rounded
+    ///   down), and an absent value counts as 0.
+    ///   The `visible_da_s` floor keeps a sequencer that claims an old time from freezing the
+    ///   block time, and it can predict the floor: it has seen the visible slot.
     ///   Monotonicity wins: the time never decreases, even past the DA block's (a genesis time
     ///   after the first DA header's, or a DA time that goes backwards or is negative). Do not
     ///   use `clamp`, which panics when `min > max`, nor cast a negative `da_millis` with `as`.

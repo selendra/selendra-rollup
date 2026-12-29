@@ -828,7 +828,7 @@ module crate pins its row (`test_utils::assert_module_layout`).
 | 10 | `price_oracle` | `selendra-price-oracle` | 6 |
 | 11 | `fee_tokens` | `selendra-fee-tokens` | 6 |
 | 12 | `fee_sponsor` | `selendra-fee-sponsor` | 6 |
-| 13 | `chain_state` | reserved | 8 |
+| 13 | `chain_state` | `selendra-chain-state` | 8 |
 | 14 | `blob_storage` | reserved | 8 |
 | 15 | `evm` | `selendra-evm` | 7 |
 | 16 | `sequencing_params` | reserved | 11 |
@@ -1600,8 +1600,9 @@ fields rejected). Rule 7: per dimension `initial_base_fee_per_gas ≥ min_base_f
 (`initial_base_fee_below_floor`). The devnet values are the table's, with the initial fee
 `[1e9, 1e9]` (1 gwei); the devnet `genesis.json` is Phase 8's.
 
-**The base fee** (`next_base_fee`, `base_fee_after_empty_slots`; Phase 8's chain-state calls
-them with the parameters in effect at the new block's height). Per dimension, from the parent
+**The base fee** (`next_base_fee`, which chain-state calls with the parameters in effect at the
+new block's height; `base_fee_after_empty_slots` is unused since the 2026-12-29 decision of no
+gap decay with a rollup block per preferred batch). Per dimension, from the parent
 block's `limit`, `used` and `base` fee:
 
 ```text
@@ -2116,6 +2117,60 @@ with the same manager twice fails `duplicate_manager`.
   "budget_exhausted" | "budget_overflow" | "budget_missing" | "index_overflow" | "id_taken" |
   "bank" | "fee_tokens" | "state", …}`.
 
+### `chain_state` (13)
+
+`selendra-chain-state`. Holds `fee_params`, so a runtime lists `governance` and `fee_params` before
+it. It implements `Kernel`, `ChainState` and `ChainInfo`; it has no runtime hooks (the kernel
+calls it). Every item is **kernel** state, borsh.
+
+| Item | Name | Key → value | Written by |
+|---|---|---|---|
+| 0 | `true_slot_number` | `SlotNumber` (`u64` LE) | `synchronize_chain` |
+| 1 | `visible_slot_number` | `VisibleSlotNumber` (`u64` LE) | `begin_rollup_block` |
+| 2 | `rollup_height` | `RollupHeight` (`u64` LE) | `begin_rollup_block` |
+| 3 | `slot_roots` | `SlotNumber` → state root (64 bytes: user, kernel) | `synchronize_chain` |
+| 4 | `slot_da_times` | `SlotNumber` → `u64`, seconds | genesis (slot 0), `synchronize_chain` |
+| 5 | `block_time` | `u64`, seconds | genesis, `begin_rollup_block` |
+| 6 | `block_gas` | `BlockGasInfo<Gas>`: limit, used, base fee | `begin_rollup_block`, `end_rollup_block` |
+| 7 | `chain_id` | `u64` | genesis |
+| 8 | `inner_code_commitment` | `CodeCommitmentHash` (32 bytes) | genesis |
+| 9 | `outer_code_commitment` | `CodeCommitmentHash` (32 bytes) | genesis |
+
+Genesis does not write the versions (items 0 to 2): absent is zero. Seconds from a DA header's
+milliseconds are rounded down, and `0` for a time before 1970.
+
+- **Slots**: `synchronize_chain` moves the true slot `t` on by one and stores `slot_roots[t]`, the
+  state root before slot `t`, and `slot_da_times[t]`, its DA time. One of each per DA slot is kept
+  and none is pruned; `slot_roots[1]` is the root after genesis, and `slot_da_times[0]` the
+  genesis DA header's time.
+- **Visible slot**: a block's is `min(true, visible + increase)`, saturating.
+- **Time**: a block's is `max(parent, visible DA time, min(claimed or DA time, DA time))`, where
+  the DA time is `slot_da_times[t]` and the visible DA time `slot_da_times[v]`, `v` the block's
+  visible slot (an absent value counts as 0). It never decreases, and passes the current DA slot's
+  only where the parent's or the visible slot's does. The visible slot's floor keeps a sequencer
+  claiming an old time from freezing it. Before the first block it is the genesis DA header's.
+- **Gas**: a block's limit is the `block_gas_limit` of the fee parameters at its height, and its
+  base fee is `next_base_fee` from the parent's `BlockGasInfo` (the first block's is
+  `initial_base_fee_per_gas`, which `ChainInfo::base_fee_per_gas` also returns before the first
+  block). Nothing decays it for DA slots, seconds or visible slots without
+  blocks. Only the current block's info is kept. After a validated genesis the parameters are
+  always there; if they were not, a block keeps its parent's limit and fee (a first block gets
+  zero of both, so no transaction fits), and a missing initial fee is the parameters' floor.
+- **Visible state root**: `slot_roots[max(visible, 1)]`, so every block of a visible slot sees the
+  same root; a missing entry gives `slot_roots[1]`, and with neither, all zeros (neither happens
+  after the first slot).
+
+Genesis: `{"chain_id": 1961, "inner_code_commitment": …, "outer_code_commitment": …}`, each
+commitment in the zkVM's own JSON (the mock's: `"0x…"`, 64 hex digits); an object only, unknown
+fields rejected. `chain_id` is in `1..=MAX_CHAIN_ID` = 4_503_599_627_370_476, the EVM's bound
+(`chain_id_out_of_range`), and `fee_params`' parameters and initial base fee must be set.
+
+No calls and no events. Not ported from `sov-chain-state`: setup mode and its admin, the oracle
+time (the block time replaces it), the operating mode (`operating_mode`), the per-height gas
+history, the slot and height histories and `KernelWithSlotMapping`, the DA slot hash (no reader
+before Phase 13), the queries (archival and APIs), the delayed user-space state root, the genesis DA height (the node's config) and the state
+version (the version table).
+
 ### EVM module (Phase 7 S3)
 
 `selendra-evm`, discriminant 15, name `evm`. `Evm<S, C: ChainInfo<S>>` holds `governance` (1),
@@ -2317,13 +2372,16 @@ ratio (`0` if none).
 **`ChainInfo<S>`** (`selendra-modules-api`): `base_fee_per_gas<A: StateReader<Kernel>>(&self, state:
 &mut A) -> Option<Price>` and `block_timestamp<A: StateReader<Kernel>>(&self, state: &mut A) ->
 Option<u64>`, with supertraits
-`ModuleInfo<Spec = S> + Clone + Default`. Phase 8's chain-state implements it, with a
+`ModuleInfo<Spec = S> + Clone + Default`. `selendra_chain_state::ChainStateModule`
+implements it, with a
 non-decreasing block time in seconds that stays within a bounded drift of real time (the EVM never
-lets `TIMESTAMP` go backwards, so one far-future value pins it until real time catches up); the
-implementer's begin hook runs before the EVM's (the runtime derive runs hooks in field order, and
-the layout check refuses a holder listed before its dependency, `DependencyAfterHolder`). The reads run from unmetered hooks: each is O(1) and must not panic. Kernel
-state only, so it works from hooks and transactions; if chain-state needs User state, Phase 8
-widens the bound. `selendra_evm::test_utils::TestChainInfo` (feature `test-utils`, discriminant
+lets `TIMESTAMP` go backwards, so one far-future value pins it until real time catches up;
+chain-state caps a claim at the current DA slot's time and floors the time at the visible slot's).
+The kernel (`begin_rollup_block`) sets the values before any runtime begin hook. The implementer
+is listed before the EVM (the runtime derive runs geneses and hooks in field order, and the layout
+check refuses a holder listed before its dependency, `DependencyAfterHolder`), which matters for
+genesis order and for a test implementer. The reads run from unmetered hooks: each is O(1) and must not panic. Kernel
+state only, so it works from hooks and transactions. `selendra_evm::test_utils::TestChainInfo` (feature `test-utils`, discriminant
 230, name `test_chain_info`) implements it over two Kernel items (`0` `base_fee`, `1`
 `timestamp`), with genesis `{base_fee, timestamp}` and the test-only calls `0` `Set { base_fee:
 Option, timestamp: Option }` (each `null` leaves the value) and `1` `Clear` (deletes both: the

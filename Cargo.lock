@@ -2846,6 +2846,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "selendra-chain-state"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "borsh",
+ "proptest",
+ "schemars",
+ "selendra-chain-state",
+ "selendra-fee-params",
+ "selendra-governance",
+ "selendra-interface",
+ "selendra-mock-da",
+ "selendra-mock-zkvm",
+ "selendra-modules-api",
+ "selendra-state",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "selendra-db"
 version = "0.1.0"
 dependencies = [

@@ -1,7 +1,9 @@
 //! The base fee's update: pure, total and exact functions (EIP-1559, per gas dimension).
 //!
-//! Phase 8's chain-state calls them with the [`FeeParams`](crate::FeeParams) in effect at the
-//! new block's height. Replaces upstream's `sov-chain-state/src/gas.rs`.
+//! Chain-state calls [`next_base_fee`] with the [`FeeParams`](crate::FeeParams) in effect at the
+//! new block's height. [`base_fee_after_empty_slots`] is unused since the 2026-12-29 decision (no
+//! gap decay with a rollup block per preferred batch). Replaces upstream's
+//! `sov-chain-state/src/gas.rs`.
 
 use alloy_primitives::U256;
 use selendra_modules_api::{Amount, BlockGasInfo, GAS_DIMENSIONS, Gas};

@@ -19,8 +19,9 @@ use crate::transaction::{AuthenticatedTransactionData, TransactionConsumption};
 use crate::{
     Amount, BasicGasMeter, BlockHooks, BlockState, CallTarget, Context, Credential, DispatchCall,
     EncodeCall, FinalizeHook, GAS_DIMENSIONS, Gas, GasArray, GasMeter, Genesis,
-    GenesisStateAccessor, Module, ModuleError, OperatingMode, PreExecWorkingSet, PriorityFeeBips,
-    SequencerType, Spec, TxDetails, TxHooks, TxOutcome, TypeErasedEvent, WorkingSet,
+    GenesisStateAccessor, KernelStateAccessor, Module, ModuleError, OperatingMode,
+    PreExecWorkingSet, PriorityFeeBips, SequencerType, Spec, TxDetails, TxHooks, TxOutcome,
+    TypeErasedEvent, WorkingSet,
 };
 
 /// What [`TestRunner`] runs: a runtime (its derives: `DispatchCall`, `Genesis`, `Hooks`) over a
@@ -501,6 +502,23 @@ where
     ) -> T {
         let mut checkpoint = self.take_checkpoint();
         let value = f(&mut self.runtime, &mut BlockState::new(&mut checkpoint));
+        self.checkpoint = Some(checkpoint);
+        value
+    }
+
+    /// Runs `f` on the runtime and a [`KernelStateAccessor`] over the current block's state, to
+    /// drive a kernel's methods. Its writes are kept. The runner's own versions are its
+    /// [`MockKernel`]'s, kept apart from any module's state: the accessor reports those, and
+    /// what `f` writes does not move them.
+    pub fn with_kernel_state<T>(
+        &mut self,
+        f: impl FnOnce(&mut R, &mut KernelStateAccessor<'_, S>) -> T,
+    ) -> T {
+        let mut checkpoint = self.take_checkpoint();
+        let value = f(
+            &mut self.runtime,
+            &mut KernelStateAccessor::new(&mut checkpoint),
+        );
         self.checkpoint = Some(checkpoint);
         value
     }

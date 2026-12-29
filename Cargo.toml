@@ -14,6 +14,7 @@ members = [
     "crates/modules/bank",
     "crates/modules/evm",
     "crates/modules/fee-params",
+    "crates/modules/chain-state",
     "crates/modules/fee-sponsor",
     "crates/modules/fee-tokens",
     "crates/modules/governance",
@@ -65,6 +66,7 @@ selendra-capabilities = { path = "crates/capabilities", default-features = false
 selendra-db = { path = "crates/db", default-features = false }
 selendra-evm = { path = "crates/modules/evm", default-features = false }
 selendra-fee-params = { path = "crates/modules/fee-params", default-features = false }
+selendra-chain-state = { path = "crates/modules/chain-state", default-features = false }
 selendra-fee-sponsor = { path = "crates/modules/fee-sponsor", default-features = false }
 selendra-fee-tokens = { path = "crates/modules/fee-tokens", default-features = false }
 selendra-governance = { path = "crates/modules/governance", default-features = false }
