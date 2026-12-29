@@ -7,17 +7,24 @@
 //! `Clone`, `PartialEq`, `Eq`; and `DispatchCall` for the runtime: `MODULES` (each module's
 //! `ModuleDescriptor`, in field order, which the layout check runs on), `dispatch_call` (the
 //! module's `call`, fully qualified, its error passed through) and `module_id`.
+//!
+//! For each field marked `#[runtime(call_from)]`, also `From<M::CallMessage>` for
+//! `{Runtime}Call`, wrapping the message in the field's variant. Opt-in: modules without calls
+//! share `NotInstantiable` (and several modules may share a message type), so an impl for every
+//! module would conflict (E0119).
 
 use proc_macro2::TokenStream;
-use quote::{format_ident, quote};
+use quote::{format_ident, quote, quote_spanned};
 use syn::DeriveInput;
+use syn::spanned::Spanned;
 
-use crate::common;
 use crate::runtime::{MessageEnum, Runtime, local};
+use crate::{attrs, common};
 
 /// The tokens of `#[derive(DispatchCall)]` on `input`.
 pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
     let runtime = Runtime::parse(input, "DispatchCall")?;
+    attrs::no_runtime_attr(input)?;
     let call = MessageEnum {
         runtime: &runtime,
         ident: runtime.derived_ident("Call")?,
@@ -66,6 +73,27 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
     });
 
+    let mut from_impls = Vec::new();
+    for module in &runtime.modules {
+        if !attrs::call_from(module.source)? {
+            continue;
+        }
+        let (variant, ty) = (&module.variant, module.ty);
+        // Spanned at the field's type: two marked fields with one message type (E0119)
+        // underline the fields, not only the derive.
+        from_impls.push(quote_spanned! {ty.span()=>
+            #[automatically_derived]
+            impl #impl_generics ::core::convert::From<<#ty as #private::Module>::CallMessage>
+                for #call_ident #ty_generics #where_clause
+            {
+                fn from(#message: <#ty as #private::Module>::CallMessage) -> Self {
+                    #layout_check
+                    Self::#variant(#message)
+                }
+            }
+        });
+    }
+
     let definition = call.definition();
     let impls = call.impls();
     Ok(quote! {
@@ -73,6 +101,8 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
 
         const _: () = {
             #impls
+
+            #(#from_impls)*
 
             #[automatically_derived]
             impl #impl_generics #private::DispatchCall for #self_ty #where_clause {

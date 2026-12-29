@@ -36,7 +36,10 @@
 //!   [`ModuleId`], [`TokenId`]), module errors ([`ModuleError`], [`ErrorDetail`]) and the cryptography
 //!   bounds of the module system ([`PublicKeyExt`], [`SignatureExt`]);
 //! - [`ChainInfo`]: the block's base fee and time, which chain-state provides and the EVM reads;
-//! - [`runtime`] ([`OperatingMode`]);
+//! - [`runtime`]: what the state transition function needs of a runtime ([`Runtime`]), and
+//!   [`OperatingMode`];
+//! - [`kernel`]: the kernel's traits ([`Kernel`], [`ChainState`], [`BlobSelector`],
+//!   [`HasKernel`]) and the rollup blocks a DA slot makes ([`BlobSelectorOutput`]);
 //! - [`transaction`]: a transaction's details ([`TxDetails`], [`AuthenticatedTransactionData`],
 //!   [`PriorityFeeBips`]), native transactions (single-key or multisig, ed25519 or secp256k1:
 //!   [`transaction::Transaction`]), what they sign ([`transaction::TransactionSigningPayload`],
@@ -45,7 +48,8 @@
 //!   ([`transaction::Multisig`]), what authentication establishes
 //!   ([`transaction::AuthorizationData`]) and what fees pay
 //!   ([`transaction::TransactionConsumption`]);
-//! - [`batch`]: a batch with its ID ([`BatchWithId`]) and a batch's receipt ([`BatchReceipt`],
+//! - [`batch`]: a blob the selector chose ([`SelectedBlob`], [`BlobDataWithId`]), a batch with
+//!   its ID ([`BatchWithId`]) and a batch's receipt ([`BatchReceipt`],
 //!   [`BatchSequencerReceipt`]);
 //! - [`tx_receipt`]: a transaction's receipt ([`TransactionReceipt`], [`TxEffect`], their contents
 //!   and [`TxProcessingError`]);
@@ -88,6 +92,7 @@ mod dependencies;
 mod derives;
 pub mod gas;
 pub mod hooks;
+pub mod kernel;
 mod layout;
 mod macro_support;
 pub mod module;
@@ -109,7 +114,10 @@ selendra_interface::__if_native! {
     );
 }
 
-pub use batch::{BatchReceipt, BatchSequencerOutcome, BatchSequencerReceipt, BatchWithId};
+pub use batch::{
+    BatchReceipt, BatchSequencerOutcome, BatchSequencerReceipt, BatchWithId, BlobDataWithId,
+    SelectedBlob,
+};
 pub use chain_info::ChainInfo;
 #[cfg(feature = "native")]
 pub use common::PrivateKeyExt;
@@ -134,6 +142,10 @@ pub use gas::{
     PREFERRED_DATA_FRACTION, SlotGasMeter, SlotOutOfGasDetails, TxMeter, UnlimitedGasMeter,
 };
 pub use hooks::{BlockHooks, FinalizeHook, TxHooks};
+pub use kernel::{
+    BlobSelector, BlobSelectorOutput, ChainState, HasKernel, Kernel, RollupBlockInfo,
+    SelectedRollupBlock,
+};
 pub use layout::{LayoutError, check_layout, validate_layout};
 pub use module::{
     AccountAddress, CallMessage, Context, Credential, CryptoSpecExt, DispatchCall, EncodeCall,
@@ -141,7 +153,7 @@ pub use module::{
     ModuleEvent, ModuleInfo, ModuleMessage, RuntimeEventProcessor, SchemeCosts, SelendraSpec, Spec,
     StateItem,
 };
-pub use runtime::OperatingMode;
+pub use runtime::{OperatingMode, Runtime};
 // The marker of consensus data (`selendra-interface`), which every stored, signed or emitted
 // type implements.
 pub use selendra_interface::common::ConsensusType;

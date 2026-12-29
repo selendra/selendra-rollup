@@ -776,6 +776,7 @@ picks.
   corrupt state; the transaction's writes were dropped and the sequencer is not penalized).
 - **Batches** (`batch`): `BatchSequencerReceipt` is `{da_address, gas_price, gas_used, outcome:
   {rewards}}`, with no unknown fields. `BatchWithId` has no encoding.
+  `SelectedBlob`, `BlobDataWithId` and the blob selector's output are in-process only too.
 - **`Rewards`**: a consensus type. Borsh is two `Amount`s, the reward then the penalty (32 bytes);
   JSON is `{"accumulated_reward": "…", "accumulated_penalty": "…"}`, with no unknown fields.
 - **Proof receipts**: `gas_used` and `gas_price` are typed (the STF's `Gas` and `GasPrice`), no
@@ -918,7 +919,9 @@ fork), derived strum discriminant enums and names, and named every generated typ
   same generic module with other type arguments (`Third<S, u64>` held, `Third<S, u32>` in the
   runtime: one identity) passes the compile-time check; the run-time check
   (`validate_layout`) also compares `core::any::type_name` of each held module with the
-  runtime module's. Descriptors cannot form a cycle (it fails to compile, E0391).
+  runtime module's. Descriptors cannot form a cycle (it fails to compile, E0391). And every
+  held module is listed before its holder, so its hooks run first
+  (`LayoutError::DependencyAfterHolder`).
   `check_layout` (a `const fn`) checks it on
   `DispatchCall::MODULES` (each module's descriptor, in field order); the runtime derives
   evaluate it as a constant wherever the runtime is used (its codecs both ways, JSON
@@ -2290,8 +2293,10 @@ ratio (`0` if none).
   `h−256 … h−1` exist); otherwise (corrupt state, or a repeated begin at the same height) seal nothing, so a sealed
   header's hash never changes (the environment's `parent_hash` is still `head`'s hash when
   `head.number + 1 == h`). The runner passes the root after the previous block, so header
-  `h−1`'s state root is the state after block `h−1`; if Phase 8 delays the visible root
-  (`STATE_ROOT_DELAY_BLOCKS`), the root lags by that delay. 2. **Block environment**, written
+  `h−1`'s state root is the state after block `h−1`; in the rollup (Phase 8, D4) the visible
+  root is the pre-state root of the block's visible slot, so the root repeats across a slot's
+  blocks and lags as far as the visible slot lags the true slot: about one slot normally, at
+  worst the deferral window (`DEFERRED_SLOTS_COUNT` slots) before the forced catch-up. 2. **Block environment**, written
   every block: `number = h`; `parent_hash` the hash just written (zero if nothing was sealed);
   `timestamp = max(chain info time, head.timestamp)` (never backwards; unavailable: the head's);
   `base_fee` from the chain info through the ratio (unavailable: the head's); `gas_limit` from
@@ -2315,8 +2320,8 @@ Option<u64>`, with supertraits
 `ModuleInfo<Spec = S> + Clone + Default`. Phase 8's chain-state implements it, with a
 non-decreasing block time in seconds that stays within a bounded drift of real time (the EVM never
 lets `TIMESTAMP` go backwards, so one far-future value pins it until real time catches up); the
-implementer's begin hook runs before the EVM's (the runtime derive runs hooks in field order and
-nothing checks it). The reads run from unmetered hooks: each is O(1) and must not panic. Kernel
+implementer's begin hook runs before the EVM's (the runtime derive runs hooks in field order, and
+the layout check refuses a holder listed before its dependency, `DependencyAfterHolder`). The reads run from unmetered hooks: each is O(1) and must not panic. Kernel
 state only, so it works from hooks and transactions; if chain-state needs User state, Phase 8
 widens the bound. `selendra_evm::test_utils::TestChainInfo` (feature `test-utils`, discriminant
 230, name `test_chain_info`) implements it over two Kernel items (`0` `base_fee`, `1`

@@ -82,8 +82,11 @@ impl<S: Spec, C: ChainInfo<S>> Evm<S, C> {
     ///    a sealed header's hash never changes. The environment's `parent_hash` is the hash of
     ///    `head` whenever `head.number + 1` is this height.
     ///    The runner passes the root after the previous block, so header `h − 1`'s state root is
-    ///    the state after block `h − 1`. If Phase 8 delays the visible root
-    ///    (`STATE_ROOT_DELAY_BLOCKS`), the header's root lags by that delay.
+    ///    the state after block `h − 1`. In the rollup (Phase 8, D4) the visible root is the
+    ///    pre-state root of the block's visible slot, so the header's root repeats across a
+    ///    slot's blocks and lags as far as the visible slot lags the true slot: about one slot
+    ///    normally, at worst the deferral window (`DEFERRED_SLOTS_COUNT` slots) before the
+    ///    forced catch-up.
     /// 2. **The block environment**, written every block: see [`EvmBlockEnv`]. The time is the
     ///    chain info's, never before the parent's; the base fee is the chain info's through
     ///    [`EVM_GAS_RATIO`]; the gas limit derives from `fee_params` (`0` if it cannot: no EVM

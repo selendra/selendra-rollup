@@ -104,8 +104,9 @@ impl StateItem {
 /// keep them itself (its identity with [`module_identity!`](crate::module_identity)). The rules
 /// between modules apply to derived and hand-written modules alike: the runtime's layout check
 /// ([`check_layout`](crate::check_layout) of [`DispatchCall::MODULES`]) rejects discriminant
-/// `0`, a repeated discriminant or name, and a dependency that is not the runtime's module with
-/// that discriminant and name, at compile time wherever a runtime is used (a compile error,
+/// `0`, a repeated discriminant or name, a dependency that is not the runtime's module with
+/// that discriminant and name, and one listed after its holder (hooks run in the order of the
+/// modules), at compile time wherever a runtime is used (a compile error,
 /// E0080, in every build that generates code: see [`DispatchCall`](macro@crate::DispatchCall)'s
 /// derive), and again at run time in its genesis, where
 /// [`validate_layout`](crate::validate_layout) also compares the held modules' types (generic
@@ -401,9 +402,9 @@ pub trait Module: ModuleInfo + Clone {
     /// Runs at the beginning of each rollup block, before its transactions. Not metered (see
     /// the trait docs).
     ///
-    /// `visible_hash` is a root that storage proofs can be checked against: its user half is
-    /// the pre-state root of the rollup block `STATE_ROOT_DELAY_BLOCKS` before this one, its
-    /// kernel half the pre-state root of that block's visible slot.
+    /// `visible_hash` is a root that storage proofs can be checked against: the pre-state root
+    /// of the block's visible slot, both namespace halves (so blocks of the same visible slot
+    /// see the same root).
     fn begin_rollup_block_hook(
         &mut self,
         _visible_hash: &<<Self::Spec as Spec>::Storage as Storage>::Root,

@@ -5,12 +5,12 @@
 //! ([`ProofProcessor`]). A runtime hands them out through [`HasCapabilities`].
 //!
 //! Some capabilities are coupled: the gas enforcer, the sequencer's pay and the blob selector
-//! (Phase 8) move the same funds. Overriding one is allowed, and dangerous: test the whole
+//! ([`BlobSelector`](crate::BlobSelector)) move the same funds. Overriding one is allowed, and dangerous: test the whole
 //! flow.
 //!
 //! Not ported (Phase 5 plan, 1.3): the attester capabilities (no optimistic mode), the
-//! timelock (Phase 6/11), sequencing data (Phase 11), the kernel, chain state and blob selector
-//! (`HasKernel`, Phase 8).
+//! timelock (Phase 6/11), sequencing data (Phase 11). The kernel, chain state and blob selector
+//! are [`HasKernel`](crate::HasKernel)'s.
 
 pub mod authentication;
 mod authorization;

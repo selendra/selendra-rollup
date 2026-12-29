@@ -19,10 +19,11 @@ use crate::{Gas, ModuleInfo, Spec};
 /// - **The contract.** The reads are made from unmetered block hooks, so each must be O(1) and
 ///   must not panic (an unavailable value is `None`). The time must stay within a bounded drift
 ///   of real time: the EVM never lets `TIMESTAMP` go backwards, so one far-future value pins it
-///   until real time catches up. Nothing checks the hook order: the runtime derive runs hooks in
-///   the runtime's field order, so the implementer must be listed before its readers
-///   (Phase 8's `Runtime<S>` lists chain-state before `evm`; `TODO.md` suggests a derive check
-///   that a held module's hooks run before its holder's).
+///   until real time catches up.
+/// - **Hook order.** The runtime derive runs hooks in the runtime's field order, so the
+///   implementer must be listed before its readers. The layout check enforces it for every
+///   reader holding it ([`check_layout`](crate::check_layout): a held module is listed before
+///   its holder).
 /// - **Kernel state only.** Both reads take a [`Kernel`] reader, so they work from block hooks
 ///   and from transactions alike. If chain-state needs [`User`](selendra_state::User) state,
 ///   Phase 8 widens the bound.

@@ -58,6 +58,14 @@ pub enum LayoutError {
         /// The dependency (also the runtime module's key).
         dependency: ModuleKey,
     },
+    /// A module is listed before a module it depends on, so its hooks would run first (hooks
+    /// run in field order).
+    DependencyAfterHolder {
+        /// The dependent module.
+        module: ModuleKey,
+        /// The dependency, listed after it.
+        dependency: ModuleKey,
+    },
 }
 
 /// Checks the layout rules on a runtime's `modules`. A `const fn`: the runtime derives evaluate
@@ -80,6 +88,9 @@ pub enum LayoutError {
 ///   one of another module type with the runtime module's discriminant and name (two
 ///   semver-incompatible versions of one module crate, or a copy) would write under that
 ///   module's prefixes with its own item layout, and hold modules nothing else checks.
+/// - each module's dependencies are listed before it: hooks run in the order of the modules, so
+///   a held module's hooks run before its holder's (a module reading another's block values in
+///   its begin hook sees those of the new block).
 ///
 /// When a held module is the runtime's module, its own dependencies are checked as that
 /// module's, so by induction the whole closure is. A constant function cannot read type names:
@@ -96,6 +107,13 @@ pub enum LayoutError {
 /// const BANK: ModuleDescriptor = ModuleDescriptor::new(1, "bank", &[]);
 /// const ACCOUNTS: ModuleDescriptor = ModuleDescriptor::new(2, "accounts", &[BANK]);
 /// assert_eq!(check_layout(&[BANK, ACCOUNTS]), Ok(()));
+/// assert_eq!(
+///     check_layout(&[ACCOUNTS, BANK]),
+///     Err(LayoutError::DependencyAfterHolder {
+///         module: ModuleKey { discriminant: 2, name: "accounts" },
+///         dependency: ModuleKey { discriminant: 1, name: "bank" },
+///     })
+/// );
 ///
 /// // Evaluated at compile time:
 /// const _: () = assert!(check_layout(&[BANK, ACCOUNTS]).is_ok());
@@ -124,7 +142,8 @@ pub enum LayoutError {
 /// # Errors
 /// The first rule broken, in the order of `modules`: for each module, its discriminant (`0`),
 /// then whether an earlier module has its discriminant, then its name; then each module's
-/// dependencies, in order.
+/// dependencies, in order. The order of the modules is checked last, once every dependency
+/// passed the other rules: the first module, in order, listed before one of its dependencies.
 pub const fn check_layout(modules: &[ModuleDescriptor]) -> Result<(), LayoutError> {
     let mut i = 0;
     while i < modules.len() {
@@ -192,6 +211,27 @@ pub const fn check_layout(modules: &[ModuleDescriptor]) -> Result<(), LayoutErro
             }
             if !same_module(held, runtime_module) {
                 return Err(LayoutError::DependencyTypeMismatch { module, dependency });
+            }
+            d += 1;
+        }
+        i += 1;
+    }
+
+    // Every dependency is a module of the runtime (above): it must not be listed at or after its
+    // holder.
+    let mut i = 0;
+    while i < modules.len() {
+        let module = modules[i].key();
+        let dependencies = modules[i].dependencies();
+        let mut d = 0;
+        while d < dependencies.len() {
+            let dependency = dependencies[d].key();
+            let mut j = i;
+            while j < modules.len() {
+                if modules[j].key().discriminant == dependency.discriminant {
+                    return Err(LayoutError::DependencyAfterHolder { module, dependency });
+                }
+                j += 1;
             }
             d += 1;
         }
@@ -331,6 +371,13 @@ impl LayoutError {
                 message.push(" depends on ");
                 message.key(dependency);
                 message.push(TYPE_MISMATCH);
+            }
+            Self::DependencyAfterHolder { module, dependency } => {
+                message.push("module ");
+                message.key(module);
+                message.push(" depends on ");
+                message.key(dependency);
+                message.push(", listed after it: list the held module first, its hooks run first");
             }
         }
     }
@@ -504,15 +551,14 @@ mod tests {
     const PAYMASTER: ModuleDescriptor = module(255, "paymaster", &[ACCOUNTS, BANK]);
 
     /// Valid layouts pass, also evaluated at compile time (like the runtime derives' check):
-    /// dependencies in any order of the modules, discriminants up to 255, no modules at all.
+    /// every dependency before its holder, discriminants up to 255, no modules at all.
     #[test]
     fn layout_validator_accepts_valid_layouts() {
-        const VALID: [&[ModuleDescriptor]; 7] = [
+        const VALID: [&[ModuleDescriptor]; 6] = [
             &[],
             &[BANK],
             &[BANK, ACCOUNTS],
-            &[PAYMASTER, ACCOUNTS, BANK],
-            &[ACCOUNTS, BANK, PAYMASTER],
+            &[BANK, ACCOUNTS, PAYMASTER],
             // Names of one length that differ in the last byte, or the first.
             &[BANK, module(2, "banj", &[])],
             &[BANK, module(2, "tank", &[BANK])],
@@ -529,6 +575,47 @@ mod tests {
             assert_eq!(validate_layout(modules), Ok(()), "{modules:?}");
             assert_layout(modules);
         }
+    }
+
+    /// Hooks run in the order of the modules, so a dependency is listed before its holder; the
+    /// other dependency rules are reported first.
+    #[test]
+    fn layout_validator_rejects_a_holder_before_its_dependency() {
+        let after =
+            |module, dependency| Err(LayoutError::DependencyAfterHolder { module, dependency });
+        assert_eq!(check_layout(&[BANK, ACCOUNTS]), Ok(()));
+        assert_eq!(
+            check_layout(&[ACCOUNTS, BANK]),
+            after(key(2, "accounts"), key(1, "bank"))
+        );
+        assert_eq!(
+            validate_layout(&[ACCOUNTS, BANK]),
+            check_layout(&[ACCOUNTS, BANK])
+        );
+        // The first holder in order, and its first dependency listed after it.
+        assert_eq!(
+            check_layout(&[PAYMASTER, ACCOUNTS, BANK]),
+            after(key(255, "paymaster"), key(2, "accounts"))
+        );
+        assert_eq!(
+            check_layout(&[BANK, PAYMASTER, ACCOUNTS]),
+            after(key(255, "paymaster"), key(2, "accounts"))
+        );
+        // A missing dependency is reported before the order, even of an earlier module.
+        const VAULT: ModuleDescriptor = module(3, "vault", &[]);
+        const OF_VAULT: ModuleDescriptor = module(4, "of_vault", &[VAULT]);
+        assert_eq!(
+            check_layout(&[ACCOUNTS, BANK, OF_VAULT]),
+            Err(LayoutError::DependencyNotInRuntime {
+                module: key(4, "of_vault"),
+                dependency: key(3, "vault"),
+            })
+        );
+        assert_eq!(
+            check_layout(&[ACCOUNTS, BANK]).unwrap_err().to_string(),
+            "module `accounts` (2) depends on `bank` (1), listed after it: list the held module \
+             first, its hooks run first"
+        );
     }
 
     // Regressions of upstream's runtime layout bugs
@@ -725,7 +812,7 @@ mod tests {
         );
         // The real modules pass.
         const PAYMASTER: ModuleDescriptor = module(255, "paymaster", &[REAL_ACCOUNTS, REAL_BANK]);
-        assert_eq!(check_layout(&[PAYMASTER, REAL_ACCOUNTS, REAL_BANK]), Ok(()));
+        assert_eq!(check_layout(&[REAL_BANK, REAL_ACCOUNTS, PAYMASTER]), Ok(()));
         assert_eq!(
             check_layout(&[REAL_BANK, HOLDERS[2]])
                 .unwrap_err()
@@ -779,13 +866,14 @@ mod tests {
         const ACCOUNTS_OF_VAULT: ModuleDescriptor = module(2, "accounts", &[VAULT]);
         const COPY: ModuleDescriptor = BANK.with_identity("copy");
         const ACCOUNTS_OF_COPY: ModuleDescriptor = module(2, "accounts", &[COPY]);
-        let cases: [&[ModuleDescriptor]; 6] = [
+        let cases: [&[ModuleDescriptor]; 7] = [
             &[module(0, "zero", &[])],
             &[BANK, module(1, "other_bank", &[])],
             &[BANK, module(3, "bank", &[])],
             &[ACCOUNTS],
             &[BANK, ACCOUNTS_OF_VAULT],
             &[BANK, ACCOUNTS_OF_COPY],
+            &[ACCOUNTS, BANK],
         ];
         for modules in cases {
             let expected = format!(

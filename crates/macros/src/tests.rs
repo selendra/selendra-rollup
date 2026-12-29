@@ -1259,3 +1259,86 @@ fn runtime_generic_parameters_are_not_shadowed() {
         tokens[0]
     );
 }
+
+// `#[runtime(…)]`, which only `DispatchCall` reads.
+
+fn dispatch_call_error(input: DeriveInput) -> String {
+    match dispatch_call::derive(&input) {
+        Ok(tokens) => panic!("expected an error, got {tokens}"),
+        Err(error) => error.to_string(),
+    }
+}
+
+/// A runtime whose `bank` field has the attributes `attrs`.
+fn runtime_with_bank(attrs: TokenStream) -> DeriveInput {
+    parse_quote! {
+        struct Runtime<S: Spec> {
+            #attrs
+            bank: Bank<S>,
+            other: Other<S>,
+        }
+    }
+}
+
+/// A marked field gets `From` its module's call message; an unmarked one does not.
+#[test]
+fn runtime_call_from_is_generated_for_marked_fields_only() {
+    let generated = |input: &DeriveInput| {
+        let tokens = dispatch_call::derive(input).unwrap().to_string();
+        tokens.replace(' ', "")
+    };
+    let marked = generated(&runtime_with_bank(quote!(#[runtime(call_from)])));
+    assert_eq!(
+        marked.matches("::core::convert::From<<Bank<S>as").count(),
+        1
+    );
+    assert!(!marked.contains("::core::convert::From<<Other<S>as"));
+    let unmarked = generated(&runtime_with_bank(quote!()));
+    assert!(!unmarked.contains("::core::convert::From<<Bank<S>as"));
+    // The other runtime derives ignore the attribute.
+    for (name, derive) in RUNTIME_DERIVES.iter().skip(1) {
+        let input = runtime_with_bank(quote!(#[runtime(skip)]));
+        assert!(derive(&input).is_ok(), "`{name}`");
+    }
+}
+
+#[test]
+fn runtime_attribute_keys_are_checked() {
+    for attrs in [
+        quote!(#[runtime(call_from, call_from)]),
+        quote!(
+            #[runtime(call_from)]
+            #[runtime(call_from)]
+        ),
+    ] {
+        assert_eq!(
+            dispatch_call_error(runtime_with_bank(attrs)),
+            "duplicate `call_from` in `#[runtime]`"
+        );
+    }
+    assert_eq!(
+        dispatch_call_error(runtime_with_bank(quote!(#[runtime(skip)]))),
+        "unknown key `skip` in `#[runtime]`: expected `call_from`"
+    );
+    for attrs in [
+        quote!(#[runtime]),
+        quote!(#[runtime()]),
+        quote!(#[runtime = "call_from"]),
+        quote!(#[runtime(call_from = true)]),
+    ] {
+        assert_eq!(
+            dispatch_call_error(runtime_with_bank(attrs)),
+            "expected `#[runtime(call_from)]`"
+        );
+    }
+    let on_type: DeriveInput = parse_quote! {
+        #[runtime(call_from)]
+        struct Runtime<S: Spec> {
+            bank: Bank<S>,
+        }
+    };
+    assert_eq!(
+        dispatch_call_error(on_type),
+        "`#[runtime]` goes on a field of the runtime, not on the runtime itself"
+    );
+}

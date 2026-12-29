@@ -1,9 +1,57 @@
-//! Runtime-wide types: [`OperatingMode`].
+//! What the state transition function needs of a runtime ([`Runtime`]), and runtime-wide types
+//! ([`OperatingMode`]).
 
 use borsh::{BorshDeserialize, BorshSerialize};
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::ConsensusType;
+use crate::authenticator::RuntimeVersions;
+use crate::capabilities::{HasCapabilities, TransactionAuthenticator};
+use crate::{
+    BlockHooks, ConsensusType, DispatchCall, FinalizeHook, Genesis, HasKernel,
+    RuntimeEventProcessor, Spec, TxHooks,
+};
+
+/// A runtime: everything the state transition function needs of it.
+///
+/// - [`DispatchCall`]: its call type, dispatch and layout;
+/// - [`Genesis`]: its genesis;
+/// - [`TxHooks`], [`BlockHooks`], [`FinalizeHook`]: its hooks ([`FinalizeHook`] is in every
+///   build, though only the native one calls it);
+/// - [`RuntimeEventProcessor`]: its event type;
+/// - [`HasCapabilities`]: gas enforcement, authorization, the sequencer's authorization and pay,
+///   proof processing;
+/// - [`HasKernel`]: the kernel, its chain state and blob selector;
+/// - [`RuntimeVersions`]: the transaction versions it accepts;
+/// - [`Default`]: the state transition function builds the runtime for each slot.
+///
+/// Not here, unlike upstream: the chain ID comes from genesis, node configuration is Phase 10's,
+/// APIs Phase 13's, the sequencer's hooks Phase 11's, and the operating mode lives in its
+/// module. There is no call wrapper: an authenticator decodes the runtime's call type itself.
+///
+/// The authenticator must check the runtime's own version table ([`RuntimeVersions`]), e.g.
+/// `type Auth = SelendraAuthenticator<S, Self, Self, _>`, so the table the chain advertises is
+/// the one it enforces; nothing in this trait forces it.
+///
+/// [`DispatchCall::MODULES`] lists the modules in the order their hooks run (see there).
+pub trait Runtime<S: Spec>:
+    DispatchCall<Spec = S>
+    + Genesis<Spec = S>
+    + TxHooks<Spec = S>
+    + BlockHooks<Spec = S>
+    + FinalizeHook<Spec = S>
+    + RuntimeEventProcessor
+    + HasCapabilities<S>
+    + HasKernel<S>
+    + RuntimeVersions
+    + Default
+    + Send
+    + Sync
+    + 'static
+{
+    /// The runtime's authenticator, which decodes its call type and checks its version table
+    /// ([`RuntimeVersions`]).
+    type Auth: TransactionAuthenticator<S, Decodable = <Self as DispatchCall>::Decodable>;
+}
 
 /// How the rollup is secured: zk proofs, or a trusted operator (launch).
 ///

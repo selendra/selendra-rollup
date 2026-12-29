@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use proc_macro2::{Ident, Literal, Span, TokenStream};
 use quote::{ToTokens, quote};
-use syn::{Data, DataStruct, DeriveInput, Fields, GenericParam, LitStr, Type};
+use syn::{Data, DataStruct, DeriveInput, Field, Fields, GenericParam, LitStr, Type};
 
 use crate::common;
 
@@ -38,6 +38,9 @@ pub(crate) struct RuntimeModule<'a> {
     pub(crate) ty: &'a Type,
     /// The field's name in `PascalCase`: the module's variant in the message enums.
     pub(crate) variant: Ident,
+    /// The field's attributes (`DispatchCall` reads `#[runtime(…)]`; the other derives ignore
+    /// it).
+    pub(crate) source: &'a Field,
 }
 
 impl<'a> Runtime<'a> {
@@ -95,6 +98,7 @@ impl<'a> Runtime<'a> {
                 field: ident,
                 ty: &field.ty,
                 variant,
+                source: field,
             });
         }
         Ok(Self {

@@ -247,14 +247,14 @@ impl<S: Spec> Module for Reader<S> {
     }
 }
 
-/// The runtime: field order (`reader`, `primary`, `second`, `third`) is neither the order of
-/// the discriminants (247, 250, 248, 249) nor of the names, and the field `primary` holds the
-/// module named `first`.
+/// The runtime: field order (`second`, `primary`, `reader`, `third`) is neither the order of
+/// the discriminants (248, 250, 247, 249) nor of the names, and the field `primary` holds the
+/// module named `first`. `primary` comes before `reader`, which holds its module.
 #[derive(Clone, Default, DispatchCall, MessageCodec, Genesis, Event, Hooks)]
 pub struct Rt<S: Spec, T: Payload> {
-    pub reader: Reader<S>,
-    pub primary: First<S>,
     pub second: Second<S>,
+    pub primary: First<S>,
+    pub reader: Reader<S>,
     pub third: Third<S, T>,
 }
 
@@ -330,9 +330,9 @@ fn runtime_modules_and_variants() {
     assert_eq!(
         R::MODULES,
         [
-            ModuleDescriptor::of::<Reader<S>>(),
-            ModuleDescriptor::of::<First<S>>(),
             ModuleDescriptor::of::<Second<S>>(),
+            ModuleDescriptor::of::<First<S>>(),
+            ModuleDescriptor::of::<Reader<S>>(),
             ModuleDescriptor::of::<Third<S, u32>>(),
         ]
     );
@@ -340,16 +340,16 @@ fn runtime_modules_and_variants() {
         R::MODULES.iter().map(|m| m.key()).collect::<Vec<_>>(),
         [
             ModuleKey {
-                discriminant: READER,
-                name: "reader"
+                discriminant: SECOND,
+                name: "second"
             },
             ModuleKey {
                 discriminant: FIRST,
                 name: "first"
             },
             ModuleKey {
-                discriminant: SECOND,
-                name: "second"
+                discriminant: READER,
+                name: "reader"
             },
             ModuleKey {
                 discriminant: THIRD,
@@ -526,7 +526,7 @@ fn runtime_call_json_roundtrip() {
     let error = serde_json::from_str::<Call>(r#"{"primary":5}"#).unwrap_err();
     assert!(
         error.to_string().starts_with(
-            "unknown variant `primary`, expected one of `reader`, `first`, `second`, `third`"
+            "unknown variant `primary`, expected one of `second`, `first`, `reader`, `third`"
         ),
         "{error}"
     );
@@ -548,7 +548,7 @@ fn runtime_call_json_schema() {
         .iter()
         .map(|variant| variant["required"][0].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["reader", "first", "second", "third"]);
+    assert_eq!(names, ["second", "first", "reader", "third"]);
     assert_eq!(variants[1]["additionalProperties"], false);
     assert_eq!(variants[1]["properties"]["first"]["type"], "integer");
     let schema = serde_json::to_value(schemars::schema_for!(Event)).unwrap();
@@ -562,10 +562,10 @@ fn runtime_call_json_schema() {
 #[test]
 fn runtime_schema_admits_no_message_of_a_module_without_messages() {
     let schema = serde_json::to_value(schemars::schema_for!(Call)).unwrap();
-    assert_eq!(schema["oneOf"][0]["properties"]["reader"], false);
+    assert_eq!(schema["oneOf"][2]["properties"]["reader"], false);
     assert!(serde_json::from_str::<Call>(r#"{"reader":null}"#).is_err());
     let schema = serde_json::to_value(schemars::schema_for!(Event)).unwrap();
-    for (i, name) in [(0, "reader"), (3, "third")] {
+    for (i, name) in [(2, "reader"), (3, "third")] {
         assert_eq!(schema["oneOf"][i]["properties"][name], false, "{name}");
         let json = format!(r#"{{"{name}":null}}"#);
         assert!(serde_json::from_str::<Event>(&json).is_err(), "{json}");
@@ -744,8 +744,8 @@ fn runtime_event_json_roundtrip() {
 // -------------------------------------------------------------------------------------------
 // Genesis
 
-/// Genesis runs each module after its dependencies: `reader` (listed first) sees `first`'s
-/// genesis value; every module's genesis ran.
+/// Genesis runs each module after its dependencies (which the layout check also lists first):
+/// `reader` sees `first`'s genesis value; every module's genesis ran.
 #[test]
 fn genesis_runs_in_dependency_order() {
     let mut runtime = R::default();
@@ -762,14 +762,14 @@ fn genesis_runs_in_dependency_order() {
 /// field): unknown and missing fields are errors.
 #[test]
 fn genesis_config_json_is_strict() {
-    let json = r#"{"reader":null,"primary":7,"second":null,"third":null}"#;
+    let json = r#"{"second":null,"primary":7,"reader":null,"third":null}"#;
     let parsed: RtGenesisConfig<S, u32> = serde_json::from_str(json).unwrap();
     assert_eq!(parsed, config(7));
     assert_eq!(serde_json::to_string(&parsed).unwrap(), json);
     assert_eq!(parsed.clone(), parsed);
     assert_eq!(
         format!("{parsed:?}"),
-        "RtGenesisConfig { reader: (), primary: 7, second: (), third: () }"
+        "RtGenesisConfig { second: (), primary: 7, reader: (), third: () }"
     );
     // Binary formats: the fields in order.
     let binary = postcard::to_allocvec(&parsed).unwrap();
@@ -797,7 +797,7 @@ fn genesis_config_json_is_strict() {
     for (json, message) in [
         (
             r#"{"reader":null,"primary":7,"second":null,"third":null,"extra":1}"#,
-            "unknown field `extra`, expected one of `reader`, `primary`, `second`, `third`",
+            "unknown field `extra`, expected one of `second`, `primary`, `reader`, `third`",
         ),
         (
             r#"{"reader":null,"second":null,"third":null}"#,
@@ -810,7 +810,7 @@ fn genesis_config_json_is_strict() {
         (
             "[null,7,null,null]",
             "invalid type: sequence, expected the genesis configuration RtGenesisConfig: an \
-             object with the fields `reader`, `primary`, `second`, `third`",
+             object with the fields `second`, `primary`, `reader`, `third`",
         ),
     ] {
         let error = serde_json::from_str::<RtGenesisConfig<S, u32>>(json).unwrap_err();
@@ -1179,6 +1179,28 @@ fn layout_rejects_a_held_module_of_another_type() {
     ];
     assert_eq!(check_layout(&modules), Ok(()));
     assert_eq!(validate_layout(&modules), Ok(()));
+}
+
+/// A runtime listing `reader` before the module it holds would run its hooks first: the layout
+/// check refuses it, at compile time (E0080, see `DispatchCall`'s doctests) and at run time.
+#[test]
+fn layout_rejects_a_holder_listed_before_its_dependency() {
+    let modules = [
+        ModuleDescriptor::of::<Reader<S>>(),
+        ModuleDescriptor::of::<First<S>>(),
+    ];
+    let expected = LayoutError::DependencyAfterHolder {
+        module: ModuleKey {
+            discriminant: READER,
+            name: "reader",
+        },
+        dependency: ModuleKey {
+            discriminant: FIRST,
+            name: "first",
+        },
+    };
+    assert_eq!(check_layout(&modules), Err(expected));
+    assert_eq!(validate_layout(&modules), Err(expected));
 }
 
 impl Payload for u64 {}

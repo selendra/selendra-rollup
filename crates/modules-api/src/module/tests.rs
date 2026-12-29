@@ -405,8 +405,8 @@ impl<S: Spec> Module for Plain<S> {
 
 #[derive(Debug, Clone, Default)]
 struct TestRuntime<S: Spec> {
-    hooked: Hooked<S>,
     counter: Counter<S>,
+    hooked: Hooked<S>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ConsensusType)]
@@ -465,8 +465,8 @@ impl<S: Spec> DispatchCall for TestRuntime<S> {
     type Decodable = TestRuntimeCall;
 
     const MODULES: &'static [ModuleDescriptor] = &[
-        ModuleDescriptor::of::<Hooked<S>>(),
         ModuleDescriptor::of::<Counter<S>>(),
+        ModuleDescriptor::of::<Hooked<S>>(),
     ];
 
     fn dispatch_call<T: TxState<S>>(
@@ -531,8 +531,8 @@ impl<S: Spec> Genesis for TestRuntime<S> {
         let () = <Self as DispatchCall>::__CHECK_LAYOUT;
         Self::validate_layout()?;
         let order = sort_values_by_modules_dependencies(vec![
-            (ModuleDescriptor::of::<Hooked<S>>(), Field::Hooked),
             (ModuleDescriptor::of::<Counter<S>>(), Field::Counter),
+            (ModuleDescriptor::of::<Hooked<S>>(), Field::Hooked),
         ])
         .map_err(anyhow::Error::from)?;
         for field in order {
@@ -867,8 +867,8 @@ fn derive_matches_hand_written_module_info() {
 // -------------------------------------------------------------------------------------------
 // Genesis
 
-/// The runtime's genesis runs the counter before `hooked` (which depends on it and is listed
-/// first): `hooked` sees the counter's genesis value.
+/// The runtime's genesis runs the counter before `hooked` (which depends on it, so the layout
+/// check also lists it first): `hooked` sees the counter's genesis value.
 #[test]
 fn genesis_runs_in_dependency_order() {
     let storage = genesis_storage(41);
@@ -1399,8 +1399,8 @@ fn module_bounds() {
 /// The test runtime, derived.
 #[derive(Debug, Clone, Default, DispatchCall, MessageCodec, Genesis, Event, Hooks)]
 struct DerivedRuntime<S: Spec> {
-    hooked: Hooked<S>,
     counter: Counter<S>,
+    hooked: Hooked<S>,
 }
 
 /// What the runtime derives generate is what the hand-written runtime does (the way S7 wrote

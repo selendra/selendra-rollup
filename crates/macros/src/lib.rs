@@ -63,9 +63,10 @@ pub fn derive_consensus_type(input: TokenStream) -> TokenStream {
 }
 
 /// Derives `DispatchCall` for a runtime (a struct with one module per field, generic over its
-/// spec first), and generates its call type `{Runtime}Call`. See
+/// spec first), and generates its call type `{Runtime}Call`; a field marked
+/// `#[runtime(call_from)]` also gives `From` its module's call message. See
 /// `selendra_modules_api::DispatchCall`.
-#[proc_macro_derive(DispatchCall)]
+#[proc_macro_derive(DispatchCall, attributes(runtime))]
 pub fn derive_dispatch_call(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     expand(dispatch_call::derive(&input))

@@ -1,7 +1,8 @@
 //! The derives' attributes: for `#[derive(ModuleInfo)]`,
 //! `#[module_info(discriminant = N, name = "…")]` on the struct and one of `#[id]`,
 //! `#[state(item = N)]`, `#[module]`, `#[phantom]` on each field; for
-//! `#[derive(ConsensusType)]`, an optional `#[consensus_type(bound(…))]` on the type.
+//! `#[derive(ConsensusType)]`, an optional `#[consensus_type(bound(…))]` on the type; for
+//! `#[derive(DispatchCall)]`, an optional `#[runtime(call_from)]` on a field of the runtime.
 //!
 //! Unknown keys inside these attributes are errors (upstream had keys it accepted and then
 //! hit `unreachable!` on, P5-30); other attributes on a field (doc comments, `#[allow]`,
@@ -221,6 +222,55 @@ pub(crate) fn consensus_type_bound(
     })?;
     let predicates = bound.ok_or_else(|| syn::Error::new_spanned(attr, CONSENSUS_TYPE_FORM))?;
     Ok(Some(ConsensusTypeBound { attr, predicates }))
+}
+
+const RUNTIME_FORM: &str = "expected `#[runtime(call_from)]`";
+const RUNTIME_ON_TYPE: &str = "`#[runtime]` goes on a field of the runtime, not on the runtime \
+     itself";
+
+/// Checks that the runtime struct itself has no `#[runtime]` (it would otherwise be ignored).
+pub(crate) fn no_runtime_attr(input: &DeriveInput) -> syn::Result<()> {
+    match input
+        .attrs
+        .iter()
+        .find(|attr| attr.path().is_ident("runtime"))
+    {
+        Some(attr) => Err(syn::Error::new_spanned(attr, RUNTIME_ON_TYPE)),
+        None => Ok(()),
+    }
+}
+
+/// Whether the runtime's `field` is marked `#[runtime(call_from)]`.
+pub(crate) fn call_from(field: &Field) -> syn::Result<bool> {
+    let mut call_from = false;
+    for attr in &field.attrs {
+        if !attr.path().is_ident("runtime") {
+            continue;
+        }
+        let Meta::List(list) = &attr.meta else {
+            return Err(syn::Error::new_spanned(attr, RUNTIME_FORM));
+        };
+        if list.tokens.is_empty() {
+            return Err(syn::Error::new_spanned(attr, RUNTIME_FORM));
+        }
+        attr.parse_nested_meta(|meta| {
+            if !meta.path.is_ident("call_from") {
+                return Err(meta.error(format!(
+                    "unknown key `{}` in `#[runtime]`: expected `call_from`",
+                    path_name(&meta.path)
+                )));
+            }
+            if call_from {
+                return Err(meta.error("duplicate `call_from` in `#[runtime]`"));
+            }
+            if !meta.input.is_empty() && !meta.input.peek(Token![,]) {
+                return Err(syn::Error::new(meta.input.span(), RUNTIME_FORM));
+            }
+            call_from = true;
+            Ok(())
+        })?;
+    }
+    Ok(call_from)
 }
 
 /// Parses the attribute that says what `field` (named `ident`) is.

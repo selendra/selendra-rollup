@@ -1,5 +1,6 @@
-//! Batches: what the blob selector hands the state transition function ([`BatchWithId`]) and
-//! what it records about each one ([`BatchReceipt`], [`BatchSequencerReceipt`]).
+//! Batches: what the blob selector hands the state transition function ([`SelectedBlob`], with
+//! its [`BlobDataWithId`]; a batch is a [`BatchWithId`]) and what it records about each batch
+//! ([`BatchReceipt`], [`BatchSequencerReceipt`]).
 //!
 //! Like [`tx_receipt`](crate::tx_receipt)'s, batch receipts are native records, not consensus
 //! types.
@@ -12,7 +13,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::capabilities::Rewards;
-use crate::{Gas, Spec, TxReceiptContents};
+use crate::{Amount, Gas, Spec, TxReceiptContents};
 
 /// The receipt of a batch.
 pub type BatchReceipt<S> =
@@ -23,10 +24,79 @@ pub type BatchReceipt<S> =
 pub struct BatchWithId<S: Spec> {
     /// The transactions.
     pub batch: Arc<Vec<FullyBakedTx>>,
-    /// The hash of the DA blob that carried the batch, not a hash of its contents.
+    /// The hash of the DA blob that carried the batch, not a hash of its contents, while a blob
+    /// holds one batch (every format so far). A multi-batch blob format (Phase 11) gives batch
+    /// `i` of a blob the id `SHA-256(blob_hash ‖ i as u32 LE)`; it is another format, so the two
+    /// rules never meet. The id goes into receipts and the ledger, never into state.
     pub id: [u8; 32],
     /// The address of the sequencer that submitted the batch.
     pub sequencer_address: S::Address,
+}
+
+/// A blob the blob selector chose to run. It stays in the process: it has no encoding.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SelectedBlob<S: Spec, B = BatchWithId<S>> {
+    /// What the blob holds.
+    pub blob_data: BlobDataWithId<S, B>,
+    /// The DA address that submitted the blob.
+    pub sender: <S::Da as DaSpec>::Address,
+    /// The tokens reserved from the sender for pre-execution checks, if any.
+    pub reserved_gas_tokens: Option<Amount>,
+}
+
+impl<S: Spec, B> SelectedBlob<S, B> {
+    /// Applies `f` to the batch, if the blob is one ([`BlobDataWithId::map_batch`]).
+    pub fn map_batch<B1>(self, f: impl FnOnce(B) -> B1) -> SelectedBlob<S, B1> {
+        SelectedBlob {
+            blob_data: self.blob_data.map_batch(f),
+            sender: self.sender,
+            reserved_gas_tokens: self.reserved_gas_tokens,
+        }
+    }
+}
+
+/// What a selected blob holds, with its id. It stays in the process: it has no encoding.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BlobDataWithId<S: Spec, B = BatchWithId<S>> {
+    /// A batch of transactions, which carries its own id.
+    Batch(B),
+    /// A proof.
+    Proof {
+        /// The proof's bytes.
+        proof: Arc<[u8]>,
+        /// The hash of the DA blob that carried the proof.
+        id: [u8; 32],
+        /// The address of the sequencer that submitted the proof.
+        sequencer_address: S::Address,
+    },
+    /// The forced registration of a sequencer: one transaction.
+    EmergencyRegistration {
+        /// The transaction.
+        tx: FullyBakedTx,
+        /// The hash of the DA blob that carried it.
+        id: [u8; 32],
+    },
+}
+
+impl<S: Spec, B> BlobDataWithId<S, B> {
+    /// Applies `f` to the batch; the other kinds are unchanged.
+    pub fn map_batch<B1>(self, f: impl FnOnce(B) -> B1) -> BlobDataWithId<S, B1> {
+        match self {
+            Self::Batch(batch) => BlobDataWithId::Batch(f(batch)),
+            Self::Proof {
+                proof,
+                id,
+                sequencer_address,
+            } => BlobDataWithId::Proof {
+                proof,
+                id,
+                sequencer_address,
+            },
+            Self::EmergencyRegistration { tx, id } => {
+                BlobDataWithId::EmergencyRegistration { tx, id }
+            }
+        }
+    }
 }
 
 /// The outcome of a batch for its sequencer.
@@ -71,7 +141,7 @@ mod tests {
 
     use super::*;
     use crate::test_utils::{MockAddress, MockDaSpec, TestSpec};
-    use crate::{Amount, GasPrice, GasUnit};
+    use crate::{GasPrice, GasUnit};
 
     fn sequencer_receipt() -> BatchSequencerReceipt<TestSpec> {
         BatchSequencerReceipt {
@@ -81,6 +151,56 @@ mod tests {
             outcome: BatchSequencerOutcome {
                 rewards: Rewards::new(Amount::new(2), Amount::new(9)),
             },
+        }
+    }
+
+    #[test]
+    fn map_batch_keeps_everything_but_the_batch() {
+        let address = selendra_primitives::MultiAddressEvm::Standard(
+            selendra_primitives::Address::new([1; 28]),
+        );
+        let blobs: [BlobDataWithId<TestSpec, u8>; 3] = [
+            BlobDataWithId::Batch(3),
+            BlobDataWithId::Proof {
+                proof: Arc::from([1u8, 2, 3]),
+                id: [4; 32],
+                sequencer_address: address,
+            },
+            BlobDataWithId::EmergencyRegistration {
+                tx: FullyBakedTx::new(vec![5].into()).unwrap(),
+                id: [6; 32],
+            },
+        ];
+        let expected: [BlobDataWithId<TestSpec, u16>; 3] = [
+            BlobDataWithId::Batch(30),
+            BlobDataWithId::Proof {
+                proof: Arc::from([1u8, 2, 3]),
+                id: [4; 32],
+                sequencer_address: address,
+            },
+            BlobDataWithId::EmergencyRegistration {
+                tx: FullyBakedTx::new(vec![5].into()).unwrap(),
+                id: [6; 32],
+            },
+        ];
+        for (blob_data, expected) in blobs.into_iter().zip(expected) {
+            assert_eq!(
+                blob_data.clone().map_batch(|batch| u16::from(batch) * 10),
+                expected
+            );
+            let selected = SelectedBlob {
+                blob_data,
+                sender: MockAddress::new([5; 32]),
+                reserved_gas_tokens: Some(Amount::new(8)),
+            };
+            assert_eq!(
+                selected.map_batch(|batch| u16::from(batch) * 10),
+                SelectedBlob {
+                    blob_data: expected,
+                    sender: MockAddress::new([5; 32]),
+                    reserved_gas_tokens: Some(Amount::new(8)),
+                }
+            );
         }
     }
 

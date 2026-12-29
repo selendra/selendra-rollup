@@ -8,12 +8,14 @@ use selendra_state::{
     StateCheckpoint, StateReader, StateWriter, Storage,
 };
 
+use crate::Spec;
+
 /// A kernel for tests: it keeps the visible slot number, the rollup height and the true slot
 /// number in three kernel state values at fixed prefixes ([`MockKernel::VISIBLE_SLOT_NUMBER`],
 /// [`MockKernel::ROLLUP_HEIGHT`], [`MockKernel::TRUE_SLOT_NUMBER`]; module byte `0`, which no
 /// module may use), and supplies the closures that read them on a checkpoint
 /// ([`StateCheckpoint::new_with`], [`StateCheckpoint::refresh_versions`]), like Phase 8's kernel
-/// will.
+/// will. It implements [`Kernel`](crate::Kernel) with the same reads.
 ///
 /// Upstream's `MockKernel` held the slot numbers in fields and handed them to the checkpoint
 /// from outside; here they are read from the checkpoint's own state, so the reads are recorded
@@ -81,5 +83,12 @@ impl MockKernel {
     ) {
         Self::write_versions(checkpoint, versions);
         checkpoint.refresh_versions(Self::read_versions);
+    }
+}
+
+impl<S: Spec> crate::Kernel<S> for MockKernel {
+    fn read_versions(&self, reader: &mut BootstrapReader<'_, S::Storage>) -> CheckpointVersions {
+        // The inherent function: an inherent item comes before a trait's in a path.
+        Self::read_versions(reader)
     }
 }

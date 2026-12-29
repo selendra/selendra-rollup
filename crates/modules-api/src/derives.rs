@@ -455,10 +455,11 @@ pub use selendra_macros::ConsensusType;
 /// type `{Runtime}Call`.
 ///
 /// A runtime is a struct with named fields, generic over its spec first (other generic
-/// parameters are allowed), each field a module running with that spec. The runtime derives
-/// (this one, [`MessageCodec`](macro@crate::MessageCodec), [`Genesis`](macro@crate::Genesis),
-/// [`Event`](macro@crate::Event), [`Hooks`](macro@crate::Hooks)) take no attributes; the other
-/// four need this one's impl (its layout check, below).
+/// parameters are allowed), each field a module running with that spec. The runtime derives are
+/// this one, [`MessageCodec`](macro@crate::MessageCodec), [`Genesis`](macro@crate::Genesis),
+/// [`Event`](macro@crate::Event) and [`Hooks`](macro@crate::Hooks); the other four need this
+/// one's impl (its layout check, below). The only attribute is `#[runtime(call_from)]` on a
+/// field ([`From`](#from-a-modules-call-message), below), which only this derive reads.
 ///
 /// Below, `Bank` (discriminant 240, name `bank`) and `Accounts` (241, `accounts`, holding a
 /// `Bank`) are modules taking `u8` calls (hidden):
@@ -493,8 +494,8 @@ pub use selendra_macros::ConsensusType;
 /// # module!(Accounts, 241, "accounts", Bank);
 /// #[derive(Clone, Default, DispatchCall, MessageCodec, Genesis, Event, Hooks)]
 /// pub struct Runtime<S: Spec> {
-///     pub accounts: Accounts<S>,
 ///     pub bank: Bank<S>,
+///     pub accounts: Accounts<S>,
 /// }
 ///
 /// type Rt = Runtime<TestSpec>;
@@ -513,11 +514,13 @@ pub use selendra_macros::ConsensusType;
 ///
 /// let runtime = Rt::default();
 /// assert_eq!(runtime.module_id(&Call::Bank(7)), runtime.bank.id());
-/// assert_eq!(Rt::MODULES, [ModuleDescriptor::of::<Accounts<TestSpec>>(), ModuleDescriptor::of::<Bank<TestSpec>>()]);
+/// assert_eq!(Rt::MODULES, [ModuleDescriptor::of::<Bank<TestSpec>>(), ModuleDescriptor::of::<Accounts<TestSpec>>()]);
 /// assert_eq!(Rt::validate_layout(), Ok(()));
 /// ```
 ///
 /// # Generated
+/// (And [`From`](#from-a-modules-call-message) for the marked fields.)
+///
 /// - At the call site, with the runtime's visibility and generic parameters, `{Runtime}Call`
 ///   (`RuntimeCall` above): an enum with one variant per module, named after the field in
 ///   `PascalCase` (`sequencer_registry` → `SequencerRegistry`, without `r#`), holding the
@@ -544,8 +547,130 @@ pub use selendra_macros::ConsensusType;
 /// (upstream generated fixed names: P5-33). The generated methods' generic parameters are
 /// named unlike anything the runtime's generics, where clause and module types name.
 ///
+/// # `From` a module's call message
+/// A field marked `#[runtime(call_from)]` also gets
+/// `From<M::CallMessage>` for `{Runtime}Call`, wrapping the message in the field's variant (an
+/// authenticator that builds a module's call, the EVM's, requires it). It is opt-in: modules
+/// without calls share [`NotInstantiable`](crate::NotInstantiable), and several modules may
+/// share a message type, so an impl for every module would conflict (E0119), as two marked
+/// fields with one message type do.
+///
+/// ```
+/// # use std::marker::PhantomData;
+/// # use selendra_modules_api::*;
+/// # use selendra_modules_api::test_utils::TestSpec;
+/// # macro_rules! module {
+/// #     ($module:ident, $discriminant:tt, $name:tt $(, $dependency:ident)?) => {
+/// #         #[derive(Clone, ModuleInfo)]
+/// #         #[module_info(discriminant = $discriminant, name = $name)]
+/// #         pub struct $module<S: Spec> {
+/// #             #[id]
+/// #             pub id: ModuleId,
+/// #             $(#[module] pub dependency: $dependency<S>,)?
+/// #             #[phantom]
+/// #             spec: ::core::marker::PhantomData<S>,
+/// #         }
+/// #         impl<S: Spec> Module for $module<S> {
+/// #             type Config = u8;
+/// #             type CallMessage = u8;
+/// #             type Event = NotInstantiable;
+/// #             type Error = anyhow::Error;
+/// #             fn call(&mut self, _: u8, _: &Context<S>, _: &mut impl TxState<S>) -> anyhow::Result<()> {
+/// #                 Ok(())
+/// #             }
+/// #         }
+/// #     };
+/// # }
+/// # module!(Bank, 240, "bank");
+/// #[derive(DispatchCall)]
+/// pub struct Runtime<S: Spec> {
+///     #[runtime(call_from)]
+///     pub bank: Bank<S>,
+/// }
+///
+/// assert_eq!(RuntimeCall::<TestSpec>::from(7), RuntimeCall::Bank(7));
+/// ```
+///
+/// Two marked fields with one message type:
+///
+/// ```compile_fail,E0119
+/// # use std::marker::PhantomData;
+/// # use selendra_modules_api::*;
+/// # use selendra_modules_api::test_utils::TestSpec;
+/// # macro_rules! module {
+/// #     ($module:ident, $discriminant:tt, $name:tt $(, $dependency:ident)?) => {
+/// #         #[derive(Clone, ModuleInfo)]
+/// #         #[module_info(discriminant = $discriminant, name = $name)]
+/// #         pub struct $module<S: Spec> {
+/// #             #[id]
+/// #             pub id: ModuleId,
+/// #             $(#[module] pub dependency: $dependency<S>,)?
+/// #             #[phantom]
+/// #             spec: ::core::marker::PhantomData<S>,
+/// #         }
+/// #         impl<S: Spec> Module for $module<S> {
+/// #             type Config = u8;
+/// #             type CallMessage = u8;
+/// #             type Event = NotInstantiable;
+/// #             type Error = anyhow::Error;
+/// #             fn call(&mut self, _: u8, _: &Context<S>, _: &mut impl TxState<S>) -> anyhow::Result<()> {
+/// #                 Ok(())
+/// #             }
+/// #         }
+/// #     };
+/// # }
+/// # module!(Bank, 240, "bank");
+/// # module!(Accounts, 241, "accounts", Bank);
+/// #[derive(DispatchCall)]
+/// pub struct Runtime<S: Spec> {
+///     #[runtime(call_from)]
+///     pub bank: Bank<S>,
+///     #[runtime(call_from)]
+///     pub accounts: Accounts<S>, // also takes `u8`
+/// }
+/// ```
+///
+/// An unmarked field has no impl:
+///
+/// ```compile_fail,E0277
+/// # use std::marker::PhantomData;
+/// # use selendra_modules_api::*;
+/// # use selendra_modules_api::test_utils::TestSpec;
+/// # macro_rules! module {
+/// #     ($module:ident, $discriminant:tt, $name:tt $(, $dependency:ident)?) => {
+/// #         #[derive(Clone, ModuleInfo)]
+/// #         #[module_info(discriminant = $discriminant, name = $name)]
+/// #         pub struct $module<S: Spec> {
+/// #             #[id]
+/// #             pub id: ModuleId,
+/// #             $(#[module] pub dependency: $dependency<S>,)?
+/// #             #[phantom]
+/// #             spec: ::core::marker::PhantomData<S>,
+/// #         }
+/// #         impl<S: Spec> Module for $module<S> {
+/// #             type Config = u8;
+/// #             type CallMessage = u8;
+/// #             type Event = NotInstantiable;
+/// #             type Error = anyhow::Error;
+/// #             fn call(&mut self, _: u8, _: &Context<S>, _: &mut impl TxState<S>) -> anyhow::Result<()> {
+/// #                 Ok(())
+/// #             }
+/// #         }
+/// #     };
+/// # }
+/// # module!(Bank, 240, "bank");
+/// #[derive(DispatchCall)]
+/// pub struct Runtime<S: Spec> {
+///     pub bank: Bank<S>,
+/// }
+///
+/// fn wrap<C: From<u8>>() {}
+/// wrap::<RuntimeCall<TestSpec>>();
+/// ```
+///
 /// # Errors
-/// At compile time, spanned at the input: an enum, a union, a tuple or unit struct, no generic
+/// At compile time, spanned at the input: `#[runtime]` other than `#[runtime(call_from)]` on a
+/// field (another key, a repeated one, none), or on the runtime itself; an enum, a union, a tuple or unit struct, no generic
 /// parameter or a lifetime or const one first, no field, two fields with the same variant name
 /// (`foo_bar` and `foo__bar`), a field whose `PascalCase` is not an identifier (`self_`). A
 /// field that is not a module, or runs with another spec (E0271), fails to compile.
@@ -556,7 +681,9 @@ pub use selendra_macros::ConsensusType;
 /// [`DEPENDENCIES`](crate::ModuleInfo::DEPENDENCIES) (the modules it holds) the runtime's
 /// module with that discriminant and name, deeply: the same identity, state layout and
 /// dependencies (upstream checked only that the runtime's own modules had distinct
-/// discriminants, and only at genesis: P5-25). The derived codecs
+/// discriminants, and only at genesis: P5-25). Each dependency is also listed before its holder,
+/// so that its hooks run first ([`Hooks`](macro@crate::Hooks) runs them in field order). The
+/// derived codecs
 /// (borsh and serde, both ways), the JSON schema, `module_discriminant`/`module_name`, dispatch,
 /// `EncodeCall`, genesis and its configuration's codecs, event mapping and hooks evaluate
 /// [`DispatchCall`](trait@crate::DispatchCall)'s layout check, a constant: instantiating the
@@ -572,8 +699,48 @@ pub use selendra_macros::ConsensusType;
 /// Each of these fails with E0080: two modules with one discriminant, two with one name (also
 /// when the program only encodes a call to JSON, or asks a call for its module's name), a
 /// module holding a module the runtime does not have, a module holding another module type
-/// with a runtime module's discriminant and name, and a hand-written module with the
-/// discriminant `0` (the module derive rejects it):
+/// with a runtime module's discriminant and name, a module listed before a module it holds, and
+/// a hand-written module with the discriminant `0` (the module derive rejects it):
+///
+/// ```compile_fail,E0080
+/// # use std::marker::PhantomData;
+/// # use selendra_modules_api::*;
+/// # use selendra_modules_api::test_utils::TestSpec;
+/// # macro_rules! module {
+/// #     ($module:ident, $discriminant:tt, $name:tt $(, $dependency:ident)?) => {
+/// #         #[derive(Clone, ModuleInfo)]
+/// #         #[module_info(discriminant = $discriminant, name = $name)]
+/// #         pub struct $module<S: Spec> {
+/// #             #[id]
+/// #             pub id: ModuleId,
+/// #             $(#[module] pub dependency: $dependency<S>,)?
+/// #             #[phantom]
+/// #             spec: ::core::marker::PhantomData<S>,
+/// #         }
+/// #         impl<S: Spec> Module for $module<S> {
+/// #             type Config = u8;
+/// #             type CallMessage = u8;
+/// #             type Event = NotInstantiable;
+/// #             type Error = anyhow::Error;
+/// #             fn call(&mut self, _: u8, _: &Context<S>, _: &mut impl TxState<S>) -> anyhow::Result<()> {
+/// #                 Ok(())
+/// #             }
+/// #         }
+/// #     };
+/// # }
+/// # module!(Bank, 240, "bank");
+/// # module!(Accounts, 241, "accounts", Bank);
+/// // `Accounts` holds a `Bank` (hidden), listed after it: its hooks would run first.
+/// #[derive(DispatchCall)]
+/// pub struct Runtime<S: Spec> {
+///     pub accounts: Accounts<S>,
+///     pub bank: Bank<S>,
+/// }
+///
+/// fn main() {
+///     let _ = Runtime::<TestSpec>::decode(&[241, 7]);
+/// }
+/// ```
 ///
 /// ```compile_fail,E0080
 /// # use std::marker::PhantomData;
@@ -1013,8 +1180,9 @@ pub use selendra_macros::MessageCodec;
 /// see [`DispatchCall`](macro@crate::DispatchCall), whose derive this one needs; and again at
 /// run time), then runs each module's genesis, every module after the modules it depends on
 /// ([`sort_values_by_modules_dependencies`](crate::sort_values_by_modules_dependencies): a
-/// cycle is an error), otherwise in field order. The first error is returned (and the caller
-/// reverts the genesis state). No module is special (upstream required a `chain_state` field).
+/// cycle is an error), otherwise in field order. The layout check requires a dependency to be
+/// listed before its holder, so in a runtime that passes it this is the field order. The first
+/// error is returned (and the caller reverts the genesis state). No module is special (upstream required a `chain_state` field).
 ///
 /// ```
 /// # use std::marker::PhantomData;
@@ -1047,8 +1215,8 @@ pub use selendra_macros::MessageCodec;
 /// // `Accounts` holds a `Bank`: the bank's genesis runs first.
 /// #[derive(DispatchCall, Genesis)]
 /// pub struct Runtime<S: Spec> {
-///     pub accounts: Accounts<S>,
 ///     pub bank: Bank<S>,
+///     pub accounts: Accounts<S>,
 /// }
 ///
 /// let config: RuntimeGenesisConfig<TestSpec> =
@@ -1123,7 +1291,9 @@ pub use selendra_macros::Event;
 /// always runs: never an inherent method of the same name, nor a fallback (upstream's
 /// `(&mut self.field).hook(…)` could pick either, P5-31). A transaction hook's first error is
 /// returned unchanged (as a [`ModuleError`](crate::ModuleError)), and the later modules' hooks
-/// do not run. This derive needs [`DispatchCall`](macro@crate::DispatchCall)'s.
+/// do not run. The layout check makes a held module's hooks run before its holder's
+/// ([`check_layout`](crate::check_layout)). This derive needs
+/// [`DispatchCall`](macro@crate::DispatchCall)'s.
 ///
 /// ```
 /// # use std::marker::PhantomData;

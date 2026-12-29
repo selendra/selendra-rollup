@@ -36,7 +36,8 @@ pub trait ModuleMessage {
 /// The runtime's modules ([`MODULES`](Self::MODULES)) must follow the layout rules
 /// ([`check_layout`](crate::check_layout): no discriminant `0`, no two modules with one
 /// discriminant or one name, every held module the runtime's module with its discriminant and
-/// name: the same identity, state layout and dependencies). The derive checks them at compile
+/// name: the same identity, state layout and dependencies, and listed before its holder, so its
+/// hooks run first). The derive checks them at compile
 /// time wherever the runtime is used: its call and event codecs, its dispatch,
 /// genesis and hooks evaluate the hidden constant `__CHECK_LAYOUT`, which fails to compile
 /// (E0080, with the rule broken) when the runtime is instantiated with modules that break them.
@@ -51,7 +52,9 @@ pub trait DispatchCall: Send + Sync {
     /// The spec.
     type Spec: Spec;
 
-    /// The runtime's modules ([`ModuleDescriptor::of`] each), in the order of its fields.
+    /// The runtime's modules ([`ModuleDescriptor::of`] each), in the order their hooks run (the
+    /// derives: the order of its fields). A hand-written `MODULES` or hooks must keep it, or the
+    /// layout check's hook-order rule proves nothing.
     const MODULES: &'static [ModuleDescriptor];
 
     /// The compile-time layout check: evaluating it fails to compile (E0080) if
