@@ -300,10 +300,14 @@ pub struct ApplySlotOutputInner<Root, ChangeSet, BR, PR, Witness> {
     pub discarded_blobs: Vec<DiscardedBlob>,
     /// Witness after applying the whole block
     pub witness: Witness,
-    /// The rollup height before applying the changes.
+    /// The rollup height after the slot (its last block's; unchanged if the slot made no
+    /// block).
     pub rollup_height: RollupHeight,
     /// The canonical slot number of the transition within the rollup's DA fork.
     pub slot_number: SlotNumber,
+    /// The number of oversized unmetered writes refused during the slot, `0` if none. For
+    /// reports only: it may differ natively and in the zk guest.
+    pub refused_unmetered_writes: u64,
 }
 
 /// The result of applying a slot to current state.
@@ -346,6 +350,9 @@ pub trait StateTransitionFunction<Da: DaSpec> {
     /// The initial params of the rollup.
     type GenesisParams: GenesisParams;
 
+    /// Why [`init_chain`](Self::init_chain) failed.
+    type GenesisError: Debug + Display + Send + Sync + 'static;
+
     /// State of the rollup before transition.
     type PreState;
 
@@ -370,13 +377,16 @@ pub trait StateTransitionFunction<Da: DaSpec> {
 
     /// Perform one-time initialization for the genesis block and
     /// returns the resulting root hash and changeset.
-    /// If the init chain fails we panic.
+    ///
+    /// # Errors
+    /// Genesis failed (a bad configuration, say): nothing is to be committed, and the node
+    /// reports the error.
     fn init_chain(
         &self,
         genesis_rollup_header: &Da::BlockHeader,
         genesis_state: Self::PreState,
         params: Self::GenesisParams,
-    ) -> (Self::StateRoot, Self::ChangeSet);
+    ) -> Result<(Self::StateRoot, Self::ChangeSet), Self::GenesisError>;
 
     /// Called at each **DA-layer block** - whether or not that block contains any
     /// data relevant to the rollup.

@@ -29,6 +29,7 @@ members = [
     "crates/primitives",
     "crates/rockbound",
     "crates/state",
+    "crates/stf",
 ]
 # Built separately: the SP1 guest with the SP1 toolchain, fuzz targets with nightly `cargo fuzz`.
 exclude = ["zk/sp1-guest", "fuzz"]
@@ -86,6 +87,7 @@ selendra-primitives = { path = "crates/primitives", default-features = false }
 selendra-prover-incentives = { path = "crates/modules/prover-incentives", default-features = false }
 selendra-sequencer-registry = { path = "crates/modules/sequencer-registry", default-features = false }
 selendra-state = { path = "crates/state", default-features = false }
+selendra-stf = { path = "crates/stf", default-features = false }
 selendra-uniqueness = { path = "crates/modules/uniqueness", default-features = false }
 # Vendored (Apache-2.0) with fixes: crates/rockbound/README.md.
 rockbound = { path = "crates/rockbound" }

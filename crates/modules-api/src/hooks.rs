@@ -1,5 +1,6 @@
 //! A runtime's hooks: [`TxHooks`] around each transaction's call, [`BlockHooks`] at the
-//! beginning and end of each rollup block, and [`FinalizeHook`] after a block's state changes.
+//! beginning and end of each rollup block, and [`FinalizeHook`] after a block, natively, before
+//! the next one begins.
 //!
 //! A module's hooks are provided methods of [`Module`](crate::Module), which do nothing unless
 //! the module overrides them. A runtime implements these traits (with its derive) by calling
@@ -174,8 +175,14 @@ pub trait BlockHooks {
     fn end_rollup_block_hook(&mut self, state: &mut BlockState<'_, Self::Spec>);
 }
 
-/// Runs after a block's state changes are computed (not metered): Accessory state only. The
-/// state transition function calls it natively only, never in the zk guest.
+/// Runs after a rollup block (not metered): Accessory state only. The state transition function
+/// calls it natively only, never in the zk guest, and for a block just before the *next*
+/// block's begin hooks, with the visible hash those hooks get. So the newest block is not
+/// finalized until the next one begins.
+///
+/// It runs mid-slot, on the runtime instance whose begin hooks and blobs run next, so it must
+/// not change a module's in-memory fields (only Accessory state): that would change native
+/// execution only.
 ///
 /// Defined in every build (it changes nothing provable), so the runtime's derive needs no
 /// `cfg`.

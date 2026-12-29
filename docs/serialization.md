@@ -281,8 +281,10 @@ checked: an overflow is a `GasOverflow` failure, never a wrap or a panic.
   `ValueTooLarge`. Genesis writes are metered (`GenesisStateAccessor`, below), so the bound
   applies to them. An unmetered write (kernel, block hooks, settlement) above the bound is
   refused and recorded, in every build: not applied, the writer returns `Ok`, and the
-  checkpoint keeps the first refused write and a count (`RefusedWrites`). The native-only
-  `AccessoryDelta` writer (finalize hooks, after the root) is not bounded.
+  checkpoint keeps the first refused write and a count (`RefusedWrites`). The STF runs finalize
+  hooks natively on the checkpoint's Accessory writer (`accessory_state`), before the root, so
+  their writes are bounded the same way. The native-only `AccessoryDelta` writer (writes after
+  the root, e.g. `TestRunner`'s) is not bounded.
 - **Event key bound:** an event key of more than `MAX_EVENT_KEY_LEN` = 256 bytes (its UTF-8
   length, `key.len()`; checked before the event is charged) fails with `EventKeyTooLong`
   (`MeteredRef::check_event_key`, called by every `EventContainer::add_event`). It is the
@@ -290,8 +292,8 @@ checked: an overflow is a `GasOverflow` failure, never a wrap or a panic.
   "Node state databases"), so every event a transaction keeps can be stored: a longer key would
   make the node fail to materialize the slot.
 
-**Per-block cache.** In-memory values that are not state and live as long as the block's
-`StateCheckpoint` (`PerBlockCache`): the EVM's analyzed bytecode by code hash, the block's
+**Per-block cache.** In-memory values that are not state, one cache per rollup block
+(`PerBlockCache`), held by the `StateCheckpoint`: the EVM's analyzed bytecode by code hash, the block's
 pending transactions and receipts that the end hook reads (Phase 7).
 - *Keys.* An entry is keyed by the value's `TypeId` and a `SlotKey` the module builds from its
   own prefix, like a state item key: one slot key with two types is two entries, and a lookup
@@ -302,8 +304,9 @@ pending transactions and receipts that the end hook reads (Phase 7).
   phase) or transaction (`revert`) drops them, a leaked scope's are reverted with it, and an
   overwrite that is reverted restores the previous value. `TxScratchpad::commit` moves the
   rest into the checkpoint's cache, where the block's later transactions and the hooks
-  (`StateCheckpoint::cache_get`, `BlockState::cache_get`) see them. The checkpoint's cache is
-  dropped with it. There is no eviction, clear or delete.
+  (`StateCheckpoint::cache_get`, `BlockState::cache_get`) see them. One checkpoint spans a
+  slot's blocks, so the STF clears the cache at each block's start
+  (`StateCheckpoint::clear_per_block_cache`). There is no eviction or delete.
 - *Revertable part (P7-10).* The checkpoint's cache has a revertable and a committed part,
   like its storage caches. `TxScratchpad::commit` puts a transaction's entries, and the
   unmetered `StateCheckpoint::cache_put` (a hook's, like a hook's state writes), in the
@@ -920,6 +923,9 @@ field's position or name.
 | `{Runtime}Call` (`DispatchCall::Decodable`) | the module's `DISCRIMINANT` (one byte), then the module's `CallMessage` (borsh); a tag that is no module's discriminant is an error, and so are trailing bytes (`DispatchCall::decode` is `borsh::from_slice`) | an object with exactly one key, the module's `NAME`, holding the module's call message's JSON: `{"bank": …}`. Another key (the field's name included), two keys or none are errors. Schema: `oneOf` one object per module, inlined | the variant index is the module's `DISCRIMINANT` (a varint), then the message |
 | `{Runtime}Event` (`RuntimeEventProcessor::RuntimeEvent`) | the same: the emitting module's `DISCRIMINANT`, then its `Event` | the same, keyed by the emitting module's `NAME` (upstream's was `untagged`: two modules' events of one type were the same JSON) | the same |
 | `{Runtime}GenesisConfig` (`Genesis::Config`) | none | an object with exactly one field per module, named like the runtime's field, holding the module's `Config`; unknown fields (upstream's `chain_state` coupling included), duplicate fields and missing fields are errors, a missing field whose configuration is an `Option` included (write `null` for `None`: serde's derive would read the missing field as `None`), and so is an array. The serde impls are written out by the derive (strict, through `__private::deserialize_genesis_config`; serde's derive names primitive types unqualified and takes its bounds as strings, in which a `$crate::…` module type does not parse) | the fields in order |
+
+The state transition function's `GenesisParams` (`selendra-stf`, a config file) is JSON: an
+object with exactly `runtime` (the `{Runtime}GenesisConfig`) and `genesis_slot_number`.
 
 Upstream tagged calls and events with the module's position in the runtime (a reordering was a
 fork), derived strum discriminant enums and names, and named every generated type the same.

@@ -3301,6 +3301,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "selendra-stf"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "borsh",
+ "selendra-accounts",
+ "selendra-bank",
+ "selendra-blob-storage",
+ "selendra-capabilities",
+ "selendra-chain-state",
+ "selendra-fee-params",
+ "selendra-fee-sponsor",
+ "selendra-fee-tokens",
+ "selendra-governance",
+ "selendra-interface",
+ "selendra-kernels",
+ "selendra-mock-da",
+ "selendra-mock-zkvm",
+ "selendra-modules-api",
+ "selendra-operating-mode",
+ "selendra-operator-incentives",
+ "selendra-price-oracle",
+ "selendra-prover-incentives",
+ "selendra-sequencer-registry",
+ "selendra-state",
+ "selendra-stf",
+ "selendra-uniqueness",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "selendra-uniqueness"
 version = "0.1.0"
 dependencies = [

@@ -441,10 +441,14 @@ pub trait Module: ModuleInfo + Clone {
         Ok(())
     }
 
-    /// Runs after a block's state changes are computed, with the new root: for post-processing
-    /// of Accessory state only (the root is fixed). Called only natively, never in the zk guest,
-    /// which is safe because nothing provable reads Accessory state. Not metered (see the trait
-    /// docs).
+    /// Runs after a rollup block, for post-processing of Accessory state only. Called only
+    /// natively, never in the zk guest, which is safe because nothing provable reads Accessory
+    /// state. It runs just before the *next* block's begin hooks, and `_root_hash` is the
+    /// visible hash those hooks get. Not metered (see the trait docs).
+    ///
+    /// It runs mid-slot, on the module instance that runs the next block, so it must not change
+    /// the module's in-memory fields (only its Accessory state): that would change native
+    /// execution only.
     fn finalize_hook(
         &mut self,
         _root_hash: &<<Self::Spec as Spec>::Storage as Storage>::Root,

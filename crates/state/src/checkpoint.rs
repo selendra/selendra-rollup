@@ -89,7 +89,8 @@ use crate::{
 /// state transition function and block hooks ([`cache_get`](Self::cache_get),
 /// [`cache_put`](Self::cache_put)); a transaction's puts are journaled in its
 /// [`TxScratchpad`](crate::TxScratchpad) and land here only if it commits. It is dropped with
-/// the checkpoint.
+/// the checkpoint, and the state transition function clears it at the start of each rollup block
+/// ([`clear_per_block_cache`](Self::clear_per_block_cache)).
 ///
 /// # Not here
 /// Upstream's checkpoint also carries metrics (dropped) and the sequencer's
@@ -428,6 +429,17 @@ impl<St: Storage> StateCheckpoint<St> {
             .insert_revertable(cache_key::<T>(key), Box::new(value));
     }
 
+    /// Drops every entry of the per-block cache, the committed and the revertable ones. The
+    /// state transition function calls it at the start of each rollup block, so no block finds
+    /// what an earlier one put there.
+    ///
+    /// Public because the state transition function calls it, like
+    /// [`refresh_versions`](Self::refresh_versions). It never runs while a transaction is in
+    /// flight: it takes `&mut self`, so the argument given there holds.
+    pub fn clear_per_block_cache(&mut self) {
+        self.per_block = PerBlockCache::default();
+    }
+
     /// The first reads that can still be reverted (since the last commit or discard), for the
     /// sequencer's cache warm-up.
     pub fn first_reads(&self) -> FirstTimeReads {
@@ -636,11 +648,12 @@ impl<St: Storage> StateWriter<Accessory> for StateCheckpoint<St> {
     }
 }
 
-/// The accessory writes of a frozen checkpoint, still writable (e.g. by finalize hooks after
-/// the state root is known), and natively readable.
+/// The accessory writes of a frozen checkpoint, still writable after the state root is known,
+/// and natively readable.
 ///
-/// Its writer has no size bound and records nothing: it runs natively, after the root (finalize
-/// hooks).
+/// Its writer has no size bound and records nothing: it runs natively, after the root (e.g.
+/// `TestRunner`'s finalize hooks; the state transition function runs them on the checkpoint,
+/// before the root).
 pub struct AccessoryDelta<St: Storage> {
     /// `None` is a delete.
     writes: BTreeMap<SlotKey, Option<SlotValue>>,

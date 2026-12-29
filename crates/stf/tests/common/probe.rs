@@ -1,0 +1,133 @@
+//! The probe module: it records what the hooks get, in order, and lets a test make its begin
+//! hook write an oversized value. No calls.
+//!
+//! The record is a thread-local, not state: the finalize hook cannot read the block it is for,
+//! and a verifier `TestStorage` holds no accessory state to read. Each test runs on its own
+//! thread.
+
+use std::cell::{Cell, RefCell};
+
+use selendra_interface::da::DaSpec;
+use selendra_modules_api::{
+    BlockState, Context, GenesisState, Module, ModuleId, ModuleInfo, NotInstantiable, Spec, TxState,
+};
+use selendra_state::metered::MAX_STATE_VALUE_SIZE;
+use selendra_state::{
+    AccessoryStateReaderAndWriter, AccessoryStateValue, Prefix, SlotKey, StateValue, Storage,
+    VersionReader,
+};
+
+/// What genesis writes to `genesis_note`.
+pub const GENESIS_NOTE: u8 = 7;
+
+/// A hook the probe saw. `root` is the hook's root, as bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Seen {
+    /// The finalize hook.
+    Finalize { root: Vec<u8> },
+    /// The begin hook. `cached` is whether it found a value in the per-block cache.
+    Begin {
+        height: u64,
+        root: Vec<u8>,
+        cached: bool,
+    },
+    /// The end hook.
+    End { height: u64 },
+}
+
+thread_local! {
+    static SEEN: RefCell<Vec<Seen>> = const { RefCell::new(Vec::new()) };
+    static OVERSIZED_WRITE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Takes the record of this thread's hooks.
+pub fn take_seen() -> Vec<Seen> {
+    SEEN.take()
+}
+
+/// Makes this thread's next begin hooks write an oversized value.
+pub fn write_oversized_values() {
+    OVERSIZED_WRITE.set(true);
+}
+
+fn record(seen: Seen) {
+    SEEN.with_borrow_mut(|record| record.push(seen));
+}
+
+#[derive(Clone, ModuleInfo)]
+#[module_info(discriminant = 245, name = "probe")]
+pub struct Probe<S: Spec> {
+    #[id]
+    id: ModuleId,
+    /// What the oversized write goes to; it stays empty.
+    #[state(item = 0)]
+    pub big: StateValue<Vec<u8>>,
+    /// The root the last finalize hook got.
+    #[state(item = 1)]
+    pub finalized: AccessoryStateValue<Vec<u8>>,
+    /// Written by genesis.
+    #[state(item = 2)]
+    pub genesis_note: AccessoryStateValue<u8>,
+    #[phantom]
+    spec: std::marker::PhantomData<S>,
+}
+
+impl<S: Spec> Module for Probe<S> {
+    type Config = ();
+    type CallMessage = NotInstantiable;
+    type Event = NotInstantiable;
+    type Error = anyhow::Error;
+
+    fn genesis(
+        &mut self,
+        _header: &<S::Da as DaSpec>::BlockHeader,
+        _config: &(),
+        state: &mut impl GenesisState<S>,
+    ) -> anyhow::Result<()> {
+        self.genesis_note.set(&GENESIS_NOTE, state)?;
+        Ok(())
+    }
+
+    fn call(
+        &mut self,
+        message: NotInstantiable,
+        _context: &Context<S>,
+        _state: &mut impl TxState<S>,
+    ) -> anyhow::Result<()> {
+        match message {}
+    }
+
+    fn begin_rollup_block_hook(
+        &mut self,
+        visible_hash: &<S::Storage as Storage>::Root,
+        state: &mut BlockState<'_, S>,
+    ) {
+        let key = SlotKey::from_parts(&Prefix::new(245, 9), &[0]);
+        let cached = state.cache_get::<u64>(&key).is_some();
+        state.cache_put(&key, 1u64);
+        if OVERSIZED_WRITE.get() {
+            let Ok(()) = self.big.set(&vec![0; MAX_STATE_VALUE_SIZE + 1], state);
+        }
+        record(Seen::Begin {
+            height: state.rollup_height_to_access().get(),
+            root: visible_hash.as_ref().to_vec(),
+            cached,
+        });
+    }
+
+    fn end_rollup_block_hook(&mut self, state: &mut BlockState<'_, S>) {
+        record(Seen::End {
+            height: state.rollup_height_to_access().get(),
+        });
+    }
+
+    fn finalize_hook(
+        &mut self,
+        root_hash: &<S::Storage as Storage>::Root,
+        state: &mut impl AccessoryStateReaderAndWriter,
+    ) {
+        let root = root_hash.as_ref().to_vec();
+        let Ok(()) = self.finalized.set(&root, state);
+        record(Seen::Finalize { root });
+    }
+}

@@ -106,12 +106,9 @@ pub trait Witness:
     ///
     /// Leftover hints cannot change what the guest computes (hints are read in order, and every
     /// read is checked against the state root), but they make the witness for one execution
-    /// malleable. Upstream's zk-guest state transition asserts that the witness is empty after
-    /// `materialize_update` (`sov-modules-stf-blueprint`); ours must do the same with this
-    /// check.
-    // TODO(Phase 8, STF): call this in the guest path after `materialize_update` and panic on
-    // `Err` (upstream: `assert!(witness.is_empty())`). The guest must never call
-    // `discard_revertable_storage_cache` (see TODO.md).
+    /// malleable. So the state transition function (`selendra-stf`) calls this after
+    /// `materialize_update` when it replayed a witness, as the zk guest does, and panics on
+    /// `Err` (upstream's `assert!(witness.is_empty())`).
     fn ensure_consumed(&self) -> Result<(), InvalidWitness> {
         if self.is_empty() {
             Ok(())

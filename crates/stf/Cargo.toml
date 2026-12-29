@@ -1,0 +1,81 @@
+[package]
+name = "selendra-stf"
+description = "Selendra's state transition function: genesis and the flow of a DA slot over a runtime."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Tests only (enabled by `test-utils`, never by a node or guest build), and here rather than
+# only under dev-dependencies so that `native` can turn its `native` on: blob-storage refuses a
+# node build without it.
+selendra-blob-storage = { workspace = true, optional = true }
+# The trait this crate implements, and the DA types.
+selendra-interface = { workspace = true }
+# The runtime, kernel and state accessor traits.
+selendra-modules-api = { workspace = true }
+# The checkpoint and the storage.
+selendra-state = { workspace = true }
+# `GenesisParams`' JSON.
+serde = { workspace = true }
+thiserror = { workspace = true }
+# The node's log of refused writes.
+tracing = { workspace = true, optional = true }
+
+# The self dev-dependency turns on `test-utils` only, never `native`: the tests also build and run
+# in the guest configuration (`make guest`).
+[dev-dependencies]
+selendra-stf = { path = ".", features = ["test-utils"] }
+# The test runtime's modules, kernel and capabilities.
+selendra-accounts = { workspace = true }
+selendra-bank = { workspace = true }
+selendra-blob-storage = { workspace = true }
+selendra-capabilities = { workspace = true }
+selendra-chain-state = { workspace = true }
+selendra-fee-params = { workspace = true }
+selendra-fee-sponsor = { workspace = true }
+selendra-fee-tokens = { workspace = true }
+selendra-governance = { workspace = true }
+selendra-kernels = { workspace = true }
+selendra-operating-mode = { workspace = true }
+selendra-operator-incentives = { workspace = true }
+selendra-price-oracle = { workspace = true }
+selendra-prover-incentives = { workspace = true }
+selendra-sequencer-registry = { workspace = true }
+selendra-uniqueness = { workspace = true }
+# The mock DA blobs, headers and addresses, the mock code commitments.
+selendra-mock-da = { workspace = true }
+selendra-mock-zkvm = { workspace = true }
+# The probe module's error type.
+anyhow = { workspace = true }
+# The blobs' encodings.
+borsh = { workspace = true }
+serde_json = { workspace = true }
+
+[features]
+default = []
+# Node-only code (never in the zk guest): the finalize hooks, the accessory writes and the log.
+native = [
+    "dep:tracing",
+    "selendra-interface/native",
+    "selendra-modules-api/native",
+    "selendra-state/native",
+    "selendra-blob-storage?/native",
+]
+# `arbitrary::Arbitrary` for the types of this crate's dependencies.
+arbitrary = [
+    "selendra-interface/arbitrary",
+    "selendra-modules-api/arbitrary",
+    "selendra-state/arbitrary",
+]
+# Test support. Never in a node or guest build.
+test-utils = [
+    "dep:selendra-blob-storage",
+    "selendra-modules-api/test-utils",
+    "selendra-state/test-utils",
+]
+
+[lints]
+workspace = true

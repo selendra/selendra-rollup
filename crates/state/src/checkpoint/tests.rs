@@ -161,6 +161,28 @@ fn leaf(v: u32) -> NodeLeaf {
     NodeLeaf::make_leaf::<Sha256>(&SlotValue::from(v.to_le_bytes().to_vec()))
 }
 
+/// The state transition function's "one cache per rollup block": a clear drops the committed and
+/// the revertable entries, and nothing else.
+#[test]
+fn clear_per_block_cache_drops_both_parts() {
+    let mut state = StateCheckpoint::new(TestStorage::default());
+    let mut map = map();
+    let key = |byte: u8| SlotKey::from_parts(&Prefix::new(1, 9), &[byte]);
+    map.set(&1, &11, &mut state).unwrap_infallible();
+    state.cache_put(&key(1), 7u64);
+    state.commit_revertable_storage_cache();
+    state.cache_put(&key(2), 8u64);
+
+    state.clear_per_block_cache();
+    assert_eq!(state.cache_get::<u64>(&key(1)), None);
+    assert_eq!(state.cache_get::<u64>(&key(2)), None);
+    // The state writes stay.
+    assert_eq!(map.get(&1, &mut state).unwrap_infallible(), Some(11));
+
+    state.cache_put(&key(1), 9u64);
+    assert_eq!(state.cache_get::<u64>(&key(1)), Some(&9));
+}
+
 #[test]
 fn revertable_cache_commit_and_discard() {
     let mut state = StateCheckpoint::new(storage_with_map(&[(1, 10)]));

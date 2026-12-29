@@ -1,0 +1,20 @@
+# The state transition function. Clippy reads only the nearest clippy.toml, found by walking up
+# from the crate's directory. It repeats the workspace settings (`/clippy.toml`) and the module
+# system's rules (`crates/modules-api/clippy.toml`).
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-dbg-in-tests = true
+
+# State transition code: iteration order must not depend on a per-process hash seed (native
+# nodes and the zk guest must agree), and hash collections are not consensus types (D20 of the
+# Phase 5 plan; Phase 8's determinism item).
+disallowed-types = [
+    { path = "std::collections::HashMap", reason = "iteration order depends on a per-process seed: use BTreeMap" },
+    { path = "std::collections::HashSet", reason = "iteration order depends on a per-process seed: use BTreeSet" },
+]
+
+# A discarded read is never verified against the state root (Phase 8 V17, D12).
+disallowed-methods = [
+    { path = "selendra_state::StateCheckpoint::discard_revertable_storage_cache", reason = "never on a path the zk guest runs; the sequencer's (Phase 11) only, behind `ExecutionContext::is_sequencer()`" },
+]

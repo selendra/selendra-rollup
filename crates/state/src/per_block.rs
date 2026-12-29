@@ -1,5 +1,5 @@
-//! The per-block cache: in-memory values that live as long as a block's
-//! [`StateCheckpoint`](crate::StateCheckpoint) and are never part of state ([`PerBlockCache`]),
+//! The per-block cache: in-memory values that live as long as a rollup block and are never part
+//! of state ([`PerBlockCache`], held by the [`StateCheckpoint`](crate::StateCheckpoint)),
 //! and the size a put is charged for ([`CacheSize`]).
 //!
 //! It exists for values that are expensive to rebuild and cheap to keep, and that only the
@@ -14,9 +14,12 @@
 //! proven or put in the witness.
 //!
 //! # Lifetime and revert
-//! The cache is a field of the [`StateCheckpoint`](crate::StateCheckpoint), so it is dropped
-//! with it (`freeze`, `materialize_update`): one block in the test runner (Phase 8 decides for
-//! the state transition function). It has no eviction, no clear and no delete.
+//! One cache per rollup block. The cache is a field of the
+//! [`StateCheckpoint`](crate::StateCheckpoint), so it is dropped with it (`freeze`,
+//! `materialize_update`); the state transition function, whose checkpoint runs every rollup
+//! block of a DA slot, clears it at the start of each
+//! ([`StateCheckpoint::clear_per_block_cache`](crate::StateCheckpoint::clear_per_block_cache)).
+//! It has no eviction and no delete.
 //!
 //! A transaction's puts are journaled in its [`TxScratchpad`](crate::TxScratchpad) next to its
 //! state writes and share its scopes: a reverted scope, phase or transaction drops them, a

@@ -175,8 +175,9 @@
 //! hook** writes the transaction records and the **unsealed** block from the leaves it already
 //! read, through an Accessory writer only, so it reads no User or Kernel state and puts nothing in
 //! the cache (a read only the node makes would change the witness); the **finalize hook** seals
-//! the block with the user root it is given (the Phase 8 STF must give it the root the next begin
-//! hook gets, so the hash is `BLOCKHASH`'s), writes the block record and the indexes and prunes.
+//! the block with the user root it is given (the STF runs it just before the next block's begin
+//! hook, with the root that hook gets, so the hash is `BLOCKHASH`'s), writes the block record and
+//! the indexes and prunes.
 //! Block 0 is recorded by block 1's begin hook (natively), which writes it from the header it
 //! seals (genesis writes no record: a native-only write there would charge native-only gas). An `Rlp` transaction's sender is recovered again in the end hook (the
 //! signature is checked as the authenticator did). The receipt's `effectiveGasPrice` is Ethereum's
