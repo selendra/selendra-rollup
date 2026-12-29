@@ -4,8 +4,10 @@
 mod common;
 
 use common::*;
+use selendra_modules_api::Module;
+use selendra_modules_api::test_utils::{UNDISPATCHED_TIMESTAMP, context};
 use selendra_price_oracle::{
-    CallMessage, FeedConfig, MAX_CHANGE_BPS, MAX_CONF_BPS, MAX_FEED_AGE_HEIGHTS, PriceBand,
+    CallMessage, FeedConfig, MAX_CHANGE_BPS, MAX_CONF_BPS, MAX_FEED_AGE_SECS, PriceBand,
     PriceOracleError, PriceRecord,
 };
 
@@ -61,8 +63,8 @@ fn register_refuses_duplicates_and_bad_configs() {
         config
     };
     let good = [
-        edit(&|c| c.max_age_heights = 1),
-        edit(&|c| c.max_age_heights = MAX_FEED_AGE_HEIGHTS),
+        edit(&|c| c.max_age_secs = 1),
+        edit(&|c| c.max_age_secs = MAX_FEED_AGE_SECS),
         edit(&|c| c.max_conf_bps = 0),
         edit(&|c| c.max_conf_bps = MAX_CONF_BPS),
         edit(&|c| c.max_change_bps = 1),
@@ -74,13 +76,13 @@ fn register_refuses_duplicates_and_bad_configs() {
     }
     let bad = [
         (
-            edit(&|c| c.max_age_heights = 0),
-            PriceOracleError::MaxAgeOutOfRange { max_age_heights: 0 },
+            edit(&|c| c.max_age_secs = 0),
+            PriceOracleError::MaxAgeOutOfRange { max_age_secs: 0 },
         ),
         (
-            edit(&|c| c.max_age_heights = MAX_FEED_AGE_HEIGHTS + 1),
+            edit(&|c| c.max_age_secs = MAX_FEED_AGE_SECS + 1),
             PriceOracleError::MaxAgeOutOfRange {
-                max_age_heights: MAX_FEED_AGE_HEIGHTS + 1,
+                max_age_secs: MAX_FEED_AGE_SECS + 1,
             },
         ),
         (
@@ -199,32 +201,60 @@ fn zero_price_and_bad_expo_are_refused_without_writes() {
     set_price(&mut runner, A, feed(1), px(1000, 0, -18)).expect_committed();
 }
 
-/// The price is usable up to `max_age_heights` after it was set, not one height more.
+/// The price is usable up to `max_age_secs` after it was set, not one second more. The update
+/// time is the context's: the block clock's.
 #[test]
 fn staleness_at_the_boundary() {
     let mut runner = with_feed();
-    let set_at = runner.height().get();
+    let set_at = 1_700_000_000;
+    runner.set_block_timestamp(set_at);
     set_price(&mut runner, A, feed(1), px(1000, 0, -2)).expect_committed();
-    assert_eq!(record(&mut runner, feed(1)).unwrap().updated_at, at(set_at));
+    assert_eq!(record(&mut runner, feed(1)).unwrap().updated_at, set_at);
     assert_eq!(usable_at(&mut runner, feed(1), set_at), Ok(px(1000, 0, -2)));
     assert_eq!(
         usable_at(&mut runner, feed(1), set_at + 100),
         Ok(px(1000, 0, -2))
     );
+    let stale = PriceOracleError::Stale {
+        updated_at: set_at,
+        max_age_secs: 100,
+    };
     assert_eq!(
         usable_at(&mut runner, feed(1), set_at + 101),
-        Err(PriceOracleError::Stale {
-            updated_at: at(set_at),
-            max_age_heights: 100
-        })
+        Err(stale.clone())
     );
-    // A height before the update (no underflow) is usable.
-    assert_eq!(usable_at(&mut runner, feed(1), 0), Ok(px(1000, 0, -2)));
+    // A `now` before the update is stale (finding P8-46); the same second is usable, above.
+    for now in [0, set_at - 1] {
+        assert_eq!(usable_at(&mut runner, feed(1), now), Err(stale.clone()));
+    }
+    assert_eq!(usable_at(&mut runner, feed(1), u64::MAX), Err(stale));
+    // Each block's update carries its time.
+    runner.next_block();
+    set_price(&mut runner, A, feed(1), px(1000, 0, -2)).expect_committed();
+    assert_eq!(record(&mut runner, feed(1)).unwrap().updated_at, set_at + 1);
+}
+
+/// Finding P8-46: a price stamped after `now` is refused as stale. A `SetPrice` dispatched with a
+/// helper context records [`UNDISPATCHED_TIMESTAMP`], and must not give a price that stays fresh.
+#[test]
+fn price_stamped_in_the_future_is_stale() {
+    let mut runner = with_feed();
+    let now = runner.block_timestamp();
+    let usable = runner.query(|rt, state| {
+        let message = CallMessage::SetPrice {
+            feed_id: feed(1),
+            price: px(1000, 0, -2),
+        };
+        rt.price_oracle
+            .call(message, &context(addr(A)), state)
+            .unwrap();
+        rt.price_oracle.usable_price(feed(1), now, state)
+    });
     assert_eq!(
-        usable_at(&mut runner, feed(1), u64::MAX),
+        usable,
         Err(PriceOracleError::Stale {
-            updated_at: at(set_at),
-            max_age_heights: 100
+            updated_at: UNDISPATCHED_TIMESTAMP,
+            max_age_secs: 100,
         })
     );
 }
@@ -235,11 +265,14 @@ fn confidence_threshold_at_the_boundary() {
     let mut runner = with_feed();
     // max_conf_bps 500: a conf of 5% of 10 000.
     set_price(&mut runner, A, feed(1), px(10_000, 500, -8)).expect_committed();
-    let h = runner.height().get();
-    assert_eq!(usable_at(&mut runner, feed(1), h), Ok(px(10_000, 500, -8)));
+    let now = runner.block_timestamp();
+    assert_eq!(
+        usable_at(&mut runner, feed(1), now),
+        Ok(px(10_000, 500, -8))
+    );
     set_price(&mut runner, A, feed(1), px(10_000, 501, -8)).expect_committed();
     assert_eq!(
-        usable_at(&mut runner, feed(1), h),
+        usable_at(&mut runner, feed(1), now),
         Err(PriceOracleError::ConfidenceTooWide {
             price: 10_000,
             conf: 501,
@@ -257,7 +290,7 @@ fn confidence_threshold_at_the_boundary() {
     register(&mut runner, A, feed(2), config).expect_committed();
     set_price(&mut runner, A, feed(2), px(u64::MAX, u64::MAX, 0)).expect_committed();
     assert_eq!(
-        usable_at(&mut runner, feed(2), h),
+        usable_at(&mut runner, feed(2), now),
         Err(PriceOracleError::ConfidenceTooWide {
             price: u64::MAX,
             conf: u64::MAX,
@@ -269,26 +302,27 @@ fn confidence_threshold_at_the_boundary() {
 #[test]
 fn usable_price_checks_in_order() {
     let mut runner = runner();
+    let now = runner.block_timestamp();
     assert_eq!(
-        usable_at(&mut runner, feed(1), 1),
+        usable_at(&mut runner, feed(1), now),
         Err(PriceOracleError::UnknownFeed { feed_id: feed(1) })
     );
     register(&mut runner, A, feed(1), admin_config()).expect_committed();
     assert_eq!(
-        usable_at(&mut runner, feed(1), 1),
+        usable_at(&mut runner, feed(1), now),
         Err(PriceOracleError::NoPrice { feed_id: feed(1) })
     );
     // Tripped, stale and wide at once: tripped is reported first.
     set_price(&mut runner, A, feed(1), px(1000, 0, -2)).expect_committed();
     set_price(&mut runner, A, feed(1), px(9000, 8000, -2)).expect_committed();
     assert_eq!(
-        usable_at(&mut runner, feed(1), 1_000_000),
+        usable_at(&mut runner, feed(1), now + 1_000_000),
         Err(PriceOracleError::BreakerTripped { feed_id: feed(1) })
     );
     reset(&mut runner, A, feed(1), px(9000, 8000, -2)).expect_committed();
     // Stale and wide at once: stale is reported first.
     assert!(matches!(
-        usable_at(&mut runner, feed(1), 1_000_000),
+        usable_at(&mut runner, feed(1), now + 1_000_000),
         Err(PriceOracleError::Stale { .. })
     ));
 }
@@ -304,12 +338,12 @@ fn max_change_trips_the_breaker_and_reset_clears_it() {
     set_price(&mut runner, A, id, px(990, 0, -2)).expect_committed(); // 1100 -> 990 is exactly 10%
     assert!(!record(&mut runner, id).unwrap().tripped);
     // One unit more: tripped, and the price is stored.
-    let h = runner.height().get();
+    let now = runner.block_timestamp();
     let result = set_price(&mut runner, A, id, px(1090, 0, -2)).expect_committed(); // +100 of 990 (10.1%)
     assert!(record(&mut runner, id).unwrap().tripped);
     assert_eq!(record(&mut runner, id).unwrap().price, px(1090, 0, -2));
     assert_eq!(
-        usable_at(&mut runner, id, h),
+        usable_at(&mut runner, id, now),
         Err(PriceOracleError::BreakerTripped { feed_id: id })
     );
     #[cfg(feature = "native")]
@@ -350,8 +384,8 @@ fn max_change_trips_the_breaker_and_reset_clears_it() {
         PriceOracleError::NoPrice { feed_id: feed(5) },
     );
     // After a reset the feed is usable (the stored price is the one that tripped it).
-    let h = runner.height().get();
-    assert_eq!(usable_at(&mut runner, id, h), Ok(px(1091, 0, -2)));
+    let now = runner.block_timestamp();
+    assert_eq!(usable_at(&mut runner, id, now), Ok(px(1091, 0, -2)));
 }
 
 /// `(100, -2)` then `(1000, -3)` is no change, whatever the bound; one unit apart is a change.
@@ -425,11 +459,11 @@ fn first_price_never_trips() {
 fn heartbeat_refreshes_updated_at() {
     let mut runner = with_feed();
     set_price(&mut runner, A, feed(1), px(1000, 0, -2)).expect_committed();
-    let first = runner.height();
+    let first = runner.block_timestamp();
     runner.advance_blocks(60);
     set_price(&mut runner, A, feed(1), px(1000, 0, -2)).expect_committed();
-    let second = runner.height();
-    assert_eq!(second.get(), first.get() + 60);
+    let second = runner.block_timestamp();
+    assert_eq!(second, first + 60);
     assert_eq!(
         record(&mut runner, feed(1)),
         Some(PriceRecord {
@@ -438,9 +472,9 @@ fn heartbeat_refreshes_updated_at() {
             tripped: false
         })
     );
-    // Usable 100 heights after the refresh, though 160 after the first set.
+    // Usable 100 seconds after the refresh, though 160 after the first set.
     assert_eq!(
-        usable_at(&mut runner, feed(1), second.get() + 100),
+        usable_at(&mut runner, feed(1), second + 100),
         Ok(px(1000, 0, -2))
     );
 }
@@ -573,22 +607,22 @@ fn price_outside_the_band_is_unusable() {
         let stored = record(&mut runner, feed(index)).unwrap();
         assert!(!stored.tripped);
         assert_eq!(stored.price, price);
-        let h = runner.height().get();
+        let now = runner.block_timestamp();
         let expected = if usable {
             Ok(price)
         } else {
             Err(PriceOracleError::OutsideBand { price, band })
         };
         assert_eq!(
-            usable_at(&mut runner, feed(index), h),
+            usable_at(&mut runner, feed(index), now),
             expected,
             "{price:?}"
         );
     }
     // An in-band price after an out-of-band one makes the feed usable again (no trip).
     set_price(&mut runner, A, feed(23), px(10, 0, -1)).expect_committed();
-    let h = runner.height().get();
-    assert_eq!(usable_at(&mut runner, feed(23), h), Ok(px(10, 0, -1)));
+    let now = runner.block_timestamp();
+    assert_eq!(usable_at(&mut runner, feed(23), now), Ok(px(10, 0, -1)));
 }
 
 /// Finding V1: `0 < min ≤ max` and an exponent in range, on both write paths; `min = max` is
@@ -667,8 +701,8 @@ fn walk_stays_inside_the_band() {
         let value = px(price, 0, -2);
         set_price(&mut runner, UPD, feed(1), value).expect_committed();
         assert!(!record(&mut runner, feed(1)).unwrap().tripped);
-        let h = runner.height().get();
-        let usable = usable_at(&mut runner, feed(1), h);
+        let now = runner.block_timestamp();
+        let usable = usable_at(&mut runner, feed(1), now);
         if price > band.max {
             past_max += 1;
             assert_eq!(

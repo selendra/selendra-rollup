@@ -19,7 +19,8 @@ use crate::{Context, SequencerType, Spec, StateAccessor};
 /// needs no conversion of its own.
 pub trait TransactionAuthorizer<S: Spec> {
     /// The context of a transaction included by `sequencer` (`sequencer_rollup_address` on the
-    /// rollup, of kind `sequencer_type`).
+    /// rollup, of kind `sequencer_type`), in a block at `block_timestamp` (see
+    /// [`Context::new`]).
     ///
     /// # Errors
     /// The credential may not act as the sender (e.g. an address override with no entry for
@@ -34,6 +35,7 @@ pub trait TransactionAuthorizer<S: Spec> {
         sequencing_data: Option<Bytes>,
         execution_context: ExecutionContext,
         sequencer_type: SequencerType,
+        block_timestamp: u64,
     ) -> anyhow::Result<Context<S>>;
 
     /// The context of a transaction sent by an unregistered sequencer (a forced registration).
@@ -46,6 +48,7 @@ pub trait TransactionAuthorizer<S: Spec> {
         sequencer: &<S::Da as DaSpec>::Address,
         state: &mut impl StateReader<User>,
         execution_context: ExecutionContext,
+        block_timestamp: u64,
     ) -> anyhow::Result<Context<S>>;
 
     /// Checks that the transaction has not run (its uniqueness data and non-malleable hash).
@@ -82,6 +85,7 @@ impl<S: Spec, T: TransactionAuthorizer<S> + ?Sized> TransactionAuthorizer<S> for
         sequencing_data: Option<Bytes>,
         execution_context: ExecutionContext,
         sequencer_type: SequencerType,
+        block_timestamp: u64,
     ) -> anyhow::Result<Context<S>> {
         (**self).resolve_context(
             auth_data,
@@ -91,6 +95,7 @@ impl<S: Spec, T: TransactionAuthorizer<S> + ?Sized> TransactionAuthorizer<S> for
             sequencing_data,
             execution_context,
             sequencer_type,
+            block_timestamp,
         )
     }
 
@@ -100,8 +105,15 @@ impl<S: Spec, T: TransactionAuthorizer<S> + ?Sized> TransactionAuthorizer<S> for
         sequencer: &<S::Da as DaSpec>::Address,
         state: &mut impl StateReader<User>,
         execution_context: ExecutionContext,
+        block_timestamp: u64,
     ) -> anyhow::Result<Context<S>> {
-        (**self).resolve_unregistered_context(auth_data, sequencer, state, execution_context)
+        (**self).resolve_unregistered_context(
+            auth_data,
+            sequencer,
+            state,
+            execution_context,
+            block_timestamp,
+        )
     }
 
     fn check_uniqueness(

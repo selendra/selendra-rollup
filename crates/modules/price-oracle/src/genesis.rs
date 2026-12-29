@@ -19,7 +19,7 @@ pub struct FeedGenesis<S: Spec> {
     /// Its configuration (valid, as for `RegisterFeed`).
     pub config: FeedConfig<S>,
     /// Its first price, or `None` (the field is required, `null` for none). Stored with the
-    /// genesis height as `updated_at`, not tripped.
+    /// genesis header's time in seconds as `updated_at`, not tripped.
     #[serde(deserialize_with = "required_option")]
     pub price: Option<Price>,
 }
@@ -39,6 +39,7 @@ pub struct PriceOracleConfig<S: Spec> {
 impl<S: Spec> PriceOracle<S> {
     pub(crate) fn init_module(
         &mut self,
+        genesis_time: u64,
         config: &PriceOracleConfig<S>,
         state: &mut impl GenesisState<S>,
     ) -> anyhow::Result<()> {
@@ -61,13 +62,12 @@ impl<S: Spec> PriceOracle<S> {
                 }
             }
         }
-        let height = state.rollup_height_to_access();
         for feed in &config.feeds {
             self.configs.set(&feed.feed_id, &feed.config, state)?;
             if let Some(price) = feed.price {
                 let record = PriceRecord {
                     price,
-                    updated_at: height,
+                    updated_at: genesis_time,
                     tripped: false,
                 };
                 self.prices.set(&feed.feed_id, &record, state)?;

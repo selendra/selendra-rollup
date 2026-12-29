@@ -26,7 +26,7 @@ fn sel_by_id_is_not_a_fee_token() {
     );
     assert_eq!(count(&mut runner), 0);
     assert_eq!(
-        rate_at(&mut runner, Some(GAS_TOKEN_ID), 1),
+        rate_now(&mut runner, Some(GAS_TOKEN_ID)),
         Err(FeeTokenError::NotAFeeToken {
             token_id: GAS_TOKEN_ID
         })
@@ -216,11 +216,11 @@ fn enable_disable_and_noop_errors() {
     // Disabled: the rate is refused, until it is enabled again.
     set_enabled(&mut runner, A, tok(1), false).expect_committed();
     assert_eq!(
-        rate_at(&mut runner, Some(tok(1)), 1),
+        rate_now(&mut runner, Some(tok(1))),
         Err(FeeTokenError::Disabled { token_id: tok(1) })
     );
     set_enabled(&mut runner, A, tok(1), true).expect_committed();
-    assert!(rate_at(&mut runner, Some(tok(1)), 1).is_ok());
+    assert!(rate_now(&mut runner, Some(tok(1))).is_ok());
 }
 
 /// `SetTreasury` is the admin's: the treasury changes, and a stranger or a refused call changes

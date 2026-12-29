@@ -4,6 +4,7 @@ use std::marker::PhantomData;
 
 use borsh::{BorshDeserialize, BorshSerialize};
 use selendra_interface::common::{RollupHeight, SlotNumber};
+use selendra_interface::da::Time;
 use selendra_state::metered::{PhaseOutcome, RevertReason};
 use selendra_state::{
     AccessoryStateReaderAndWriter, BorshCodec, KernelStateValue, Prefix, ProvableNamespace,
@@ -753,4 +754,27 @@ crate::consensus_roundtrip_tests! {
     percent_round_trips: Percent,
     sponsorship_id_round_trips: crate::SponsorshipId,
     call_target_round_trips: crate::CallTarget,
+}
+
+/// The block clock starts at the genesis header's seconds, advances by one with each block, and
+/// can be set.
+#[test]
+fn the_block_clock_advances_with_the_blocks() {
+    let header = MockBlockHeader::new(0, Time::from_millis(1_700_000_000_999));
+    let mut runner = TestRunner::<S, Rt<S>>::with_genesis_header(
+        Rt::default(),
+        &header,
+        &RtGenesisConfig {
+            second: (),
+            tally: 0,
+        },
+    )
+    .unwrap();
+    assert_eq!(runner.block_timestamp(), 1_700_000_000);
+    runner.next_block();
+    runner.advance_blocks(2);
+    assert_eq!(runner.block_timestamp(), 1_700_000_003);
+    runner.set_block_timestamp(5);
+    runner.next_block();
+    assert_eq!(runner.block_timestamp(), 6);
 }

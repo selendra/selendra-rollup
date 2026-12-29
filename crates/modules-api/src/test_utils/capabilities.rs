@@ -395,6 +395,7 @@ impl<S: Spec> TransactionAuthorizer<S> for MockCapabilities<S> {
         _sequencing_data: Option<Bytes>,
         execution_context: ExecutionContext,
         sequencer_type: SequencerType,
+        block_timestamp: u64,
     ) -> anyhow::Result<Context<S>> {
         Ok(Context::new(
             self.sender(auth_data)?,
@@ -403,6 +404,7 @@ impl<S: Spec> TransactionAuthorizer<S> for MockCapabilities<S> {
             *sequencer,
             execution_context,
             sequencer_type,
+            block_timestamp,
         ))
     }
 
@@ -412,6 +414,7 @@ impl<S: Spec> TransactionAuthorizer<S> for MockCapabilities<S> {
         sequencer: &<S::Da as DaSpec>::Address,
         _state: &mut impl StateReader<User>,
         execution_context: ExecutionContext,
+        block_timestamp: u64,
     ) -> anyhow::Result<Context<S>> {
         let sender = self.sender(auth_data)?;
         Ok(Context::new(
@@ -421,6 +424,7 @@ impl<S: Spec> TransactionAuthorizer<S> for MockCapabilities<S> {
             *sequencer,
             execution_context,
             SequencerType::NonPreferred,
+            block_timestamp,
         ))
     }
 

@@ -45,7 +45,7 @@ use selendra_modules_api::{
 use selendra_operator_incentives::{OperatorIncentives, OperatorIncentivesConfig};
 use selendra_price_oracle::{
     CallMessage as OracleCall, FeedConfig, FeedGenesis, FeedId, FeedSource, Price, PriceBand,
-    PriceOracle, PriceOracleConfig, SEL_USD_FEED_ID,
+    PriceOracle, PriceOracleConfig, PriceOracleError, SEL_USD_FEED_ID,
 };
 use selendra_prover_incentives::{ProverIncentives, ProverIncentivesConfig};
 use selendra_sequencer_registry::{SequencerRegistry, SequencerRegistryConfig};
@@ -199,7 +199,7 @@ fn feed_genesis(feed_id: FeedId, price: u64) -> FeedGenesis<S> {
                 max: u64::MAX,
                 expo: -18,
             },
-            max_age_heights: 100,
+            max_age_secs: 100,
             max_conf_bps: 500,
             max_change_bps: 1000,
         },
@@ -550,7 +550,7 @@ fn reserve(
     target: CallTarget,
     price: u128,
 ) -> anyhow::Result<GasReservation<S>> {
-    let context = the_context(sender);
+    let context = the_context(sender).with_block_timestamp(runner.block_timestamp());
     let tx = AuthenticatedTransactionData(details.clone());
     runner.transact(|rt, state| {
         HasGasEnforcer::gas_enforcer(rt).try_reserve_gas(
@@ -639,8 +639,8 @@ fn admin_call(runner: &mut Runner, call: Call) {
 }
 
 fn rate_now(runner: &mut Runner, token: Option<TokenId>) -> Result<ConversionRate, FeeTokenError> {
-    let height = runner.height();
-    runner.query(|rt, state| rt.fee_tokens.rate_for(token, height, state))
+    let now = runner.block_timestamp();
+    runner.query(|rt, state| rt.fee_tokens.rate_for(token, now, state))
 }
 
 /// Puts `amount` of the sequencer's stake in the bank's account, as the blob selection does (the
@@ -1612,6 +1612,31 @@ fn an_unusable_price_refuses_the_token() {
     ));
     assert_eq!(snapshot(&mut runner, &[]), before);
     pay_transfer(&mut runner, U, details(100_000, 0)).unwrap();
+}
+
+/// The reservation reads the price at the context's block time: one second past the feed's
+/// `max_age_secs` (100) the token is refused as stale, and at exactly that age it pays.
+#[test]
+fn a_price_stale_at_the_contexts_time_refuses_the_token() {
+    let mut runner = runner();
+    let priced_at = runner.block_timestamp();
+    let details = details_in(tok(), 100_000, 0);
+    runner.set_block_timestamp(priced_at + 101);
+    let before = snapshot(&mut runner, &[]);
+    let error = pay_transfer(&mut runner, U, details.clone()).unwrap_err();
+    assert_eq!(
+        enforcer_error(&error),
+        &FeeEnforcerError::FeeToken(FeeTokenError::TokenPrice {
+            feed_id: feed(1),
+            cause: PriceOracleError::Stale {
+                updated_at: priced_at,
+                max_age_secs: 100
+            }
+        })
+    );
+    assert_eq!(snapshot(&mut runner, &[]), before);
+    runner.set_block_timestamp(priced_at + 100);
+    pay_transfer(&mut runner, U, details).unwrap();
 }
 
 // ---- Sponsorships ----

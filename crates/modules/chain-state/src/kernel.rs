@@ -3,18 +3,13 @@
 
 use selendra_fee_params::next_base_fee;
 use selendra_interface::common::{RollupHeight, SlotNumber, VisibleSlotNumber};
-use selendra_interface::da::{BlockHeaderTrait, DaSpec, Time};
+use selendra_interface::da::{BlockHeaderTrait, DaSpec};
 use selendra_modules_api::{
     BlockGasInfo, ChainState, Gas, GasArray, Kernel, KernelStateAccessor, RollupBlockInfo, Spec,
 };
 use selendra_state::{BootstrapReader, CheckpointVersions, StateRoot, Storage};
 
 use crate::ChainStateModule;
-
-/// `time` in whole seconds since the Unix epoch, rounded down; `0` for a time before it.
-pub(crate) fn unix_seconds(time: Time) -> u64 {
-    u64::try_from(time.secs()).unwrap_or(0)
-}
 
 impl<S: Spec> Kernel<S> for ChainStateModule<S> {
     fn read_versions(&self, reader: &mut BootstrapReader<'_, S::Storage>) -> CheckpointVersions {
@@ -45,7 +40,7 @@ impl<S: Spec> ChainState for ChainStateModule<S> {
         let Ok(()) = self.slot_roots.set(&slot, pre_state_root, state);
         let Ok(()) = self
             .slot_da_times
-            .set(&slot, &unix_seconds(header.time()), state);
+            .set(&slot, &header.time().unix_secs(), state);
     }
 
     fn begin_rollup_block(

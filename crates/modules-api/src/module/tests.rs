@@ -709,6 +709,7 @@ fn context() -> Context<S> {
         MockAddress::new([3; 32]),
         ExecutionContext::Node,
         SequencerType::Preferred,
+        1_700_000_000,
     )
 }
 
@@ -1351,6 +1352,7 @@ fn context_constructors() {
     assert_eq!(context.execution_context(), ExecutionContext::Node);
     assert!(context.sequencer_is_preferred());
     assert_eq!(context.sequencer_type(), SequencerType::Preferred);
+    assert_eq!(context.block_timestamp(), 1_700_000_000);
 
     let context = Context::<S>::new(
         address(1),
@@ -1359,7 +1361,10 @@ fn context_constructors() {
         MockAddress::new([3; 32]),
         ExecutionContext::Sequencer,
         SequencerType::NonPreferred,
+        u64::MAX,
     );
+    assert_eq!(context.block_timestamp(), u64::MAX);
+    assert_eq!(context.clone().with_block_timestamp(7).block_timestamp(), 7);
     assert!(!context.sequencer_is_preferred());
     assert_eq!(context.execution_context(), ExecutionContext::Sequencer);
     assert_eq!(context.sender(), &address(1));

@@ -8,7 +8,9 @@ use selendra_interface::common::{RollupHeight, SlotNumber, VisibleSlotNumber};
 use selendra_interface::crypto::CredentialId;
 use selendra_interface::stf::ExecutionContext;
 use selendra_mock_da::MockAddress;
-use selendra_modules_api::test_utils::{MockKernel, TestRunner, TestSpec, standard_address};
+use selendra_modules_api::test_utils::{
+    MockKernel, TestRunner, TestSpec, UNDISPATCHED_TIMESTAMP, standard_address,
+};
 use selendra_modules_api::{
     Amount, BasicGasMeter, Context, Credential, DispatchCall, Gas, Genesis, Hooks, MessageCodec,
     SequencerType, Spec, WorkingSet,
@@ -52,6 +54,8 @@ fn ctx(sender: u8, da_address: u8) -> Context<S> {
         da(da_address),
         ExecutionContext::Node,
         SequencerType::NonPreferred,
+        // The runner sets its clock.
+        UNDISPATCHED_TIMESTAMP,
     )
 }
 

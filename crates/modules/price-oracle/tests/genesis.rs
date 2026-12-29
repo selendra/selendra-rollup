@@ -3,7 +3,8 @@
 mod common;
 
 use common::*;
-use selendra_modules_api::test_utils::TestRunner;
+use selendra_interface::da::Time;
+use selendra_modules_api::test_utils::{MockBlockHeader, TestRunner};
 use selendra_price_oracle::{
     FeedGenesis, PriceBand, PriceOracleConfig, PriceOracleError, SEL_USD_FEED_ID,
 };
@@ -25,7 +26,7 @@ fn error_of(feeds: Vec<FeedGenesis<S>>) -> String {
         .to_string()
 }
 
-/// A genesis price is stored at the genesis height, untripped, and usable at height 0.
+/// A genesis price is stored at the genesis header's time, untripped, and usable then.
 #[test]
 fn genesis_feeds_and_prices() {
     let config = genesis_config(vec![
@@ -40,17 +41,36 @@ fn genesis_feeds_and_prices() {
     assert_eq!(config_of(&mut runner, feed(2)), Some(admin_config()));
     let stored = record(&mut runner, SEL_USD_FEED_ID).unwrap();
     assert_eq!(stored.price, px(1_234_567, 1_000, -8));
-    assert_eq!(stored.updated_at, at(0));
+    let genesis_time = runner.block_timestamp();
+    assert_eq!(stored.updated_at, genesis_time);
     assert!(!stored.tripped);
     assert_eq!(
-        usable_at(&mut runner, SEL_USD_FEED_ID, 0),
+        usable_at(&mut runner, SEL_USD_FEED_ID, genesis_time),
         Ok(px(1_234_567, 1_000, -8))
     );
     assert_eq!(record(&mut runner, feed(2)), None);
     assert_eq!(
-        usable_at(&mut runner, feed(2), 0),
+        usable_at(&mut runner, feed(2), genesis_time),
         Err(PriceOracleError::NoPrice { feed_id: feed(2) })
     );
+}
+
+/// The genesis header's time in whole seconds, rounded down; `0` for a time before the epoch.
+#[test]
+fn genesis_records_the_headers_seconds() {
+    for (millis, secs) in [
+        (1_700_000_000_999, 1_700_000_000),
+        (999, 0),
+        (-1, 0),
+        (i64::MIN, 0),
+    ] {
+        let config = genesis_config(vec![entry(feed(1), Some(px(1, 0, 0)))]);
+        let header = MockBlockHeader::new(0, Time::from_millis(millis));
+        let mut runner =
+            TestRunner::<S, Rt<S>>::with_genesis_header(Rt::default(), &header, &config).unwrap();
+        assert_eq!(runner.block_timestamp(), secs, "{millis}");
+        assert_eq!(record(&mut runner, feed(1)).unwrap().updated_at, secs);
+    }
 }
 
 #[test]
@@ -66,8 +86,8 @@ fn genesis_refuses_bad_input() {
     assert!(duplicate.contains("exists"), "{duplicate}");
 
     let mut bad = entry(feed(1), None);
-    bad.config.max_age_heights = 0;
-    assert!(error_of(vec![bad]).contains("max_age_heights"));
+    bad.config.max_age_secs = 0;
+    assert!(error_of(vec![bad]).contains("max_age_secs"));
     let mut bad = entry(feed(1), None);
     bad.config.max_conf_bps = 5001;
     assert!(error_of(vec![bad]).contains("max_conf_bps"));
@@ -113,7 +133,7 @@ fn genesis_json_is_strict() {
     let id = feed(1).to_string();
     let ok = serde_json::json!({"feeds": [{
         "feed_id": id,
-        "config": {"source": "admin", "band": {"min": 1, "max": 9, "expo": 0}, "max_age_heights": 10, "max_conf_bps": 0, "max_change_bps": 5},
+        "config": {"source": "admin", "band": {"min": 1, "max": 9, "expo": 0}, "max_age_secs": 10, "max_conf_bps": 0, "max_change_bps": 5},
         "price": null
     }]});
     let parsed: PriceOracleConfig<S> = serde_json::from_value(ok.clone()).unwrap();

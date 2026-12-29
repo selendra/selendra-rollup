@@ -22,14 +22,14 @@ fn sel_rate_is_one() {
     // No feeds at all, no listed token: SEL needs no oracle.
     let config = genesis_with(Vec::new(), no_tokens());
     let mut runner = Runner::new(Rt::default(), &config).unwrap();
-    assert_eq!(rate_at(&mut runner, None, 0), Ok(ConversionRate::ONE));
+    assert_eq!(rate_now(&mut runner, None), Ok(ConversionRate::ONE));
     assert_eq!(
         rate_at(&mut runner, None, u64::MAX),
         Ok(ConversionRate::ONE)
     );
     // A token that is not listed is not a fee token.
     assert_eq!(
-        rate_at(&mut runner, Some(tok(1)), 0),
+        rate_now(&mut runner, Some(tok(1))),
         Err(FeeTokenError::NotAFeeToken { token_id: tok(1) })
     );
 }
@@ -60,14 +60,14 @@ fn rate_known_answer() {
     // Through the module: the listed token at the genesis prices.
     let mut runner = runner();
     list(&mut runner, tok(1));
-    let rate = rate_at(&mut runner, Some(tok(1)), 1).unwrap();
+    let rate = rate_now(&mut runner, Some(tok(1))).unwrap();
     assert_eq!(
         (rate.num(), rate.den()),
         (12_479_226_700, 999_400_000_000_000_000_000_000)
     );
     // The 18-decimal token, margin 250, on the same feeds: only the decimals change `k` (6).
     add(&mut runner, A, tok18(), feed(1), 250).expect_committed();
-    let rate = rate_at(&mut runner, Some(tok18()), 1).unwrap();
+    let rate = rate_now(&mut runner, Some(tok18())).unwrap();
     let reference = fee_rate(&SEL_PRICE, &USDC_PRICE, 18, 250).unwrap();
     assert_eq!(rate, reference);
     assert_eq!(rate.den(), 99_940_000 * 10_000);
@@ -105,7 +105,7 @@ fn unusable_feed_disables_the_token() {
     let mut runner = runner();
     add(&mut runner, A, tok(1), feed(2), 0).expect_committed();
     assert_eq!(
-        rate_at(&mut runner, Some(tok(1)), 1),
+        rate_now(&mut runner, Some(tok(1))),
         Err(FeeTokenError::TokenPrice {
             feed_id: feed(2),
             cause: PriceOracleError::NoPrice { feed_id: feed(2) }
@@ -121,7 +121,7 @@ fn unusable_feed_disables_the_token() {
     let mut no_sel_price = Runner::new(Rt::default(), &config).unwrap();
     list(&mut no_sel_price, tok(1));
     assert_eq!(
-        rate_at(&mut no_sel_price, Some(tok(1)), 1),
+        rate_now(&mut no_sel_price, Some(tok(1))),
         Err(sel_feed(PriceOracleError::NoPrice {
             feed_id: SEL_USD_FEED_ID
         }))
@@ -131,29 +131,30 @@ fn unusable_feed_disables_the_token() {
     let mut no_sel_feed = Runner::new(Rt::default(), &config).unwrap();
     list(&mut no_sel_feed, tok(1));
     assert_eq!(
-        rate_at(&mut no_sel_feed, Some(tok(1)), 1),
+        rate_now(&mut no_sel_feed, Some(tok(1))),
         Err(sel_feed(PriceOracleError::UnknownFeed {
             feed_id: SEL_USD_FEED_ID
         }))
     );
 
-    // Stale: prices were set at height 0 and last 100 heights.
+    // Stale: prices were set at genesis and last 100 seconds.
     let mut runner = runner_with_listed();
-    assert!(rate_at(&mut runner, Some(tok(1)), 100).is_ok());
+    let priced_at = runner.block_timestamp();
+    assert!(rate_at(&mut runner, Some(tok(1)), priced_at + 100).is_ok());
     let stale = PriceOracleError::Stale {
-        updated_at: at(0),
-        max_age_heights: 100,
+        updated_at: priced_at,
+        max_age_secs: 100,
     };
     assert_eq!(
-        rate_at(&mut runner, Some(tok(1)), 101),
+        rate_at(&mut runner, Some(tok(1)), priced_at + 101),
         Err(token_feed(stale.clone()))
     );
     // Refresh the token's feed only: SEL's is then the stale one.
+    runner.set_block_timestamp(priced_at + 50);
     set_price(&mut runner, feed(1), USDC_PRICE);
-    let now = runner.height().get();
-    assert!(rate_at(&mut runner, Some(tok(1)), 100).is_ok());
+    assert!(rate_at(&mut runner, Some(tok(1)), priced_at + 100).is_ok());
     assert_eq!(
-        rate_at(&mut runner, Some(tok(1)), now + 100),
+        rate_at(&mut runner, Some(tok(1)), priced_at + 150),
         Err(sel_feed(stale))
     );
 
@@ -161,7 +162,7 @@ fn unusable_feed_disables_the_token() {
     let mut runner = runner_with_listed();
     set_price(&mut runner, feed(1), px(150_000_000, 50_000, -8));
     assert_eq!(
-        rate_at(&mut runner, Some(tok(1)), 1),
+        rate_now(&mut runner, Some(tok(1))),
         Err(token_feed(PriceOracleError::BreakerTripped {
             feed_id: feed(1)
         }))
@@ -174,10 +175,10 @@ fn unusable_feed_disables_the_token() {
         },
     )
     .expect_committed();
-    assert!(rate_at(&mut runner, Some(tok(1)), 1).is_ok());
+    assert!(rate_now(&mut runner, Some(tok(1))).is_ok());
     set_price(&mut runner, SEL_USD_FEED_ID, px(2_000_000, 1_000, -8));
     assert_eq!(
-        rate_at(&mut runner, Some(tok(1)), 1),
+        rate_now(&mut runner, Some(tok(1))),
         Err(sel_feed(PriceOracleError::BreakerTripped {
             feed_id: SEL_USD_FEED_ID
         }))
@@ -192,13 +193,13 @@ fn unusable_feed_disables_the_token() {
         max_conf_bps: 500,
     };
     assert_eq!(
-        rate_at(&mut runner, Some(tok(1)), 1),
+        rate_now(&mut runner, Some(tok(1))),
         Err(token_feed(wide_token))
     );
     set_price(&mut runner, feed(1), USDC_PRICE);
     set_price(&mut runner, SEL_USD_FEED_ID, px(1_234_567, 100_000, -8));
     assert_eq!(
-        rate_at(&mut runner, Some(tok(1)), 1),
+        rate_now(&mut runner, Some(tok(1))),
         Err(sel_feed(PriceOracleError::ConfidenceTooWide {
             price: 1_234_567,
             conf: 100_000,
@@ -227,7 +228,7 @@ fn unusable_feed_disables_the_token() {
     )
     .expect_committed();
     assert_eq!(
-        rate_at(&mut runner, Some(tok(1)), 1),
+        rate_now(&mut runner, Some(tok(1))),
         Err(token_feed(PriceOracleError::OutsideBand {
             price: USDC_PRICE,
             band: narrow
@@ -241,7 +242,7 @@ fn unusable_feed_disables_the_token() {
         },
     )
     .expect_committed();
-    assert!(rate_at(&mut runner, Some(tok(1)), 1).is_ok());
+    assert!(rate_now(&mut runner, Some(tok(1))).is_ok());
     oracle_call(
         &mut runner,
         OracleCall::SetFeedConfig {
@@ -251,7 +252,7 @@ fn unusable_feed_disables_the_token() {
     )
     .expect_committed();
     assert_eq!(
-        rate_at(&mut runner, Some(tok(1)), 1),
+        rate_now(&mut runner, Some(tok(1))),
         Err(sel_feed(PriceOracleError::OutsideBand {
             price: SEL_PRICE,
             band: narrow
@@ -259,7 +260,7 @@ fn unusable_feed_disables_the_token() {
     );
 
     // SEL itself is unaffected by any of it.
-    assert_eq!(rate_at(&mut runner, None, 1), Ok(ConversionRate::ONE));
+    assert_eq!(rate_now(&mut runner, None), Ok(ConversionRate::ONE));
 }
 
 fn runner_with_listed() -> Runner {
@@ -283,11 +284,11 @@ fn rate_for_out_of_range() {
     list(&mut runner, tok0());
     list(&mut runner, tok(1));
     assert_eq!(
-        rate_at(&mut runner, Some(tok0()), 1),
+        rate_now(&mut runner, Some(tok0())),
         Err(FeeTokenError::RateOutOfRange)
     );
     // The same prices with 6 decimals fit (`10^34`).
-    let rate = rate_at(&mut runner, Some(tok(1)), 1).unwrap();
+    let rate = rate_now(&mut runner, Some(tok(1))).unwrap();
     assert_eq!(rate.den(), 10u128.pow(34));
 }
 

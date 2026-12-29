@@ -10,7 +10,7 @@ use selendra_modules_api::test_utils::{
 };
 use selendra_price_oracle::{
     CallMessage, Event, FeedConfig, FeedId, FeedSource, MAX_CHANGE_BPS, MAX_CONF_BPS,
-    MAX_FEED_AGE_HEIGHTS, MAX_PRICE_EXPO, MIN_PRICE_EXPO, PriceBand, PriceOracle, PriceOracleError,
+    MAX_FEED_AGE_SECS, MAX_PRICE_EXPO, MIN_PRICE_EXPO, PriceBand, PriceOracle, PriceOracleError,
     PriceRecord, SEL_USD_FEED_DOMAIN, SEL_USD_FEED_ID,
 };
 
@@ -57,7 +57,7 @@ fn sel_usd_feed_id_known_answer() {
 
 #[test]
 fn bounds_are_the_documented_placeholders() {
-    assert_eq!(MAX_FEED_AGE_HEIGHTS, 604_800);
+    assert_eq!(MAX_FEED_AGE_SECS, 604_800);
     assert_eq!(MAX_CONF_BPS, 5_000);
     assert_eq!(MAX_CHANGE_BPS, 10_000);
     assert_eq!((MIN_PRICE_EXPO, MAX_PRICE_EXPO), (-18, 0));
@@ -158,7 +158,7 @@ fn stored_and_json_encodings_known_answer() {
 
     let record = PriceRecord {
         price: px(5, 6, -7),
-        updated_at: at(300),
+        updated_at: 300,
         tripped: true,
     };
     let mut bytes = Vec::new();
@@ -197,20 +197,28 @@ fn stored_and_json_encodings_known_answer() {
     assert!(
         serde_json::from_value::<FeedConfig<S>>(serde_json::json!({
             "source": "admin", "band": {"min": 1, "max": 2, "expo": -2},
-            "max_age_heights": 1, "max_conf_bps": 0, "max_change_bps": 1, "extra": 1
+            "max_age_secs": 1, "max_conf_bps": 0, "max_change_bps": 1, "extra": 1
         }))
         .is_err()
     );
     // The band is required, and strict.
     assert!(
         serde_json::from_value::<FeedConfig<S>>(serde_json::json!({
-            "source": "admin", "max_age_heights": 1, "max_conf_bps": 0, "max_change_bps": 1
+            "source": "admin", "max_age_secs": 1, "max_conf_bps": 0, "max_change_bps": 1
         }))
         .is_err()
     );
     assert!(
         serde_json::from_value::<FeedConfig<S>>(serde_json::json!({
             "source": "admin", "band": {"min": 1, "max": 2, "expo": -2, "x": 1},
+            "max_age_secs": 1, "max_conf_bps": 0, "max_change_bps": 1
+        }))
+        .is_err()
+    );
+    // The old name is an unknown field.
+    assert!(
+        serde_json::from_value::<FeedConfig<S>>(serde_json::json!({
+            "source": "admin", "band": {"min": 1, "max": 2, "expo": -2},
             "max_age_heights": 1, "max_conf_bps": 0, "max_change_bps": 1
         }))
         .is_err()
@@ -220,7 +228,7 @@ fn stored_and_json_encodings_known_answer() {
         serde_json::json!({
             "source": "admin",
             "band": {"min": 1, "max": u64::MAX, "expo": -18},
-            "max_age_heights": 100, "max_conf_bps": 500, "max_change_bps": 1000
+            "max_age_secs": 100, "max_conf_bps": 500, "max_change_bps": 1000
         })
     );
     assert_eq!(
@@ -301,10 +309,10 @@ fn error_details() {
     );
     assert_eq!(
         detail(&PriceOracleError::Stale {
-            updated_at: at(3),
-            max_age_heights: 9
+            updated_at: 3,
+            max_age_secs: 9
         }),
-        serde_json::json!({"error_code": "stale", "updated_at": 3, "max_age_heights": 9})
+        serde_json::json!({"error_code": "stale", "updated_at": 3, "max_age_secs": 9})
     );
     assert_eq!(
         detail(&PriceOracleError::ExpoOutOfRange { expo: -19 }),

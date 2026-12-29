@@ -325,6 +325,7 @@ fn evm_key_resolves_to_vm_on_every_path() {
         None,
         crate::ExecutionContext::Node,
         crate::SequencerType::Preferred,
+        1_700_000_000,
     )
     .unwrap();
     assert_eq!(context.sender(), &MultiAddressEvm::Vm(eth));
@@ -338,6 +339,7 @@ fn evm_key_resolves_to_vm_on_every_path() {
             None,
             crate::ExecutionContext::Node,
             crate::SequencerType::Preferred,
+            1_700_000_000,
         )
         .is_err()
     );

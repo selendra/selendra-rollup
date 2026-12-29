@@ -36,8 +36,11 @@
 //!   `max_change_bps` each time, many times in a block. The breaker guards against typos and
 //!   sudden jumps, not against a walk inside the band. A drop is never more than 100%, so
 //!   `max_change_bps = 10_000` never trips on a drop.
-//! - **Staleness counts rollup heights**, not time, until chain time exists (Phase 8 and 11;
-//!   the Pyth sub-phase adds Pyth's `publish_time`).
+//! - **Staleness counts seconds of block time**: a price's age is the block's time minus the
+//!   time of the block (or the genesis header) that set it. The time is chain-state's
+//!   `block_time`, which reaches the module in [`Context::block_timestamp`] (the fee reservation
+//!   cannot read kernel state). It is when the price was posted, not when it was observed: the
+//!   Pyth sub-phase adds Pyth's `publish_time`. A price stamped after the block time is stale.
 //!
 //! Selendra's own module: nothing in upstream corresponds to it (`docs/provenance.md`).
 
@@ -59,12 +62,11 @@ pub use error::PriceOracleError;
 pub use event::Event;
 pub use genesis::{FeedGenesis, PriceOracleConfig};
 use selendra_governance::Governance;
-use selendra_interface::common::RollupHeight;
-use selendra_interface::da::DaSpec;
+use selendra_interface::da::{BlockHeaderTrait, DaSpec};
 use selendra_modules_api::{Context, GenesisState, Module, ModuleId, ModuleInfo, Spec, TxState};
 use selendra_state::{StateMap, StateReader, User};
 pub use types::{
-    FeedConfig, FeedId, FeedSource, MAX_CHANGE_BPS, MAX_CONF_BPS, MAX_FEED_AGE_HEIGHTS,
+    FeedConfig, FeedId, FeedSource, MAX_CHANGE_BPS, MAX_CONF_BPS, MAX_FEED_AGE_SECS,
     MAX_PRICE_EXPO, MIN_PRICE_EXPO, Price, PriceBand, PriceRecord, SEL_USD_FEED_DOMAIN,
     SEL_USD_FEED_ID,
 };
@@ -94,11 +96,11 @@ impl<S: Spec> Module for PriceOracle<S> {
 
     fn genesis(
         &mut self,
-        _genesis_rollup_header: &<S::Da as DaSpec>::BlockHeader,
+        genesis_rollup_header: &<S::Da as DaSpec>::BlockHeader,
         config: &PriceOracleConfig<S>,
         state: &mut impl GenesisState<S>,
     ) -> anyhow::Result<()> {
-        self.init_module(config, state)
+        self.init_module(genesis_rollup_header.time().unix_secs(), config, state)
     }
 
     fn call(
@@ -141,7 +143,7 @@ impl<S: Spec> PriceOracle<S> {
             .map_err(PriceOracleError::state)
     }
 
-    /// The feed's last price, with its height and breaker, if it has one.
+    /// The feed's last price, with its update time and breaker, if it has one.
     ///
     /// # Errors
     /// The read failed.
@@ -155,12 +157,16 @@ impl<S: Spec> PriceOracle<S> {
             .map_err(PriceOracleError::state)
     }
 
-    /// The feed's price, if it is usable at rollup height `height`. In order:
+    /// The feed's price, if it is usable at the block time `now_secs` (seconds since the Unix
+    /// epoch). In order:
     ///
     /// 1. the feed is registered, else [`PriceOracleError::UnknownFeed`];
     /// 2. it has a price, else [`PriceOracleError::NoPrice`];
     /// 3. its breaker is not tripped, else [`PriceOracleError::BreakerTripped`];
-    /// 4. the price is at most `max_age_heights` old, else [`PriceOracleError::Stale`];
+    /// 4. the price is not stamped after `now_secs` and is at most `max_age_secs` old
+    ///    (`updated_at <= now_secs` and `now_secs - updated_at <= max_age_secs`), else
+    ///    [`PriceOracleError::Stale`]. A monotone block clock never gives a future stamp: it is
+    ///    refused, not taken as fresh;
     /// 5. `conf × 10 000 ≤ max_conf_bps × price`, else [`PriceOracleError::ConfidenceTooWide`];
     /// 6. the price is inside the feed's band, bounds included, else
     ///    [`PriceOracleError::OutsideBand`].
@@ -170,7 +176,7 @@ impl<S: Spec> PriceOracle<S> {
     pub fn usable_price<A: StateReader<User>>(
         &self,
         feed_id: FeedId,
-        height: RollupHeight,
+        now_secs: u64,
         state: &mut A,
     ) -> Result<Price, PriceOracleError> {
         let config = self
@@ -182,10 +188,13 @@ impl<S: Spec> PriceOracle<S> {
         if record.tripped {
             return Err(PriceOracleError::BreakerTripped { feed_id });
         }
-        if height.get().saturating_sub(record.updated_at.get()) > config.max_age_heights {
+        if now_secs
+            .checked_sub(record.updated_at)
+            .is_none_or(|age| age > config.max_age_secs)
+        {
             return Err(PriceOracleError::Stale {
                 updated_at: record.updated_at,
-                max_age_heights: config.max_age_heights,
+                max_age_secs: config.max_age_secs,
             });
         }
         let too_wide = PriceOracleError::ConfidenceTooWide {

@@ -16,7 +16,7 @@ borsh = { workspace = true }
 schemars = { workspace = true }
 # Registering and configuring feeds is the admin's (`ensure_admin`).
 selendra-governance = { workspace = true }
-# `RollupHeight`, `DaSpec`.
+# `DaSpec`, `BlockHeaderTrait`.
 selendra-interface = { workspace = true }
 selendra-modules-api = { workspace = true }
 # The state containers (`StateMap`) and the accessor traits.

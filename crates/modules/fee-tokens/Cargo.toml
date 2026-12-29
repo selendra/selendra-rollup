@@ -18,7 +18,7 @@ schemars = { workspace = true }
 selendra-bank = { workspace = true }
 # Listing and configuring tokens is the admin's (`ensure_admin`).
 selendra-governance = { workspace = true }
-# `RollupHeight`, `DaSpec`.
+# `DaSpec`.
 selendra-interface = { workspace = true }
 selendra-modules-api = { workspace = true }
 # The feeds' prices and their checks.

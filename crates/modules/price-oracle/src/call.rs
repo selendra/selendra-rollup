@@ -153,7 +153,7 @@ impl<S: Spec> PriceOracle<S> {
             .is_some_and(|old| exceeds_max_change(&old.price, &price, config.max_change_bps));
         let record = PriceRecord {
             price,
-            updated_at: state.rollup_height_to_access(),
+            updated_at: context.block_timestamp(),
             tripped: exceeded || previous.is_some_and(|old| old.tripped),
         };
         self.prices

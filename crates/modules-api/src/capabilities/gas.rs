@@ -138,8 +138,9 @@ pub trait GasEnforcer<S: Spec> {
     /// ([`AuthenticatedTransactionData::gas_meter`]), and fails the transaction if
     /// [`reservation.funds()`](GasReservation::funds) does not cover them.
     ///
-    /// `state` is the pre-execution state: its [`VersionReader`] gives the rollup height the
-    /// fee token's rate and a sponsorship's expiry are read at (it cannot read kernel state).
+    /// `state` is the pre-execution state: its [`VersionReader`] gives the rollup height a
+    /// sponsorship's expiry is read at (it cannot read kernel state). The fee token's rate is
+    /// read at `context`'s block time.
     ///
     /// # Errors
     /// The transaction cannot pay: it is not run, and nothing was taken.

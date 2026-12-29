@@ -3,7 +3,6 @@
 use std::fmt::Display;
 
 use selendra_governance::GovernanceError;
-use selendra_interface::common::RollupHeight;
 use selendra_modules_api::{ErrorContext, ErrorDetail, to_json_object};
 use serde::Serialize;
 
@@ -66,13 +65,13 @@ pub enum PriceOracleError {
         /// The feed.
         feed_id: FeedId,
     },
-    /// The price is older than the feed allows.
-    #[error("the price was set at {updated_at}, more than {max_age_heights} heights ago")]
+    /// The price is older than the feed allows, or stamped after the time it is read at.
+    #[error("the price set at {updated_at} is older than {max_age_secs} s or in the future")]
     Stale {
-        /// The height the price was set at.
-        updated_at: RollupHeight,
-        /// How old the feed allows a price to be.
-        max_age_heights: u64,
+        /// The block time the price was set at, in seconds.
+        updated_at: u64,
+        /// How old the feed allows a price to be, in seconds.
+        max_age_secs: u64,
     },
     /// The price's confidence is wider than the feed allows.
     #[error("the confidence {conf} of the price {price} exceeds {max_conf_bps} bps")]
@@ -117,11 +116,11 @@ pub enum PriceOracleError {
         /// The exponent.
         expo: i32,
     },
-    /// `max_age_heights` is zero or above `MAX_FEED_AGE_HEIGHTS`.
-    #[error("max_age_heights {max_age_heights} is outside 1..=604800")]
+    /// `max_age_secs` is zero or above `MAX_FEED_AGE_SECS`.
+    #[error("max_age_secs {max_age_secs} is outside 1..=604800")]
     MaxAgeOutOfRange {
         /// The value.
-        max_age_heights: u64,
+        max_age_secs: u64,
     },
     /// `max_conf_bps` is above `MAX_CONF_BPS`.
     #[error("max_conf_bps {max_conf_bps} is above 5000")]

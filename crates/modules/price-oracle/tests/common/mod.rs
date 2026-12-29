@@ -1,11 +1,11 @@
 //! Shared by the test files: the test runtime (governance and the price oracle), its genesis and
 //! small helpers.
 //!
-//! Genesis: `A` is the governance admin, no feeds; the block height starts at 1.
+//! Genesis: `A` is the governance admin, no feeds; the block height starts at 1, the block time
+//! at the genesis header's.
 #![allow(dead_code)]
 
 use selendra_governance::{Governance, GovernanceConfig};
-use selendra_interface::common::RollupHeight;
 use selendra_modules_api::test_utils::{
     CallResult, TestRunner, TestSpec, context, standard_address,
 };
@@ -40,21 +40,17 @@ pub fn feed(byte: u8) -> FeedId {
     FeedId::new([byte; 32])
 }
 
-pub fn at(height: u64) -> RollupHeight {
-    RollupHeight::new(height)
-}
-
 pub fn px(price: u64, conf: u64, expo: i32) -> Price {
     Price { price, conf, expo }
 }
 
-/// An `Admin` feed: ages up to 100 heights, confidence up to 5%, moves up to 10%, and a band
+/// An `Admin` feed: ages up to 100 seconds, confidence up to 5%, moves up to 10%, and a band
 /// from `10^-18` to about 18.4 USD (`u64::MAX` at `-18`).
 pub fn admin_config() -> FeedConfig<S> {
     FeedConfig {
         source: FeedSource::Admin,
         band: wide_band(),
-        max_age_heights: 100,
+        max_age_secs: 100,
         max_conf_bps: 500,
         max_change_bps: 1000,
     }
@@ -133,8 +129,12 @@ pub fn record(runner: &mut Runner, id: FeedId) -> Option<PriceRecord> {
         .unwrap()
 }
 
-pub fn usable_at(runner: &mut Runner, id: FeedId, height: u64) -> Result<Price, PriceOracleError> {
-    runner.query(|rt, state| rt.price_oracle.usable_price(id, at(height), state))
+pub fn usable_at(
+    runner: &mut Runner,
+    id: FeedId,
+    now_secs: u64,
+) -> Result<Price, PriceOracleError> {
+    runner.query(|rt, state| rt.price_oracle.usable_price(id, now_secs, state))
 }
 
 /// The module error that reverted `result`, as its detail (`{"error_code": …}`).

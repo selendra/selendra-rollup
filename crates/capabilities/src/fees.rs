@@ -134,8 +134,9 @@ fn coins(token: Option<TokenId>, amount: Amount) -> Coins {
 /// share, the tip.
 ///
 /// - **Reserving** ([`try_reserve_gas`](GasEnforcer::try_reserve_gas)) reads the fee token's
-///   rate once, at the current rollup height ([`FeeTokens::rate_for`]: it refuses SEL by id and
-///   a token that is unlisted, disabled or without a usable price), locks it in the
+///   rate once, at the block's time ([`Context::block_timestamp`], [`FeeTokens::rate_for`]: it
+///   refuses SEL by id and a token that is unlisted, disabled or without a usable price), locks
+///   it in the
 ///   [`GasReservation`], checks the gas limit against the funds, and takes `max_fee` from the
 ///   sponsorship ([`FeeSponsor::reserve`], never falling back to the sender) or from the sender
 ///   into the bank's account. Every check comes before the first write, and the last step that
@@ -246,7 +247,9 @@ impl<'a, S: Spec> FeeEnforcer<'a, S> {
         let sender = *context.sender();
         let height = state.rollup_height_to_access();
         // 1. The rate: refuses SEL by id and unlisted, disabled and unusable tokens.
-        let rate = self.fee_tokens.rate_for(details.fee_token, height, state)?;
+        let rate = self
+            .fee_tokens
+            .rate_for(details.fee_token, context.block_timestamp(), state)?;
         // 2. The payer: the named sponsorship, else the resolved sender.
         let payer = match details.fee_sponsorship {
             Some(id) => FeePayer::Sponsorship { id, sender },

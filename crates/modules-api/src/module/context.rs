@@ -22,6 +22,10 @@ use crate::transaction::UniquenessData;
 /// [`UniquenessData`] (not sequencing data: it is what makes the transaction unique), which the
 /// EVM reads as the caller's nonce (Phase 7, D4), and its [`TxHash`], which the EVM block carries
 /// so that every Ethereum transaction hash is unique (Phase 7, S4b).
+///
+/// It carries the time of the block being built ([`block_timestamp`](Self::block_timestamp)),
+/// because a call, and the fee reservation before it (whose state cannot read kernel state),
+/// need it: the price oracle's staleness is counted in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Context<S: Spec> {
     sender: S::Address,
@@ -32,6 +36,7 @@ pub struct Context<S: Spec> {
     sequencer_type: SequencerType,
     uniqueness: Option<UniquenessData>,
     tx_hash: Option<TxHash>,
+    block_timestamp: u64,
 }
 
 impl<S: Spec> Context<S> {
@@ -39,6 +44,12 @@ impl<S: Spec> Context<S> {
     /// included by `sequencer` (`sequencer_da_address` on the DA layer, of kind
     /// `sequencer_type`). It does not say who pays the fees: the transaction's
     /// [`GasReservation`](crate::capabilities::GasReservation) does.
+    ///
+    /// `block_timestamp` is the time of the block being built, in seconds since the Unix epoch
+    /// (chain-state's `block_time`, the value the EVM's `TIMESTAMP` reads). The state transition
+    /// function fills it from
+    /// [`ChainInfo::block_timestamp`](crate::ChainInfo::block_timestamp) (Phase 8 S10). It has no
+    /// default: a time of 0 would make every price look fresh.
     pub fn new(
         sender: S::Address,
         sender_credential: Credential,
@@ -46,6 +57,7 @@ impl<S: Spec> Context<S> {
         sequencer_da_address: <S::Da as DaSpec>::Address,
         execution_context: ExecutionContext,
         sequencer_type: SequencerType,
+        block_timestamp: u64,
     ) -> Self {
         Self {
             sender,
@@ -56,7 +68,23 @@ impl<S: Spec> Context<S> {
             sequencer_type,
             uniqueness: None,
             tx_hash: None,
+            block_timestamp,
         }
+    }
+
+    /// This context at another block time: the [`TestRunner`](crate::test_utils::TestRunner)'s
+    /// clock. Test-only: a node or guest build gives the time to [`new`](Self::new).
+    #[cfg(any(test, feature = "test-utils"))]
+    #[must_use]
+    pub fn with_block_timestamp(mut self, block_timestamp: u64) -> Self {
+        self.block_timestamp = block_timestamp;
+        self
+    }
+
+    /// The time of the block the transaction runs in, in seconds since the Unix epoch (see
+    /// [`new`](Self::new)).
+    pub fn block_timestamp(&self) -> u64 {
+        self.block_timestamp
     }
 
     /// This context with the transaction's uniqueness data. The transaction authorizer always

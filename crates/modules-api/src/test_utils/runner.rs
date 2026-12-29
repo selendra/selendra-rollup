@@ -5,6 +5,7 @@ use std::fmt;
 
 use selendra_interface::common::RollupHeight;
 use selendra_interface::crypto::CredentialId;
+use selendra_interface::da::BlockHeaderTrait;
 use selendra_interface::stf::ExecutionContext;
 use selendra_mock_da::{MockAddress, MockBlockHeader, MockDaSpec};
 use selendra_state::metered::PhaseOutcome;
@@ -55,6 +56,10 @@ impl<S: Spec, R> TestRuntime<S> for R where
 /// - [`next_block`](Self::next_block) ends the block (`end_rollup_block_hook`), materializes it into
 ///   the storage (a new root), advances the rollup height and the visible slot number by one
 ///   ([`MockKernel`]) and starts the next (`begin_rollup_block_hook`, with the new root).
+///   The block clock ([`block_timestamp`](Self::block_timestamp)) starts at the genesis header's
+///   time in seconds, `next_block` advances it by one and
+///   [`set_block_timestamp`](Self::set_block_timestamp) sets it. Every call runs at the clock's
+///   time, whatever time its context was built with.
 ///   **With the `native` feature** it also runs the runtime's `finalize_hook` on the block's
 ///   Accessory writes before they are stored (after genesis too), with that same new root: the
 ///   one the next begin hook gets, as Phase 8's STF will pass both;
@@ -86,6 +91,8 @@ pub struct TestRunner<S: Spec<Storage = TestStorage, Da = MockDaSpec>, R: TestRu
     /// The root of the storage the current block runs on (the previous block's post-state).
     root: <TestStorage as Storage>::Root,
     versions: CheckpointVersions,
+    /// The current block's time in seconds.
+    block_timestamp: u64,
     gas_limit: S::Gas,
     gas_price: <S::Gas as Gas>::Price,
     /// A funds budget for the meters of `call`, `query` and `transact`; `None`: no budget.
@@ -178,18 +185,32 @@ where
     /// Gas per dimension a call may use, by default: plenty for any test call.
     pub const DEFAULT_GAS_LIMIT: u64 = 1_000_000_000;
 
-    /// Runs `runtime`'s genesis with `config` on empty storage, then starts block 1.
+    /// Runs `runtime`'s genesis with `config` on empty storage, at height 0 and the current
+    /// time, then starts block 1.
     ///
     /// # Errors
     /// The runtime's genesis error (its layout check's included).
-    pub fn new(mut runtime: R, config: &R::Config) -> Result<Self, ModuleError> {
+    pub fn new(runtime: R, config: &R::Config) -> Result<Self, ModuleError> {
+        Self::with_genesis_header(runtime, &MockBlockHeader::from_height(0), config)
+    }
+
+    /// [`new`](Self::new) with the genesis DA header `header` (a test of what genesis takes from
+    /// it).
+    ///
+    /// # Errors
+    /// As [`new`](Self::new).
+    pub fn with_genesis_header(
+        mut runtime: R,
+        header: &MockBlockHeader,
+        config: &R::Config,
+    ) -> Result<Self, ModuleError> {
         let storage = TestStorage::default();
         let prev_root = storage.root();
         let checkpoint = MockKernel::checkpoint(storage, ArrayWitness::default());
         // A fresh checkpoint is at the genesis versions.
         let mut state = GenesisStateAccessor::<S>::new(checkpoint)
             .map_err(|_| ModuleError::from(anyhow::anyhow!("not at genesis")))?;
-        let result = runtime.genesis(&MockBlockHeader::from_height(0), config, &mut state);
+        let result = runtime.genesis(header, config, &mut state);
         let finalized = state.finalize(result.clone());
         let genesis_gas_used = finalized.meter.gas_used();
         result?;
@@ -206,6 +227,7 @@ where
             checkpoint: None,
             root,
             versions: CheckpointVersions::GENESIS,
+            block_timestamp: header.time().unix_secs(),
             gas_limit: S::Gas::from([Self::DEFAULT_GAS_LIMIT; GAS_DIMENSIONS]),
             gas_price: <S::Gas as Gas>::Price::from([Amount::new(1); GAS_DIMENSIONS]),
             funds: None,
@@ -256,14 +278,26 @@ where
         self.versions.rollup_height
     }
 
+    /// The current block's time in seconds (the block clock, see [`TestRunner`]).
+    pub fn block_timestamp(&self) -> u64 {
+        self.block_timestamp
+    }
+
+    /// Sets the block clock, forwards or backwards, from the current block on.
+    pub fn set_block_timestamp(&mut self, block_timestamp: u64) {
+        self.block_timestamp = block_timestamp;
+    }
+
     /// The root of the storage the current block runs on: the state after the previous block
     /// (after genesis, in block 1).
     pub fn root(&self) -> <TestStorage as Storage>::Root {
         self.root
     }
 
-    /// Runs `call` as a transaction with `context` (see [`TestRunner`]).
+    /// Runs `call` as a transaction with `context`, at the block clock's time (see
+    /// [`TestRunner`]).
     pub fn call(&mut self, call: R::Decodable, context: &Context<S>) -> CallResult<S> {
+        let context = &context.clone().with_block_timestamp(self.block_timestamp);
         let scratchpad = TxScratchpad::new(self.take_checkpoint());
         let meter = self.meter();
         let mut state = WorkingSet::new(scratchpad, meter);
@@ -356,6 +390,7 @@ where
     where
         R: HasGasEnforcer<S>,
     {
+        let context = &context.clone().with_block_timestamp(self.block_timestamp);
         let tx = AuthenticatedTransactionData(details);
         let scratchpad = TxScratchpad::new(self.take_checkpoint());
         let meter = BasicGasMeter::<S>::new_with_gas(self.gas_limit, self.gas_price);
@@ -530,6 +565,7 @@ where
             .end_rollup_block_hook(&mut BlockState::new(&mut checkpoint));
         let (root, storage) = materialize::<S, R>(&mut self.runtime, checkpoint, self.root);
         self.root = root;
+        self.block_timestamp = self.block_timestamp.saturating_add(1);
         self.start_block(storage);
     }
 
@@ -589,8 +625,18 @@ where
     (root, storage.materialize_changes(update))
 }
 
+/// The time of a context that no [`TestRunner`] has dispatched: the far future, so that a test
+/// that forgets the time does not pass by accident. Read at this time, every price is too old;
+/// set at this time, a price is stamped after any block time, which the oracle also refuses as
+/// stale.
+pub const UNDISPATCHED_TIMESTAMP: u64 = u64::MAX;
+
 /// A context for a call from `sender`, included by `sequencer`, on a node, by the preferred
 /// sequencer with the DA address `[0; 32]`. The sender's credential is `credential`.
+///
+/// Its time is [`UNDISPATCHED_TIMESTAMP`]: [`TestRunner`] replaces it with its block clock on
+/// every call. A test that hands a context straight to a function sets the time it means with
+/// [`Context::with_block_timestamp`].
 pub fn context_with<S: Spec<Da = MockDaSpec>>(
     sender: S::Address,
     credential: Credential,
@@ -603,6 +649,7 @@ pub fn context_with<S: Spec<Da = MockDaSpec>>(
         MockAddress::new([0; 32]),
         ExecutionContext::Node,
         SequencerType::Preferred,
+        UNDISPATCHED_TIMESTAMP,
     )
 }
 

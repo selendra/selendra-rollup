@@ -2,16 +2,15 @@
 //! fee-tokens module), its genesis and small helpers.
 //!
 //! Genesis: `A` is the governance admin. The bank has 40 tokens with 6 decimals (`tok(1)` to
-//! `tok(40)`, no balances) `tok18` with 18 decimals and `tok0` with none. The oracle has the SEL feed (price
-//! 1 234 567, conf 1 000, expo -8, set at height 0), `feed(1)` (99 990 000, 50 000, -8, the
-//! USDC-like token's), and `feed(2)` with no price. Every feed accepts a price up to 100
-//! heights old, 5% of confidence and a 10% move. No token is listed.
+//! `tok(40)`, no balances) `tok18` with 18 decimals and `tok0` with none. The oracle has the SEL
+//! feed (price 1 234 567, conf 1 000, expo -8, set at the genesis header's time), `feed(1)`
+//! (99 990 000, 50 000, -8, the USDC-like token's), and `feed(2)` with no price. Every feed
+//! accepts a price up to 100 seconds old, 5% of confidence and a 10% move. No token is listed.
 #![allow(dead_code)]
 
 use selendra_bank::{Bank, BankConfig, TokenConfig, TokenName, TokenSymbol};
 use selendra_fee_tokens::{CallMessage, FeeTokenConfig, FeeTokenError, FeeTokens, FeeTokensConfig};
 use selendra_governance::{Governance, GovernanceConfig};
-use selendra_interface::common::RollupHeight;
 use selendra_modules_api::test_utils::{
     CallResult, TestRunner, TestSpec, context, standard_address,
 };
@@ -61,10 +60,6 @@ pub fn feed(byte: u8) -> FeedId {
     FeedId::new([byte; 32])
 }
 
-pub fn at(height: u64) -> RollupHeight {
-    RollupHeight::new(height)
-}
-
 pub fn px(price: u64, conf: u64, expo: i32) -> Price {
     Price { price, conf, expo }
 }
@@ -110,7 +105,7 @@ pub fn feed_config() -> FeedConfig<S> {
             max: u64::MAX,
             expo: -18,
         },
-        max_age_heights: 100,
+        max_age_secs: 100,
         max_conf_bps: 500,
         max_change_bps: 1000,
     }
@@ -252,9 +247,18 @@ pub fn treasury(runner: &mut Runner) -> Address {
 pub fn rate_at(
     runner: &mut Runner,
     token: Option<TokenId>,
-    height: u64,
+    now_secs: u64,
 ) -> Result<ConversionRate, FeeTokenError> {
-    runner.query(|rt, state| rt.fee_tokens.rate_for(token, at(height), state))
+    runner.query(|rt, state| rt.fee_tokens.rate_for(token, now_secs, state))
+}
+
+/// [`rate_at`] the block clock's time.
+pub fn rate_now(
+    runner: &mut Runner,
+    token: Option<TokenId>,
+) -> Result<ConversionRate, FeeTokenError> {
+    let now = runner.block_timestamp();
+    rate_at(runner, token, now)
 }
 
 pub fn amount(value: u128) -> Amount {

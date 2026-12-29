@@ -1906,18 +1906,19 @@ updater, with staleness, confidence and max-change checks on the read side.
 - **`Price`**: borsh `price` (`u64` LE), `conf` (`u64` LE), `expo` (`i32` LE); the value is
   `price × 10^expo` USD per whole token, `conf` on the same scale. JSON `{"price": 1234567,
   "conf": 1000, "expo": -8}`. Set prices need `price > 0` and `expo` in `[-18, 0]`.
-- **`PriceRecord`**: borsh `price`, `updated_at` (`u64` LE rollup height), `tripped` (one byte).
+- **`PriceRecord`**: borsh `price`, `updated_at` (`u64` LE, the block time it was set at, in seconds
+  since the Unix epoch), `tripped` (one byte).
 - **`FeedSource`**: borsh tag `0` `Admin`, `1` `Updater { address }` (then the address). JSON
   `"admin"` / `{"updater": {"address": "sel1…"}}`.
 - **`PriceBand`**: borsh `min` (`u64` LE), `max` (`u64` LE), `expo` (`i32` LE); the usable prices
   are `min × 10^expo` to `max × 10^expo` USD per whole token, both inclusive. Needs `0 < min ≤ max`
   (`band_invalid`) and `expo` in `[-18, 0]` (`expo_out_of_range`). JSON `{"min": 1, "max":
   18446744073709551615, "expo": -18}`, unknown fields rejected.
-- **`FeedConfig`**: `source`, `band` (a `PriceBand`, required), `max_age_heights` (`u64` LE,
+- **`FeedConfig`**: `source`, `band` (a `PriceBand`, required), `max_age_secs` (`u64` LE, seconds,
   `1..=604800`), `max_conf_bps` (`u16` LE, `0..=5000`), `max_change_bps` (`u16` LE, `1..=10000`);
   bounds are placeholders, checked by every write path (calls and genesis). JSON the five fields,
   unknown fields rejected: `{"source": "admin", "band": {"min": 1, "max": 1000000, "expo": -8},
-  "max_age_heights": 100, "max_conf_bps": 500, "max_change_bps": 1000}`.
+  "max_age_secs": 100, "max_conf_bps": 500, "max_change_bps": 1000}`.
 
 | Tag | Call | JSON |
 |---|---|---|
@@ -1933,7 +1934,7 @@ borsh: the tag, then the fields in order.
   admin cannot set an updater feed's price, it changes the source).
 - **`SetPrice`** checks, before any write: the feed is known (`unknown_feed`), the sender is the
   source, `price > 0` (`zero_price`), `expo` in `[-18, 0]` (`expo_out_of_range`). It stores the
-  price with `updated_at` = the block's height, even when it repeats the value (a heartbeat). If a
+  price with `updated_at` = the block's time (`Context`'s `block_timestamp`), even when it repeats the value (a heartbeat). If a
   record exists, both values are brought to the smaller exponent in 256 bits and the breaker trips
   when `|new − old| × 10 000 > max_change_bps × old` (exactly the bound does not trip); `tripped`
   becomes `old.tripped || exceeded`. The first price never trips.
@@ -1943,8 +1944,8 @@ borsh: the tag, then the fields in order.
   unseen. No write on a refusal.
 - **Bands**: `SetPrice` does not check the band: an out-of-band price is stored and is unusable
   until an in-band one arrives (no trip, no extra event).
-- **Reading** (`usable_price(feed, height)`), in order: `unknown_feed`, `no_price`,
-  `breaker_tripped`, `stale` (`height − updated_at > max_age_heights`, saturating), `confidence_too_wide`
+- **Reading** (`usable_price(feed, now_secs)`), in order: `unknown_feed`, `no_price`,
+  `breaker_tripped`, `stale` (`updated_at > now` or `now − updated_at > max_age_secs`), `confidence_too_wide`
   (`conf × 10 000 > max_conf_bps × price`), `outside_band` (the price and the band's bounds brought
   to the smaller exponent in 256 bits; `min ≤ price ≤ max`; an overflow counts as outside).
 - **Accepted risks**: a source can also widen `conf` up to `max_conf_bps`, which the band does not
@@ -1953,14 +1954,15 @@ borsh: the tag, then the fields in order.
   compromised source moves a usable price only within `[min, max]`, for each of the two feeds a
   rate uses); the max change is per update, so a repeating source can walk the price inside the
   band (it guards typos and jumps; a drop never exceeds 100%, so `max_change_bps = 10000` never
-  trips on a drop); staleness counts heights until chain time exists (Phase 8 and 11; the Pyth sub-phase for
-  Pyth's `publish_time`).
+  trips on a drop); staleness counts from when a price was posted, not observed (the Pyth sub-phase
+  adds Pyth's `publish_time`).
 - **Events** (borsh: tags 0 to 4): `FeedRegistered { feed_id, config }`, `FeedConfigUpdated
   { feed_id, config }`, `PriceUpdated { feed_id, price }`, `CircuitBreakerTripped { feed_id,
   previous, new }` (with `PriceUpdated`, also when already tripped), `CircuitBreakerReset
   { feed_id, price }` (the price the admin reviewed).
 - **Genesis**: `{"feeds": [{"feed_id": "feed_1…", "config": {…}, "price": null | {…}}]}` (`price`
-  required; a price is stored at the genesis height, untripped). Refused: a duplicate id
+  required; a price is stored at the genesis header's time in whole seconds, `0` if before the
+  epoch, untripped). Refused: a duplicate id
   (`feed_exists`), an invalid config, an invalid price, a price outside its feed's band
   (`outside_band`). An empty list is allowed.
 - **Errors**: `{"error_code": "not_admin" | "governance" | "not_feed_source" | "feed_exists" |
@@ -2007,9 +2009,9 @@ tag byte then 28 bytes for a `Standard` one). Every call is the admin's (`not_ad
   the same one too: it is not checked). The treasury is an address, so a multisig can spend what
   it receives without a withdrawal call of this module (the operator's reward address works the
   same way).
-- **`rate_for(token, height)`**: `None` (SEL) is rate 1/1 with no read. `Some(t)`: `not_a_fee_token`
+- **`rate_for(token, now_secs)`**: `None` (SEL) is rate 1/1 with no read. `Some(t)`: `not_a_fee_token`
   if not listed (SEL's own id included), `disabled`, `token_price { feed_id, cause }` if the
-  token's feed is not usable at `height`, `sel_price { cause }` if the SEL/USD feed is not (a
+  token's feed is not usable at `now_secs` (the block time), `sel_price { cause }` if the SEL/USD feed is not (a
   failed state access stays `state`), then `fee_rate`, else `rate_out_of_range`. The decimals are
   the token id's last byte (more than 18 is `rate_out_of_range`).
 - **`fee_rate(sel, token, token_decimals, margin_bps)`**, token base units per SEL base unit, every

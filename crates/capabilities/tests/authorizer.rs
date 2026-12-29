@@ -127,6 +127,7 @@ fn admission(credential: &Credential, address_override: Option<Address>) -> Auth
 }
 
 const SEQUENCER_DA: [u8; 32] = [3; 32];
+const BLOCK_TIME: u64 = 1_700_000_000;
 
 fn da() -> MockAddress {
     MockAddress::new(SEQUENCER_DA)
@@ -142,6 +143,7 @@ fn resolve(runner: &mut Runner, data: &AuthorizationData<S>) -> anyhow::Result<C
             None,
             ExecutionContext::Node,
             SequencerType::Preferred,
+            BLOCK_TIME,
         )
     })
 }
@@ -156,6 +158,7 @@ fn resolve_unregistered(
             &da(),
             state,
             ExecutionContext::Node,
+            BLOCK_TIME,
         )
     })
 }
@@ -276,6 +279,7 @@ fn resolve_context_uses_the_default_address() {
         let context = resolve(&mut runner, &data).unwrap();
         assert_context(&context, user.address, user, addr(0x55));
         assert_eq!(context.execution_context(), ExecutionContext::Node);
+        assert_eq!(context.block_timestamp(), BLOCK_TIME);
         assert_eq!(context.sequencer_type(), SequencerType::Preferred);
         assert!(context.sequencer_is_preferred());
 
@@ -289,6 +293,7 @@ fn resolve_context_uses_the_default_address() {
                 Some(Bytes::from_static(b"sequencing")),
                 ExecutionContext::SequencerWarmUp,
                 SequencerType::NonPreferred,
+                BLOCK_TIME + 1,
             )
         });
         let with_data = with_data.unwrap();
@@ -298,6 +303,7 @@ fn resolve_context_uses_the_default_address() {
             ExecutionContext::SequencerWarmUp
         );
         assert_eq!(with_data.sequencer_type(), SequencerType::NonPreferred);
+        assert_eq!(with_data.block_timestamp(), BLOCK_TIME + 1);
     }
 }
 
@@ -371,6 +377,7 @@ fn unregistered_context_pays_its_own_sequencing() {
     let mut runner = runner_with(&[(other, user.id)]);
 
     let context = resolve_unregistered(&mut runner, &admission(&user.credential, None)).unwrap();
+    assert_eq!(context.block_timestamp(), BLOCK_TIME);
     assert_context(&context, user.address, &user, user.address);
     assert_eq!(context.sequencer_type(), SequencerType::NonPreferred);
     assert!(!context.sequencer_is_preferred());

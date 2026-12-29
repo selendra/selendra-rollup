@@ -7,7 +7,6 @@ use selendra_interface::zk::{CodeCommitmentFor, CodeCommitmentTrait};
 use selendra_modules_api::{GenesisState, Spec};
 use serde::{Deserialize, Serialize};
 
-use crate::kernel::unix_seconds;
 use crate::{ChainStateError, ChainStateModule};
 
 /// The largest chain ID genesis accepts: the EVM's bound (`selendra_evm::MAX_CHAIN_ID`, the
@@ -82,7 +81,7 @@ impl<S: Spec> ChainStateModule<S> {
             .set(&config.inner_code_commitment.to_hash(), state)?;
         self.outer_code_commitment
             .set(&config.outer_code_commitment.to_hash(), state)?;
-        let time = unix_seconds(header.time());
+        let time = header.time().unix_secs();
         // Visible slot 0's time floor.
         self.slot_da_times.set(&SlotNumber::GENESIS, &time, state)?;
         self.block_time.set(&time, state)?;

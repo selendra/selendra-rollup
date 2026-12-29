@@ -52,6 +52,7 @@ impl<S: Spec> TransactionAuthorizer<S> for AccountsAuthorizer<'_, S> {
         _sequencing_data: Option<Bytes>,
         execution_context: ExecutionContext,
         sequencer_type: SequencerType,
+        block_timestamp: u64,
     ) -> anyhow::Result<Context<S>> {
         let sender = self.accounts.resolve_sender(auth_data, state)?;
         Ok(Context::new(
@@ -61,6 +62,7 @@ impl<S: Spec> TransactionAuthorizer<S> for AccountsAuthorizer<'_, S> {
             *sequencer,
             execution_context,
             sequencer_type,
+            block_timestamp,
         )
         .with_uniqueness(auth_data.uniqueness())
         .with_tx_hash(*auth_data.tx_hash()))
@@ -75,6 +77,7 @@ impl<S: Spec> TransactionAuthorizer<S> for AccountsAuthorizer<'_, S> {
         sequencer: &<S::Da as DaSpec>::Address,
         state: &mut impl StateReader<User>,
         execution_context: ExecutionContext,
+        block_timestamp: u64,
     ) -> anyhow::Result<Context<S>> {
         let address = self.accounts.resolve_sender(auth_data, state)?;
         Ok(Context::new(
@@ -84,6 +87,7 @@ impl<S: Spec> TransactionAuthorizer<S> for AccountsAuthorizer<'_, S> {
             *sequencer,
             execution_context,
             SequencerType::NonPreferred,
+            block_timestamp,
         )
         .with_uniqueness(auth_data.uniqueness())
         .with_tx_hash(*auth_data.tx_hash()))

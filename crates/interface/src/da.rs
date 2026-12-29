@@ -386,6 +386,13 @@ impl Time {
         self.millis.rem_euclid(1000) as u16
     }
 
+    /// Whole seconds since the unix epoch, rounded down; `0` for a time before it. This is how
+    /// a DA header's time becomes the rollup's block time (chain-state's and the price
+    /// oracle's clock).
+    pub fn unix_secs(&self) -> u64 {
+        u64::try_from(self.secs()).unwrap_or(0)
+    }
+
     /// Returns the time as milliseconds since the unix epoch
     pub const fn as_millis(&self) -> i64 {
         self.millis

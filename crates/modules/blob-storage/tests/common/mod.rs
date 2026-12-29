@@ -16,7 +16,9 @@ use selendra_interface::da::RelevantBlobIters;
 use selendra_interface::stf::{BlobDiscardReason, DiscardedBlob, ExecutionContext, FullyBakedTx};
 use selendra_mock_da::{MockAddress, MockBlob};
 use selendra_mock_zkvm::MockCodeCommitment;
-use selendra_modules_api::test_utils::{TestRunner, TestSpec, standard_address};
+use selendra_modules_api::test_utils::{
+    TestRunner, TestSpec, UNDISPATCHED_TIMESTAMP, standard_address,
+};
 use selendra_modules_api::{
     Amount, Context, Credential, DispatchCall, GasPrice, GasUnit, Genesis, Hooks, MessageCodec,
     Percent, SelectedBlob, SequencerType, Spec,
@@ -114,6 +116,8 @@ fn context(sender: u8, da_address: u8) -> Context<S> {
         da(da_address),
         ExecutionContext::Node,
         SequencerType::NonPreferred,
+        // The runner sets its clock.
+        UNDISPATCHED_TIMESTAMP,
     )
 }
 

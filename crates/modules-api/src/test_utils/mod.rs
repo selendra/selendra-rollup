@@ -21,14 +21,14 @@ pub use capabilities::MockCapabilities;
 pub use checks::{assert_call_tags, assert_consensus_roundtrip, assert_module_layout};
 pub use kernel::MockKernel;
 pub use runner::{
-    CallResult, FeeCallResult, HasGasEnforcer, TestRunner, TestRuntime, context, context_with,
-    evm_address, standard_address,
+    CallResult, FeeCallResult, HasGasEnforcer, TestRunner, TestRuntime, UNDISPATCHED_TIMESTAMP,
+    context, context_with, evm_address, standard_address,
 };
 pub use spec::{DISTINCT_GAS_SCHEDULE, DistinctCostSpec};
 #[cfg(feature = "native")]
 pub use user::TestUser;
 
-pub use selendra_mock_da::{MockAddress, MockDaSpec};
+pub use selendra_mock_da::{MockAddress, MockBlockHeader, MockDaSpec};
 pub use selendra_mock_zkvm::MockZkvm;
 pub use selendra_state::test_storage::TestStorage;
 

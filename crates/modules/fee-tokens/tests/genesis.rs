@@ -66,7 +66,7 @@ fn genesis_lists_tokens_and_sets_the_count() {
             fee_margin_bps: MAX_FEE_MARGIN_BPS
         })
     );
-    assert!(rate_at(&mut runner, Some(tok(1)), 1).is_ok());
+    assert!(rate_now(&mut runner, Some(tok(1))).is_ok());
     // The count carries into the calls: the cap counts the genesis tokens.
     for byte in 3..=32u8 {
         add(&mut runner, A, tok(byte), feed(1), 0).expect_committed();

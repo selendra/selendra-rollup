@@ -107,7 +107,7 @@ fn feed_genesis(feed_id: FeedId, price: Price) -> FeedGenesis<S> {
                 max: u64::MAX,
                 expo: -18,
             },
-            max_age_heights: 100,
+            max_age_secs: 100,
             max_conf_bps: 500,
             max_change_bps: 1000,
         },

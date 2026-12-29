@@ -8,7 +8,7 @@
 //!   ([`CallMessage::RemoveFeeToken`]). At most [`MAX_FEE_TOKENS`] are listed, enabled or not
 //!   (a removal frees a place). SEL is never listed: it is the gas token, `fee_token: None`.
 //! - **The rate** ([`FeeTokens::rate_for`]): a token's [`ConversionRate`] (token base units per
-//!   SEL base unit) at a rollup height, from the token's price and SEL's
+//!   SEL base unit) at a block time, from the token's price and SEL's
 //!   ([`SEL_USD_FEED_ID`]), both usable
 //!   ([`PriceOracle::usable_price`]), the token's decimals and its margin ([`fee_rate`]). A
 //!   token whose price, or SEL's, is unusable cannot pay: the transaction is refused when its
@@ -55,7 +55,6 @@ pub use genesis::{FeeTokenGenesis, FeeTokensConfig};
 pub use rate::fee_rate;
 use selendra_bank::{Bank, GAS_TOKEN_ID, MAX_TOKEN_DECIMALS, token_decimals};
 use selendra_governance::Governance;
-use selendra_interface::common::RollupHeight;
 use selendra_interface::da::DaSpec;
 use selendra_modules_api::{
     Context, ConversionRate, GenesisState, Module, ModuleId, ModuleInfo, Spec, TokenId, TxState,
@@ -180,9 +179,9 @@ impl<S: Spec> FeeTokens<S> {
             .ok_or(FeeTokenError::TreasuryUnset)
     }
 
-    /// The rate of `token` at rollup height `height`: token base units per SEL base unit, for
-    /// the gas enforcer to lock in a reservation. The height is explicit (the price's age is
-    /// checked against it). In order:
+    /// The rate of `token` at the block time `now_secs` (seconds since the Unix epoch): token
+    /// base units per SEL base unit, for the gas enforcer to lock in a reservation. The time is
+    /// explicit (the price's age is checked against it). In order:
     ///
     /// - `None` (SEL) is [`ConversionRate::ONE`], with no read.
     /// - `Some(t)`:
@@ -203,7 +202,7 @@ impl<S: Spec> FeeTokens<S> {
     pub fn rate_for(
         &self,
         token: Option<TokenId>,
-        height: RollupHeight,
+        now_secs: u64,
         state: &mut impl StateReader<User>,
     ) -> Result<ConversionRate, FeeTokenError> {
         let Some(token_id) = token else {
@@ -220,7 +219,7 @@ impl<S: Spec> FeeTokens<S> {
         }
         let token_price = self
             .price_oracle
-            .usable_price(config.feed_id, height, state)
+            .usable_price(config.feed_id, now_secs, state)
             .map_err(|cause| {
                 FeeTokenError::from_price(cause, |cause| FeeTokenError::TokenPrice {
                     feed_id: config.feed_id,
@@ -229,7 +228,7 @@ impl<S: Spec> FeeTokens<S> {
             })?;
         let sel_price = self
             .price_oracle
-            .usable_price(SEL_USD_FEED_ID, height, state)
+            .usable_price(SEL_USD_FEED_ID, now_secs, state)
             .map_err(|cause| {
                 FeeTokenError::from_price(cause, |cause| FeeTokenError::SelPrice { cause })
             })?;

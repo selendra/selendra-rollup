@@ -2,7 +2,6 @@
 
 use alloy_primitives::U256;
 use borsh::{BorshDeserialize, BorshSerialize};
-use selendra_interface::common::RollupHeight;
 use selendra_modules_api::{ConsensusType, Spec};
 use serde::{Deserialize, Serialize};
 
@@ -19,9 +18,9 @@ pub const SEL_USD_FEED_ID: FeedId = FeedId::new([
     0xd9, 0xf8, 0x81, 0xbf, 0xb5, 0xce, 0x2a, 0x20, 0x3e, 0x41, 0x5f, 0xeb, 0x0a, 0x33, 0x3f, 0xad,
 ]);
 
-/// The longest age, in rollup heights, a feed may allow its price: a week at one-second blocks.
-/// A placeholder, like the fee parameters' bounds.
-pub const MAX_FEED_AGE_HEIGHTS: u64 = 604_800;
+/// The longest age, in seconds, a feed may allow its price: a week. A placeholder, like the fee
+/// parameters' bounds.
+pub const MAX_FEED_AGE_SECS: u64 = 604_800;
 
 /// The widest confidence a feed may allow, in basis points of the price: at 5 000 the price
 /// minus its confidence stays at least half the price. A placeholder.
@@ -175,26 +174,17 @@ pub(crate) fn scale_to(value: u64, expo: i32, floor: i32) -> Option<U256> {
     schemars::JsonSchema,
     ConsensusType,
 )]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[serde(deny_unknown_fields)]
 pub struct PriceRecord {
     /// The price.
     pub price: Price,
-    /// The rollup height of the block that set it.
-    pub updated_at: RollupHeight,
+    /// The time of the block (or the genesis header) that set it, in seconds since the Unix
+    /// epoch.
+    pub updated_at: u64,
     /// Whether a move beyond the feed's `max_change_bps` tripped the breaker: the price is
     /// unusable until the governance admin resets it.
     pub tripped: bool,
-}
-
-#[cfg(feature = "arbitrary")]
-impl<'a> arbitrary::Arbitrary<'a> for PriceRecord {
-    fn arbitrary(u: &mut arbitrary::Unstructured<'a>) -> arbitrary::Result<Self> {
-        Ok(Self {
-            price: u.arbitrary()?,
-            updated_at: RollupHeight::new(u.arbitrary()?),
-            tripped: u.arbitrary()?,
-        })
-    }
 }
 
 /// Who may set a feed's price.
@@ -260,8 +250,8 @@ pub struct FeedConfig<S: Spec> {
     pub source: FeedSource<S>,
     /// The prices that are usable: a price outside the band is stored but unusable.
     pub band: PriceBand,
-    /// How many rollup heights old a price may be and still be usable: `1..=MAX_FEED_AGE_HEIGHTS`.
-    pub max_age_heights: u64,
+    /// How many seconds old a price may be and still be usable: `1..=MAX_FEED_AGE_SECS`.
+    pub max_age_secs: u64,
     /// The widest usable confidence, in basis points of the price: `0..=MAX_CONF_BPS`.
     pub max_conf_bps: u16,
     /// The largest move from the stored price a `SetPrice` may make without tripping the breaker,
@@ -275,9 +265,9 @@ impl<S: Spec> FeedConfig<S> {
     /// # Errors
     /// One of the three numbers is out of its range, or the band is invalid.
     pub fn validate(&self) -> Result<(), PriceOracleError> {
-        if self.max_age_heights == 0 || self.max_age_heights > MAX_FEED_AGE_HEIGHTS {
+        if self.max_age_secs == 0 || self.max_age_secs > MAX_FEED_AGE_SECS {
             return Err(PriceOracleError::MaxAgeOutOfRange {
-                max_age_heights: self.max_age_heights,
+                max_age_secs: self.max_age_secs,
             });
         }
         if self.max_conf_bps > MAX_CONF_BPS {

@@ -11,7 +11,9 @@ use selendra_governance::{Governance, GovernanceConfig};
 use selendra_interface::crypto::CredentialId;
 use selendra_interface::stf::ExecutionContext;
 use selendra_mock_da::MockAddress;
-use selendra_modules_api::test_utils::{CallResult, TestRunner, TestSpec, standard_address};
+use selendra_modules_api::test_utils::{
+    CallResult, TestRunner, TestSpec, UNDISPATCHED_TIMESTAMP, standard_address,
+};
 use selendra_modules_api::{
     Amount, Context, Credential, DispatchCall, ErrorDetail, Genesis, Hooks, MessageCodec,
     SequencerType, Spec,
@@ -97,6 +99,8 @@ pub fn ctx(sender: u8, da_address: u8) -> Context<S> {
         da(da_address),
         ExecutionContext::Node,
         SequencerType::NonPreferred,
+        // The runner sets its clock.
+        UNDISPATCHED_TIMESTAMP,
     )
 }
 
