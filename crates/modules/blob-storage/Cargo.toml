@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
+arbitrary = { workspace = true, optional = true }
 # Holds the bank for its module account, where the pre-execution escrow goes.
 selendra-bank = { workspace = true }
 # A batch is `borsh Vec<FullyBakedTx>`, a proof `borsh Vec<u8>`.
@@ -20,6 +21,11 @@ selendra-interface = { workspace = true }
 selendra-modules-api = { workspace = true }
 # Senders, stake, charges and slashing: the module holds `sequencer_registry`.
 selendra-sequencer-registry = { workspace = true }
+# The deferred and saved blobs' containers.
+selendra-state = { workspace = true }
+# The default hasher's `Digest` trait (the deferred blobs' escrow holders).
+sha2 = { workspace = true }
+thiserror = { workspace = true }
 
 # The self dev-dependency turns on `test-utils` only, never `native`: the tests also build and run
 # in the guest configuration (`make guest`).
@@ -31,8 +37,6 @@ selendra-governance = { workspace = true }
 # The mock DA blobs and addresses, the mock code commitments.
 selendra-mock-da = { workspace = true }
 selendra-mock-zkvm = { workspace = true }
-# The state root's namespaces.
-selendra-state = { workspace = true }
 # Selection over random blobs.
 proptest = { workspace = true }
 # `BlobReaderTrait` requires serde of the test blob.
@@ -47,9 +51,12 @@ native = [
     "selendra-bank/native",
     "selendra-chain-state/native",
     "selendra-sequencer-registry/native",
+    "selendra-state/native",
 ]
-# `arbitrary::Arbitrary` for the types of this crate's dependencies.
+# `arbitrary::Arbitrary` for this crate's types (the round-trip tests).
 arbitrary = [
+    "dep:arbitrary",
+    "selendra-interface/arbitrary",
     "selendra-modules-api/arbitrary",
     "selendra-bank/arbitrary",
     "selendra-chain-state/arbitrary",

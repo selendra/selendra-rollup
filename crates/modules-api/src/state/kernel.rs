@@ -37,7 +37,8 @@ use crate::Spec;
 /// It never writes user state itself: nothing the kernel does at blob selection may change user
 /// state the preferred sequencer cannot predict (burns and escrow returns run on
 /// [`BlockState`](crate::BlockState); upstream's accessor wrote user state). The one user write of
-/// blob selection, the escrow of the blobs that run in the slot, asks for it by name
+/// blob selection, the escrow of the blobs that run in the slot (and the refund of a deferred blob
+/// it drops), asks for it by name
 /// ([`user_state_for_blob_escrow`](Self::user_state_for_blob_escrow)). E0277:
 ///
 /// ```compile_fail,E0277
@@ -72,11 +73,14 @@ impl<'a, S: Spec> KernelStateAccessor<'a, S> {
     }
 
     /// The same checkpoint as a [`BlockState`], which writes user state, for one purpose: moving a
-    /// selected blob's pre-execution escrow from its sender's stake to the bank's module account.
+    /// selected blob's pre-execution escrow from its sender's stake (or its reservation) to the
+    /// bank's module account, or refunding the reservation of a deferred blob that is dropped.
+    /// The registry's functions that reserve ask for this state too, though they write kernel
+    /// records only.
     ///
     /// Selection writes no other user state (D6, V23): penalties and everything else it writes
-    /// are kernel state. The only caller is `selendra-blob-storage`'s escrow
-    /// (`selection.rs`); review any other use as a break of that rule.
+    /// are kernel state. The only caller is `selendra-blob-storage` (`selection.rs`,
+    /// `deferred.rs`); review any other use as a break of that rule.
     pub fn user_state_for_blob_escrow(&mut self) -> BlockState<'_, S> {
         BlockState::new(self.checkpoint)
     }

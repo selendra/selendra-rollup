@@ -16,7 +16,7 @@ use selendra_state::{BootstrapReader, CheckpointVersions, Storage};
 /// (see the [crate docs](crate)). Its versions and bookkeeping are chain-state's.
 pub struct BasicKernel<'a, S: Spec> {
     chain_state: &'a mut ChainStateModule<S>,
-    blob_storage: &'a mut BlobStorage<S>,
+    pub(crate) blob_storage: &'a mut BlobStorage<S>,
     operating_mode: &'a OperatingModeModule<S>,
 }
 

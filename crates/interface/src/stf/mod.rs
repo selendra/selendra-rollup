@@ -270,6 +270,12 @@ pub enum BlobDiscardReason {
     InvalidSerialization,
     /// The blob is too large to be processed to be a valid emergency registration.
     EmergencyRegistrationTooLarge,
+    /// The preferred sequencer posted another blob with this sequence number.
+    DuplicateSequenceNumber,
+    /// The blob would have to be stored, and is too large to be.
+    TooLargeToDefer,
+    /// The blob would have to be stored, and as many as may be are already.
+    TooManyDeferred,
 }
 
 /// The discarded blob.

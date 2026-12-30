@@ -1,5 +1,6 @@
 //! Blob selection in DA order (based sequencing): the size budget, the sender, the decoding
-//! charge, decoding and the pre-execution escrow. Nothing here may panic on any blob.
+//! charge, decoding and the pre-execution escrow. Soft confirmations run the current slot's blobs
+//! through it too. Nothing here may panic on any blob.
 
 use std::sync::Arc;
 
@@ -26,13 +27,31 @@ const UNREGISTERED_BLOBS_PER_SLOT: u32 = 5;
 
 /// The namespace a blob came from.
 #[derive(Clone, Copy)]
-enum Namespace {
+pub(crate) enum Namespace {
     Batch,
     Proof,
 }
 
 /// The price of the next block's gas, which selection charges and escrows at.
-type Price<S> = <<S as Spec>::Gas as Gas>::Price;
+pub(crate) type Price<S> = <<S as Spec>::Gas as Gas>::Price;
+
+/// The slot's blobs in DA order: the batch namespace's, then the proof namespace's.
+pub(crate) fn da_order<S: Spec>(
+    blobs: RelevantBlobIters<&mut [<S::Da as DaSpec>::BlobTransaction]>,
+) -> impl Iterator<Item = (Namespace, &mut <S::Da as DaSpec>::BlobTransaction)> {
+    let batches = blobs.batch_blobs.iter_mut();
+    let proofs = blobs.proof_blobs.iter_mut();
+    batches
+        .map(|blob| (Namespace::Batch, blob))
+        .chain(proofs.map(|blob| (Namespace::Proof, blob)))
+}
+
+/// What `checks` worst-case pre-execution checks cost at `price`; `None` if it overflows.
+pub(crate) fn check_cost<S: Spec>(checks: u32, price: Price<S>) -> Option<Amount> {
+    S::Gas::from(MAX_SEQUENCER_EXEC_GAS_PER_TX)
+        .checked_scalar_product(u64::from(checks))?
+        .checked_value(price)
+}
 
 /// A blob that runs, with the tokens escrowed for it; or why it is discarded.
 type Outcome<S> = Result<(BlobDataWithId<S>, Option<Amount>), BlobDiscardReason>;
@@ -49,17 +68,24 @@ impl<S: Spec> BlobStorage<S> {
         state: &mut KernelStateAccessor<'_, S>,
     ) -> (Vec<SelectedBlob<S>>, Vec<DiscardedBlob>) {
         let price = self.chain_state.next_base_fee_per_gas(state);
+        let mut discarded = Vec::new();
+        let selected = self.select_in_da_order(da_order::<S>(blobs), price, state, &mut discarded);
+        (selected, discarded)
+    }
+
+    /// Selects `blobs`, in their order, within the non-preferred bytes, and escrows at `price`.
+    pub(crate) fn select_in_da_order<'a>(
+        &mut self,
+        blobs: impl Iterator<Item = (Namespace, &'a mut <S::Da as DaSpec>::BlobTransaction)>,
+        price: Price<S>,
+        state: &mut KernelStateAccessor<'_, S>,
+        discarded: &mut Vec<DiscardedBlob>,
+    ) -> Vec<SelectedBlob<S>> {
         let mut budget = SizeBudget::new();
         let mut unregistered = 0;
         let mut selected = Vec::new();
-        let mut discarded = Vec::new();
 
-        let batches = blobs.batch_blobs.iter_mut();
-        let proofs = blobs.proof_blobs.iter_mut();
-        for (namespace, blob) in batches
-            .map(|blob| (Namespace::Batch, blob))
-            .chain(proofs.map(|blob| (Namespace::Proof, blob)))
-        {
+        for (namespace, blob) in blobs {
             let id: [u8; 32] = blob.hash().into();
             let sender = blob.sender();
             let len = blob.total_len();
@@ -94,7 +120,7 @@ impl<S: Spec> BlobStorage<S> {
                 }),
             }
         }
-        (selected, discarded)
+        selected
     }
 
     /// A blob of the batch namespace: a registered sender's batch, or anyone's emergency
@@ -109,16 +135,7 @@ impl<S: Spec> BlobStorage<S> {
     ) -> Outcome<S> {
         let sender = blob.sender();
         let Some(sequencer_address) = self.allowed_address(&sender, state) else {
-            // Unknown, or withdrawing: at most an emergency registration (upstream's).
-            if *unregistered >= UNREGISTERED_BLOBS_PER_SLOT {
-                return Err(BlobDiscardReason::MaxAllowedUnregisteredBlobs);
-            }
-            if blob.total_len() > MAX_EMERGENCY_REGISTRATION_BLOB_SIZE {
-                return Err(BlobDiscardReason::EmergencyRegistrationTooLarge);
-            }
-            // Counted before decoding: an invalid one costs the node the same.
-            *unregistered = unregistered.saturating_add(1);
-            let tx = decode::<FullyBakedTx>(blob).ok_or(BlobDiscardReason::InvalidSerialization)?;
+            let tx = self.emergency_registration(blob, unregistered)?;
             return Ok((BlobDataWithId::EmergencyRegistration { tx, id }, None));
         };
 
@@ -137,6 +154,24 @@ impl<S: Spec> BlobStorage<S> {
             sequencer_address,
         };
         Ok((BlobDataWithId::Batch(batch), Some(funds)))
+    }
+
+    /// The batch blob of a sender that is unknown or withdrawing: at most an emergency
+    /// registration (upstream's).
+    pub(crate) fn emergency_registration(
+        &self,
+        blob: &mut <S::Da as DaSpec>::BlobTransaction,
+        unregistered: &mut u32,
+    ) -> Result<FullyBakedTx, BlobDiscardReason> {
+        if *unregistered >= UNREGISTERED_BLOBS_PER_SLOT {
+            return Err(BlobDiscardReason::MaxAllowedUnregisteredBlobs);
+        }
+        if blob.total_len() > MAX_EMERGENCY_REGISTRATION_BLOB_SIZE {
+            return Err(BlobDiscardReason::EmergencyRegistrationTooLarge);
+        }
+        // Counted before decoding: an invalid one costs the node the same.
+        *unregistered = unregistered.saturating_add(1);
+        decode::<FullyBakedTx>(blob).ok_or(BlobDiscardReason::InvalidSerialization)
     }
 
     /// A blob of the proof namespace, from a registered sender only.
@@ -165,7 +200,7 @@ impl<S: Spec> BlobStorage<S> {
 
     /// The rollup address of the sequencer registered with `da_address`, if it may sequence
     /// ([`is_sender_allowed`](selendra_sequencer_registry::SequencerRegistry::is_sender_allowed)).
-    fn allowed_address(
+    pub(crate) fn allowed_address(
         &self,
         da_address: &DaAddress<S>,
         state: &mut KernelStateAccessor<'_, S>,
@@ -209,16 +244,14 @@ impl<S: Spec> BlobStorage<S> {
     /// Moves the price of `checks` pre-execution checks from the sender's stake to the bank's
     /// module account, where the fee enforcer expects it, and returns the amount. `None`, with
     /// nothing written, if the stake does not cover it or the amount overflows.
-    fn escrow(
+    pub(crate) fn escrow(
         &mut self,
         sender: &DaAddress<S>,
         checks: u32,
         price: <S::Gas as Gas>::Price,
         state: &mut KernelStateAccessor<'_, S>,
     ) -> Option<Amount> {
-        let funds = S::Gas::from(MAX_SEQUENCER_EXEC_GAS_PER_TX)
-            .checked_scalar_product(u64::from(checks))?
-            .checked_value(price)?;
+        let funds = check_cost::<S>(checks, price)?;
         let account = self.bank.module_account();
         self.sequencer_registry
             .remove_part_of_the_stake(

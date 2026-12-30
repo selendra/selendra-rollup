@@ -2,8 +2,9 @@
 //! transition function.
 //!
 //! The runtime is `selendra-kernels`' test runtime with `selendra-capabilities`' modules and
-//! the probe. Its kernel is [`BasicKernel`], except that a batch blob from [`SECOND_BLOCK`]
-//! makes a second rollup block in the slot ([`TestKernel`]).
+//! the probe. Its kernel is [`BasicKernel`] (or, after [`set_soft_confirmations`],
+//! [`SoftConfirmationsKernel`]), except that a batch blob from [`SECOND_BLOCK`] makes a second
+//! rollup block in the slot ([`TestKernel`]).
 //!
 //! Genesis: `SEQ` is the genesis (preferred) sequencer, DA address `da(0)`; the chain ID is
 //! 1961. The users [`user`]`(A)` and `user(B)` hold [`FUNDS`] SEL; they sign with ed25519.
@@ -12,6 +13,7 @@
 pub mod evm;
 pub mod probe;
 pub mod proofs;
+pub mod soft;
 
 use std::cell::Cell;
 
@@ -32,7 +34,7 @@ use selendra_interface::da::{BlobReaderTrait, DaSpec, RelevantBlobIters, Time};
 use selendra_interface::stf::{
     ApplySlotOutput, DiscardedBlob, ExecutionContext, FullyBakedTx, RawTx, StateTransitionFunction,
 };
-use selendra_kernels::BasicKernel;
+use selendra_kernels::{BasicKernel, SoftConfirmationsKernel};
 use selendra_mock_da::{MockAddress, MockBlob, MockBlockHeader};
 use selendra_mock_zkvm::MockCodeCommitment;
 use selendra_modules_api::authenticator::{
@@ -119,11 +121,19 @@ impl HasKernel<S> for Rt<S> {
     type Kernel<'a> = TestKernel<'a>;
 
     fn kernel(&mut self) -> Self::Kernel<'_> {
-        TestKernel(BasicKernel::new(
-            &mut self.chain_state,
-            &mut self.blob_storage,
-            &self.operating_mode,
-        ))
+        TestKernel(if SOFT.get() {
+            Box::new(SoftConfirmationsKernel::new(
+                &mut self.chain_state,
+                &mut self.blob_storage,
+                &self.operating_mode,
+            ))
+        } else {
+            Box::new(BasicKernel::new(
+                &mut self.chain_state,
+                &mut self.blob_storage,
+                &self.operating_mode,
+            ))
+        })
     }
 }
 
@@ -144,10 +154,30 @@ pub const SECOND_BLOCK: u8 = 0xFE;
 /// The DA sender whose batch blob leaves a slot without rollup blocks. It is not registered.
 pub const NO_BLOCKS: u8 = 0xFD;
 
-/// [`BasicKernel`], with two test-only cases: a slot with a batch blob from [`SECOND_BLOCK`]
+/// What both kernels implement.
+pub trait Inner:
+    Kernel<S> + KernelOperatingMode<S> + ChainState<Spec = S> + BlobSelector<Spec = S>
+{
+}
+
+impl<T> Inner for T where
+    T: Kernel<S> + KernelOperatingMode<S> + ChainState<Spec = S> + BlobSelector<Spec = S>
+{
+}
+
+thread_local! {
+    static SOFT: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Makes this thread's kernel [`SoftConfirmationsKernel`].
+pub fn set_soft_confirmations(soft: bool) {
+    SOFT.set(soft);
+}
+
+/// The chosen kernel, with two test-only cases: a slot with a batch blob from [`SECOND_BLOCK`]
 /// has a second, empty block, which does not advance the visible slot, and one with a batch
 /// blob from [`NO_BLOCKS`] has no block.
-pub struct TestKernel<'a>(BasicKernel<'a, S>);
+pub struct TestKernel<'a>(Box<dyn Inner + 'a>);
 
 impl Kernel<S> for TestKernel<'_> {
     fn read_versions(&self, reader: &mut BootstrapReader<'_, TestStorage>) -> CheckpointVersions {

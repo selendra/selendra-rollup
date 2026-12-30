@@ -4,8 +4,10 @@ mod common;
 
 use common::probe::ProbeCall;
 use common::proofs::*;
+use common::soft::*;
 use common::*;
 use selendra_interface::stf::{InvalidProofError, ProofOutcome};
+use selendra_sequencer_registry::DEFERRED_SLOTS_COUNT;
 use selendra_state::test_storage::TestStorage;
 use selendra_state::{ArrayWitness, Witness};
 
@@ -160,6 +162,51 @@ fn a_slot_with_proofs_replays() {
     assert_eq!(
         format!("{:?}", replayed.proof_receipts),
         format!("{:?}", native.proof_receipts)
+    );
+    assert_eq!(replayed.state_root, native.state_root);
+    assert!(replayed.witness.is_empty());
+}
+
+/// Phase 8 S7 §2.14: a slot with a preferred batch's block and the forced catch-up's, which runs
+/// the blobs deferred 239 slots before; the slot's own are deferred.
+#[test]
+fn a_slot_with_preferred_deferred_and_forced_blocks_replays() {
+    set_soft_confirmations(true);
+    let mut chain = Chain::genesis();
+    register_non_preferred(&mut chain);
+    chain.next(Blobs::batches(vec![non_preferred_blob(2, 0)]));
+    while chain.slot < DEFERRED_SLOTS_COUNT {
+        chain.next(Blobs::default());
+    }
+    let slot_blobs = || {
+        Blobs::batches(vec![
+            preferred_blob(3, 1, 0, Vec::new()),
+            non_preferred_blob(4, 1),
+        ])
+    };
+    let pre_state_root = chain.root;
+    let native = chain.next(slot_blobs());
+    let ids: Vec<u8> = native
+        .batch_receipts
+        .iter()
+        .map(|receipt| receipt.batch_hash[0])
+        .collect();
+    assert_eq!(ids, [3, 2]);
+    assert_eq!(
+        visible_slot_number(&chain.storage).map(|slot| slot.get()),
+        Some(2)
+    );
+
+    let replayed = apply(
+        chain.slot,
+        pre_state_root,
+        TestStorage::Verifier,
+        native.witness,
+        slot_blobs(),
+    );
+    assert_eq!(
+        format!("{:?}", replayed.batch_receipts),
+        format!("{:?}", native.batch_receipts)
     );
     assert_eq!(replayed.state_root, native.state_root);
     assert!(replayed.witness.is_empty());

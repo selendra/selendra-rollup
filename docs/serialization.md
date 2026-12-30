@@ -707,14 +707,24 @@ commitment) and the guest decodes them. Every public borsh type is a consensus t
 ## Blob formats
 
 What a DA blob holds, borsh, the whole blob with no trailing bytes. A blob's id is the DA blob
-hash (P8-08). The preferred sequencer's format, with its sequence number, visible increase and
-timestamp, comes with Phase 8 S7.
+hash (P8-08). One batch per blob (several come with Phase 11).
 
 | Namespace | Sender | Contents |
 |---|---|---|
+| batch | the preferred sequencer, under `SoftConfirmationsKernel` | `PreferredBatchData` |
+| proof | the preferred sequencer, under `SoftConfirmationsKernel` | `PreferredProofData` |
 | batch | a registered, active sequencer | `Vec<FullyBakedTx>` |
 | batch | anyone else (an emergency registration) | one `FullyBakedTx`, the blob at most 1_000 bytes |
 | proof | a registered, active sequencer | `Vec<u8>`, whose bytes are the borsh `ProofBlob` |
+
+The preferred sequencer's formats (Phase 8 S7, `selendra-blob-storage`); under `BasicKernel` it
+posts the same formats as everyone else.
+
+- **`PreferredBatchData`**: `sequence_number: u64`, `visible_slots_to_advance: u8` (`0` allowed),
+  `timestamp: u64` (the block time it claims, in seconds), `txs: Vec<FullyBakedTx>`.
+- **`PreferredProofData`**: `sequence_number: u64`, `proof: Vec<u8>` (the borsh `ProofBlob`).
+
+Batches and proofs share one sequence, starting at 0.
 
 **`ProofBlob`** (Phase 8 S11b, `selendra-modules-api`): what the bytes of a proof blob are.
 Blob selection decodes only the outer `Vec<u8>`; the state transition function decodes the
@@ -2286,10 +2296,39 @@ version (the version table).
 ### `blob_storage` (14)
 
 `selendra-blob-storage`. Holds `sequencer_registry`, `chain_state` and `bank` (the escrow goes to
-the bank's module account), so a runtime lists them before it. No state items (Phase 8 S7 adds the
-deferred blobs'), no calls, no events, genesis `null`. It is the kernel's blob selection, in DA
-order for based sequencing, `select_blobs_in_da_order` (from `sov-blob-storage` d9bd0556a). The
-blob formats are in "Blob formats".
+the bank's module account), so a runtime lists them before it. No calls, no events, genesis
+`null`. It is the kernels' blob selection (from `sov-blob-storage` d9bd0556a):
+`select_blobs_in_da_order` for based sequencing (`BasicKernel`) and
+`select_blobs_for_soft_confirmations` (`SoftConfirmationsKernel`). The blob formats are in "Blob
+formats".
+
+Every item is **kernel** state, borsh; genesis writes none.
+
+| Item | Name | Key → value |
+|---|---|---|
+| 0 | `deferred_count` | `SlotNumber` → `u32`: the blobs deferred under that true slot |
+| 1 | `deferred_blobs` | `DeferredKey` (`SlotNumber`, `u32` LE index) → `DeferredBlob` |
+| 2 | `preferred_sequence` | `PreferredSequence { next: u64, saved: BTreeSet<u64> }` |
+| 3 | `saved_preferred_blobs` | sequence number (`u64`) → `SavedPreferredBlob` |
+
+- `DeferredBlob`: `id` (32 bytes), `sender` (DA address), `sequencer:
+  Option<{ address, escrow: DerivedHolder }>` (`None`: an emergency registration), `payload`
+  (tag `0` batch `Vec<FullyBakedTx>`, `1` proof `Vec<u8>`, `2` emergency registration
+  `FullyBakedTx`).
+- `SavedPreferredBlob`: `id` (32 bytes), `data` (tag `0` `PreferredBatchData`, `1`
+  `PreferredProofData`).
+- Entries are deleted when their blob runs or is dropped.
+
+| Constant | Value | |
+|---|---|---|
+| `MAX_VISIBLE_HEIGHT_INCREASE_PER_SLOT` | 10 | over all of a slot's preferred batches |
+| `MAX_PREFERRED_BATCHES_PER_SLOT` | 32 | the rest wait |
+| `MAX_SAVED_PREFERRED_BLOBS` | 64 | |
+| `MAX_DEFERRED_BLOBS_PER_SLOT` | 128 | |
+| `MAX_STORED_BLOB_BYTES` | 1 MiB − 4 KiB | the DA blob's length, saved or deferred |
+| `DEFERRAL_PRICE_FACTOR` | 2 | |
+
+#### Based sequencing
 
 It takes the batch namespace's blobs, then the proof namespace's, each in DA order. Per blob:
 
@@ -2315,6 +2354,49 @@ It takes the batch namespace's blobs, then the proof namespace's, each in DA ord
 
 The only user state written is the escrow transfer of each selected blob of a registered
 sequencer: the charge and the slash are kernel records.
+
+#### Soft confirmations
+
+The preferred sequencer is read once per slot. The price is the next block's base fee for
+everything the slot does.
+
+**With one**, its blobs (batch namespace, then proof) share 9/10 of the 48 MiB
+(45_298_476 bytes), everyone else's the rest. Each is charged and decoded as above; then by its
+sequence number:
+
+- below `next`: `SequenceNumberTooLow`; already saved or seen in this slot:
+  `DuplicateSequenceNumber`;
+- the run is `next, next+1, …` from this slot's blobs and the saved ones, up to its last batch and
+  at most 32 batches; `next` moves past it;
+- the others are saved: `TooManyDeferred` if 64 are, `TooLargeToDefer` if above the stored cap.
+  None of these slashes.
+
+Each batch of the run makes a rollup block with `timestamp` the batch's and `increase =
+min(requested, true − visible, 10 − the slot's increases so far)`, holding the proofs before it
+and the batch, each escrowed as above (`SenderInsufficientStake` discards one; its block is made
+all the same). After a block with an increase, a block with `increase = 0` and no timestamp holds
+the blobs deferred under the slots it made visible, in slot then stored order, followed, if it
+reached the true slot, by this slot's blobs of the others (selected as in based sequencing). It is
+omitted if empty. If the slot's increase is 0 and `visible + DEFERRED_SLOTS_COUNT ≤ true`, one
+block with `increase = 1` runs the next slot's deferred blobs (the forced catch-up).
+
+**Deferral.** The others' blobs that do not run in their slot are deferred under it. In this
+order: they must fit the non-preferred bytes (`OutOfCapacity`), be at most 1 MiB − 4 KiB
+(`TooLargeToDefer`) and be among the slot's first 128 (`TooManyDeferred`), all before any charge.
+A registered sender is charged the decoding, then `checks · MAX_SEQUENCER_EXEC_GAS_PER_TX · price
+· 2` is reserved from its stake in the registry's `escrow` map, under
+`DerivedHolder = SHA-256(blob id ‖ index u32 LE ‖ true slot u64 LE)`. No user state changes. An
+emergency registration (same limits as above) reserves nothing.
+
+**Release.** If the reservation covers one check at the release block's price (an empty batch
+needs none), all of it moves to the bank's module account as the blob's escrow; else it is
+refunded to the sender's rollup address and the blob is dropped (`InsufficientReservedGas`). A
+released blob of a sequencer slashed or gone since still runs; its escrow is returned as any
+unregistered sender's. Size is not checked again.
+
+**Without a preferred sequencer (recovery).** The saved preferred blobs are deleted. While `true
+− visible ≥ 2`, the slot's blobs are deferred and one block advances by 2, running those two
+slots' deferred blobs. Then the slot is based: one block with `increase = true − visible`.
 
 ### EVM module (Phase 7 S3)
 

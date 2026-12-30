@@ -1,28 +1,42 @@
 //! Selendra's blob-storage module (discriminant 14, `blob_storage`, holds `sequencer_registry`,
-//! `chain_state` and `bank`): which DA blobs of a slot run, and what their senders pay before
-//! they do. It has no calls, no events and, so far, no state: its work is the kernel's blob
-//! selection ([`BlobStorage::select_blobs_in_da_order`], based sequencing).
+//! `chain_state` and `bank`): which DA blobs of a slot run, in which rollup blocks, and what their
+//! senders pay before they do. It has no calls and no events: its work is the kernel's blob
+//! selection, and its state (kernel only) holds the blobs that wait.
 //!
+//! Two selections share the rules below:
+//! - [`BlobStorage::select_blobs_in_da_order`], based sequencing (`BasicKernel`): every blob runs
+//!   in the slot it is posted in, or is discarded;
+//! - [`BlobStorage::select_blobs_for_soft_confirmations`] (`SoftConfirmationsKernel`): the
+//!   preferred sequencer's blobs run in the order of their sequence numbers, one rollup block per
+//!   batch; everyone else's are deferred until their slot is visible, which is at most
+//!   [`DEFERRED_SLOTS_COUNT`](selendra_sequencer_registry::DEFERRED_SLOTS_COUNT) slots. With no
+//!   preferred sequencer the chain recovers, two visible slots per DA slot, then is based.
+//!
+//! The rules:
 //! - **Order**: the batch namespace's blobs, then the proof namespace's, each in DA order.
-//! - **Size**: the slot's non-preferred share of 48 MiB.
+//! - **Size**: 48 MiB a slot, 9/10 the preferred sequencer's and the rest everyone else's.
 //! - **Senders**: a batch or a proof of an active, registered sequencer; a batch from anyone else
 //!   may be one forced (emergency) registration.
-//! - **Paid for first**: a registered sender's blob is charged its decoding, then decoded, then
-//!   the pre-execution checks of its transactions are escrowed, at the base fee of the next
-//!   block (chain-state's `next_base_fee_per_gas`; selection runs before the block begins). An undecodable blob of a registered sender is slashed (and its DA address banned).
-//! - **User state**: selection writes only the escrow transfer (to the bank's module account) of
-//!   the blobs that run in this slot. The penalties are kernel records
-//!   ([`SequencerRegistry::charge_stake_to_owed_burn`] and
-//!   [`SequencerRegistry::slash_sequencer`]), which a preferred sequencer need not have seen to
-//!   compute the same user state.
+//! - **Paid for first**: a registered sender's blob is charged its decoding, then decoded. A blob
+//!   that runs escrows the pre-execution checks of its transactions, at the base fee of the next
+//!   block (chain-state's `next_base_fee_per_gas`; selection runs before the block begins); a
+//!   deferred one reserves twice that in the registry's escrow, and moves all of it when it is
+//!   released. An undecodable blob of a registered sender is slashed (and its DA address banned).
+//! - **User state**: selection writes only the escrow transfers (to the bank's module account) of
+//!   the blobs that run in this slot, and the refund of a deferred blob it drops. The penalties
+//!   and the reservations are kernel records
+//!   ([`SequencerRegistry::charge_stake_to_owed_burn`],
+//!   [`SequencerRegistry::slash_sequencer`], `reserve_part_of_the_stake`), which a preferred
+//!   sequencer need not have seen to compute the same user state.
 //!
-//! Ported from upstream `sov-blob-storage` (d9bd0556a), the based path. Changed: the whole blob is
-//! always decoded (no lazy reader, no truncation classifier); the decoding charge and the slash
-//! move stake to `owed_burn` instead of transferring or burning SEL; a blob takes its DA length
-//! from the size budget (upstream took the decoded size plus an overhead, so a blob could be
-//! refused after its escrow was taken); the price is the next block's base fee, as upstream's. Not ported, coming with
-//! `SoftConfirmationsKernel` (Phase 8 S7): deferred blobs and their escrow, the preferred
-//! sequencer's selection and sequence numbers, recovery mode and the visible-increase cap.
+//! Ported from upstream `sov-blob-storage` (d9bd0556a). Changed: the whole blob is always decoded
+//! (no lazy reader, no truncation classifier); the decoding charge and the slash move stake to
+//! `owed_burn` instead of transferring or burning SEL; a blob takes its DA length from the size
+//! budget (upstream took the decoded size plus an overhead, so a blob could be refused after its
+//! escrow was taken), and a deferred blob only when it arrives, so it cannot be dropped for size
+//! after it was paid for. A block per preferred batch (upstream: at most one per DA slot), with a
+//! visible increase of 0 allowed. Not ported, coming with the sequencer (Phase 11): its view of
+//! the blobs and several batches per blob.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -40,18 +54,50 @@ selendra_interface::__if_native! {
     );
 }
 
+mod deferred;
+mod payload;
 mod selection;
 mod size;
+mod soft_confirmations;
 #[cfg(test)]
 mod tests;
 
+pub use payload::{
+    DeferredBlob, DeferredKey, DeferredPayload, DeferredSequencer, ParseDeferredKeyError,
+    PreferredBatchData, PreferredData, PreferredProofData, PreferredSequence, SavedPreferredBlob,
+};
 use selendra_bank::Bank;
 use selendra_chain_state::ChainStateModule;
+use selendra_interface::common::SlotNumber;
 use selendra_interface::da::DaSpec;
 use selendra_modules_api::{
-    Context, GenesisState, Module, ModuleId, ModuleInfo, NotInstantiable, Spec, TxState,
+    Context, GenesisState, KernelStateAccessor, Module, ModuleId, ModuleInfo, NotInstantiable,
+    Spec, TxState,
 };
 use selendra_sequencer_registry::SequencerRegistry;
+use selendra_state::metered::MAX_STATE_VALUE_SIZE;
+use selendra_state::{KernelStateMap, KernelStateValue};
+
+/// The most the visible slot number advances in one DA slot through preferred batches
+/// (upstream's).
+pub const MAX_VISIBLE_HEIGHT_INCREASE_PER_SLOT: u64 = 10;
+
+/// The most preferred batches, so rollup blocks, one DA slot runs. The rest wait.
+pub const MAX_PREFERRED_BATCHES_PER_SLOT: usize = 32;
+
+/// The most preferred blobs kept for a later slot.
+pub const MAX_SAVED_PREFERRED_BLOBS: usize = 64;
+
+/// The most blobs deferred under one DA slot.
+pub const MAX_DEFERRED_BLOBS_PER_SLOT: u32 = 128;
+
+/// The most bytes a DA blob may have to be stored: what it decodes to, with the little stored
+/// beside it, fits one state value.
+pub const MAX_STORED_BLOB_BYTES: usize = MAX_STATE_VALUE_SIZE.saturating_sub(4096);
+
+/// What a deferred blob reserves, in multiples of its checks' cost at arrival (upstream's
+/// worst-case gas price increase).
+pub const DEFERRAL_PRICE_FACTOR: u128 = 2;
 
 /// The blob-storage module.
 #[derive(Clone, ModuleInfo)]
@@ -68,6 +114,29 @@ pub struct BlobStorage<S: Spec> {
     /// Its module account holds the pre-execution escrow.
     #[module]
     bank: Bank<S>,
+    /// How many blobs are deferred under each true slot.
+    #[state(item = 0)]
+    deferred_count: KernelStateMap<SlotNumber, u32>,
+    /// The deferred blobs.
+    #[state(item = 1)]
+    deferred_blobs: KernelStateMap<DeferredKey, DeferredBlob<S>>,
+    /// The preferred sequencer's next sequence number and the numbers of its saved blobs.
+    #[state(item = 2)]
+    preferred_sequence: KernelStateValue<PreferredSequence>,
+    /// The preferred sequencer's blobs that arrived early, by sequence number.
+    #[state(item = 3)]
+    saved_preferred_blobs: KernelStateMap<u64, SavedPreferredBlob>,
+}
+
+impl<S: Spec> BlobStorage<S> {
+    /// Where the preferred sequencer's blobs stand: `None` until one is saved or has run.
+    pub fn preferred_sequence(
+        &self,
+        state: &mut KernelStateAccessor<'_, S>,
+    ) -> Option<PreferredSequence> {
+        let Ok(sequence) = self.preferred_sequence.get(state);
+        sequence
+    }
 }
 
 impl<S: Spec> Module for BlobStorage<S> {

@@ -14,17 +14,23 @@ pub(crate) struct SizeBudget {
 
 impl SizeBudget {
     /// The non-preferred senders' share of a slot: what the preferred sequencer's share leaves,
-    /// 5 033 172 bytes. (The preferred share's own budget comes with its selection, Phase 8 S7.)
+    /// 5 033 172 bytes.
     pub(crate) fn new() -> Self {
-        let total = MAX_ALLOWED_DATA_SIZE_RETURNED_BY_BLOB_STORAGE;
+        Self {
+            remaining: MAX_ALLOWED_DATA_SIZE_RETURNED_BY_BLOB_STORAGE
+                .saturating_sub(Self::preferred().remaining),
+        }
+    }
+
+    /// The preferred sequencer's share of a slot: [`PREFERRED_DATA_FRACTION`], 45 298 476
+    /// bytes.
+    pub(crate) fn preferred() -> Self {
         // The fraction's denominator is nonzero and the fraction at most one.
-        let preferred = total
+        let remaining = MAX_ALLOWED_DATA_SIZE_RETURNED_BY_BLOB_STORAGE
             .checked_div(PREFERRED_DATA_FRACTION.denominator())
             .unwrap_or(0)
             .saturating_mul(PREFERRED_DATA_FRACTION.numerator());
-        Self {
-            remaining: total.saturating_sub(preferred),
-        }
+        Self { remaining }
     }
 
     /// Whether a blob of `len` bytes still fits. It takes nothing.

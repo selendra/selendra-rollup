@@ -6,24 +6,27 @@
 //! address `da(0)`, bonding [`BOND`].
 #![allow(dead_code)]
 
-use selendra_bank::{Bank, BankConfig, GAS_TOKEN_ID, TokenHolder};
-use selendra_blob_storage::BlobStorage;
+use selendra_bank::{Bank, BankConfig, DerivedHolder, GAS_TOKEN_ID, TokenHolder};
+use selendra_blob_storage::{BlobStorage, PreferredBatchData, PreferredProofData};
 use selendra_chain_state::{ChainStateConfig, ChainStateModule};
 use selendra_fee_params::{FeeParams, FeeParamsConfig, FeeParamsModule};
 use selendra_governance::{Governance, GovernanceConfig};
 use selendra_interface::crypto::CredentialId;
-use selendra_interface::da::RelevantBlobIters;
+use selendra_interface::da::{RelevantBlobIters, Time};
 use selendra_interface::stf::{BlobDiscardReason, DiscardedBlob, ExecutionContext, FullyBakedTx};
-use selendra_mock_da::{MockAddress, MockBlob};
+use selendra_mock_da::{MockAddress, MockBlob, MockBlockHeader};
 use selendra_mock_zkvm::MockCodeCommitment;
 use selendra_modules_api::test_utils::{
     TestRunner, TestSpec, UNDISPATCHED_TIMESTAMP, standard_address,
 };
 use selendra_modules_api::{
-    Amount, Context, Credential, DispatchCall, GasPrice, GasUnit, Genesis, Hooks, MessageCodec,
-    Percent, SelectedBlob, SequencerType, Spec,
+    Amount, BlobDataWithId, ChainState, Context, Credential, DispatchCall, GasPrice, GasUnit,
+    Genesis, Hooks, Kernel, MessageCodec, Percent, PrivilegedKernelAccessor, SelectedBlob,
+    SelectedRollupBlock, SequencerType, Spec, VersionReader,
 };
 use selendra_sequencer_registry::{CallMessage, SequencerRegistry, SequencerRegistryConfig};
+use selendra_state::StateRoot;
+use sha2::{Digest, Sha256};
 
 pub type S = TestSpec;
 
@@ -173,6 +176,164 @@ pub fn batch(count: usize) -> Vec<u8> {
 /// A proof blob's bytes, `len` bytes of proof.
 pub fn proof(len: usize) -> Vec<u8> {
     borsh::to_vec(&vec![9u8; len]).unwrap()
+}
+
+/// The preferred sequencer's batch blob bytes: `count` transactions of one byte.
+pub fn preferred(sequence_number: u64, advance: u8, count: usize) -> Vec<u8> {
+    borsh::to_vec(&PreferredBatchData {
+        sequence_number,
+        visible_slots_to_advance: advance,
+        timestamp: 1_000 + sequence_number,
+        txs: vec![tx(1); count],
+    })
+    .unwrap()
+}
+
+/// The preferred sequencer's proof blob bytes, `len` bytes of proof.
+pub fn preferred_proof(sequence_number: u64, len: usize) -> Vec<u8> {
+    borsh::to_vec(&PreferredProofData {
+        sequence_number,
+        proof: vec![9; len],
+    })
+    .unwrap()
+}
+
+/// The header of DA slot `number`, 20 s apart.
+pub fn header(number: u64) -> MockBlockHeader {
+    let millis = 1_700_000_000_000 + i64::try_from(number).unwrap() * 20_000;
+    MockBlockHeader::new(number, Time::from_millis(millis))
+}
+
+/// What a DA slot under soft confirmations did.
+#[derive(Debug)]
+pub struct Slot {
+    pub blocks: Vec<SelectedRollupBlock<SelectedBlob<S>>>,
+    pub discarded: Vec<DiscardedBlob>,
+    /// The versions after the slot.
+    pub true_slot: u64,
+    pub visible: u64,
+}
+
+impl Slot {
+    /// Each block's visible increase and blob ids.
+    pub fn shape(&self) -> Vec<(u64, Vec<u8>)> {
+        self.blocks
+            .iter()
+            .map(|block| {
+                (
+                    block.info.visible_slot_number_increase,
+                    block.blobs.iter().map(id).collect(),
+                )
+            })
+            .collect()
+    }
+
+    /// The ids of every blob that runs, in order.
+    pub fn ids(&self) -> Vec<u8> {
+        self.blocks
+            .iter()
+            .flat_map(|block| block.blobs.iter().map(id))
+            .collect()
+    }
+
+    pub fn blob(&self, wanted: u8) -> &SelectedBlob<S> {
+        self.blocks
+            .iter()
+            .flat_map(|block| block.blobs.iter())
+            .find(|blob| id(blob) == wanted)
+            .unwrap()
+    }
+}
+
+pub fn id(blob: &SelectedBlob<S>) -> u8 {
+    match &blob.blob_data {
+        BlobDataWithId::Batch(batch) => batch.id[0],
+        BlobDataWithId::Proof { id, .. } | BlobDataWithId::EmergencyRegistration { id, .. } => {
+            id[0]
+        }
+    }
+}
+
+/// A runner and the number of the DA slot it last ran under soft confirmations.
+pub struct Chain {
+    pub runner: Runner,
+    pub slot: u64,
+}
+
+impl Chain {
+    pub fn new() -> Self {
+        Self {
+            runner: runner(),
+            slot: 0,
+        }
+    }
+
+    /// One DA slot, in the order of the `selendra_modules_api::kernel` docs; its blocks use no
+    /// gas.
+    pub fn next(&mut self, batches: Vec<MockBlob>, proofs: Vec<MockBlob>) -> Slot {
+        self.next_using(batches, proofs, 0)
+    }
+
+    /// [`next`](Self::next) whose blocks each use `gas_used` in each dimension.
+    pub fn next_using(
+        &mut self,
+        mut batches: Vec<MockBlob>,
+        mut proofs: Vec<MockBlob>,
+        gas_used: u64,
+    ) -> Slot {
+        self.slot += 1;
+        let number = self.slot;
+        self.runner.with_kernel_state(|rt, state| {
+            let root = StateRoot::from_namespace_roots([1; 32], [2; 32]);
+            rt.chain_state
+                .synchronize_chain(&header(number), &root, state);
+            state.refresh_versions(|reader| rt.chain_state.read_versions(reader));
+            let blobs = RelevantBlobIters {
+                proof_blobs: proofs.as_mut_slice(),
+                batch_blobs: batches.as_mut_slice(),
+            };
+            let (output, discarded) = rt
+                .blob_storage
+                .select_blobs_for_soft_confirmations(blobs, state);
+            for block in &output.blocks {
+                rt.chain_state.begin_rollup_block(&block.info, state);
+                state.refresh_versions(|reader| rt.chain_state.read_versions(reader));
+                let used = GasUnit::<2>::from([gas_used; 2]);
+                rt.chain_state.end_rollup_block(&used, state);
+            }
+            Slot {
+                blocks: output.blocks,
+                discarded,
+                true_slot: state.true_slot_number().get(),
+                visible: state.current_visible_slot_number().get(),
+            }
+        })
+    }
+
+    /// The SEL reserved for the deferred blob `id`, at its index of true slot `slot`.
+    pub fn reserved(&mut self, id: u8, slot: u64, index: u32) -> Option<u128> {
+        let mut hasher = Sha256::new();
+        hasher.update([id; 32]);
+        hasher.update(index.to_le_bytes());
+        hasher.update(slot.to_le_bytes());
+        let holder = DerivedHolder::from(<[u8; 32]>::from(hasher.finalize()));
+        self.runner.query(|rt, state| {
+            rt.sequencer_registry
+                .escrowed(&holder, state)
+                .unwrap()
+                .map(Amount::get)
+        })
+    }
+
+    /// The SEL of `U`.
+    pub fn balance_of_u(&mut self) -> u128 {
+        self.runner.query(|rt, state| {
+            rt.bank
+                .balance_of(TokenHolder::User(addr(U)), &GAS_TOKEN_ID, state)
+                .unwrap()
+                .get()
+        })
+    }
 }
 
 pub fn select(
