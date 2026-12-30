@@ -11,6 +11,7 @@
 
 pub mod evm;
 pub mod probe;
+pub mod proofs;
 
 use std::cell::Cell;
 
@@ -100,7 +101,8 @@ impl HasCapabilities<S> for Rt<S> {
             fee_sponsor: &mut self.fee_sponsor,
             fee_params: &self.fee_params,
             operator_incentives: &self.operator_incentives,
-            prover_incentives: &self.prover_incentives,
+            prover_incentives: &mut self.prover_incentives,
+            chain_state: &self.chain_state,
             sequencer_registry: &mut self.sequencer_registry,
             accounts: &self.accounts,
             uniqueness: &mut self.uniqueness,
@@ -155,7 +157,8 @@ impl Kernel<S> for TestKernel<'_> {
 
 impl KernelOperatingMode<S> for TestKernel<'_> {
     fn operating_mode(&self, state: &mut KernelStateAccessor<'_, S>) -> OperatingMode {
-        self.0.operating_mode(state)
+        let mode = self.0.operating_mode(state);
+        MODE.get().unwrap_or(mode)
     }
 }
 
@@ -254,6 +257,16 @@ thread_local! {
 /// true slot); `None` is [`BasicKernel`]'s own, up to the true slot.
 pub fn set_visible_increase(increase: Option<u64>) {
     VISIBLE_INCREASE.set(increase);
+}
+
+thread_local! {
+    static MODE: Cell<Option<OperatingMode>> = const { Cell::new(None) };
+}
+
+/// Makes this thread's blocks run in `mode`, without the operating mode's switch; `None` is the
+/// module's own.
+pub fn set_mode(mode: Option<OperatingMode>) {
+    MODE.set(mode);
 }
 
 /// A fact chain-state holds that a test can make [`TestKernel`] miss.
@@ -355,6 +368,7 @@ pub fn config(chain_id: u64) -> RtGenesisConfig<S> {
         prover_incentives: ProverIncentivesConfig {
             minimum_bond: Amount::new(500),
             initial_provers: Vec::new(),
+            proving_penalty: Amount::ZERO,
         },
         price_oracle: PriceOracleConfig { feeds: Vec::new() },
         fee_tokens: FeeTokensConfig {

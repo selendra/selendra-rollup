@@ -3,6 +3,8 @@
 use std::fmt::Display;
 
 use selendra_bank::BankError;
+use selendra_interface::common::SlotNumber;
+use selendra_interface::stf::InvalidProofError;
 use selendra_modules_api::{Amount, ErrorContext, ErrorDetail, to_json_object};
 use serde::Serialize;
 
@@ -80,6 +82,94 @@ pub enum ProverIncentivesError {
         /// The access error.
         message: String,
     },
+    /// A proof arrived while the rollup is not in Zk mode.
+    #[error("proofs are only processed in Zk mode")]
+    NotZkMode,
+    /// The proof's slots cannot be checked yet: the initial slot is 0, or the state after the
+    /// final slot is past the visible slot.
+    #[error("slots {initial} to {end} cannot be checked at the visible slot {visible}")]
+    SlotsNotVisible {
+        /// The proof's initial slot.
+        initial: SlotNumber,
+        /// The proof's final slot.
+        end: SlotNumber,
+        /// The visible slot.
+        visible: SlotNumber,
+    },
+    /// The proof is wrong: the prover's bond was burned. The state changes are kept.
+    #[error("the prover was slashed: {reason}")]
+    Slashed {
+        /// What was wrong.
+        reason: String,
+    },
+    /// The proof covers no slot that has not been rewarded: the proving penalty was burned from
+    /// the prover's bond. The state changes are kept.
+    #[error("every slot up to {end} was rewarded already: the prover was penalized")]
+    Penalized {
+        /// The proof's final slot.
+        end: SlotNumber,
+    },
+    /// The reward could not be computed or paid (a bug or corrupt state).
+    #[error("the reward could not be paid: {message}")]
+    Reward {
+        /// Why.
+        message: String,
+    },
+    /// Genesis, or a kernel record the proof is checked against, has no value (corrupt state).
+    #[error("{item} is not set: the state is corrupt")]
+    Unset {
+        /// The missing value.
+        item: String,
+    },
+    /// The proving penalty in the genesis configuration is above the minimum bond: a bond at
+    /// the minimum could not pay it.
+    #[error("the proving penalty {proving_penalty} is above the minimum bond {minimum_bond}")]
+    ProvingPenaltyAboveMinimumBond {
+        /// The penalty.
+        proving_penalty: Amount,
+        /// The minimum.
+        minimum_bond: Amount,
+    },
+    /// The total paid into the reward pool would pass `Amount::MAX`.
+    #[error("the reward pool's income would overflow")]
+    RewardPoolIncomeOverflow,
+    /// The proof's meter does not cover its verification and the worst outcome, so it was not
+    /// verified.
+    #[error("the gas does not cover the proof's verification and outcome")]
+    OutcomeNotCovered,
+    /// The proof does not list the prover in its `rewarded_addresses`.
+    #[error("the proof does not reward {prover}")]
+    ProverNotRewarded {
+        /// The prover's address.
+        prover: String,
+    },
+    /// The proof starts after the first slot that has not been rewarded.
+    #[error("the proof starts at slot {initial}, skipping unrewarded slots from {next}")]
+    SlotsSkipped {
+        /// The proof's initial slot.
+        initial: SlotNumber,
+        /// The first slot not rewarded.
+        next: SlotNumber,
+    },
+}
+
+/// What the state transition function records for a refused, slashing or penalizing proof.
+impl From<ProverIncentivesError> for InvalidProofError {
+    fn from(error: ProverIncentivesError) -> Self {
+        let message = error.to_string();
+        match error {
+            ProverIncentivesError::Slashed { .. } => Self::ProverSlashed(message),
+            ProverIncentivesError::Penalized { .. } => Self::ProverPenalized(message),
+            ProverIncentivesError::Reward { .. } => Self::RewardFailure(message),
+            ProverIncentivesError::State { .. }
+            | ProverIncentivesError::Unset { .. }
+            | ProverIncentivesError::Bank { .. }
+            | ProverIncentivesError::ProverCountUnderflow
+            | ProverIncentivesError::ProverCountUnset
+            | ProverIncentivesError::MinimumBondUnset => Self::StateAccess(message),
+            _ => Self::PreconditionNotMet(message),
+        }
+    }
 }
 
 impl ProverIncentivesError {

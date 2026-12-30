@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use selendra_interface::common::SlotNumber;
 use selendra_interface::crypto::CredentialId;
 use selendra_interface::da::DaSpec;
 use selendra_interface::stf::{ExecutionContext, InvalidProofError};
@@ -491,6 +492,7 @@ impl<S: Spec> ProofProcessor<S> for MockCapabilities<S> {
         &mut self,
         _proof: SerializedAggregatedProof,
         _prover_address: &S::Address,
+        _operating_mode: OperatingMode,
         _execution_context: ExecutionContext,
         _state: &mut ST,
     ) -> Result<(SpecAggregatedProofPublicData<S>, SerializedAggregatedProof), InvalidProofError>
@@ -498,6 +500,14 @@ impl<S: Spec> ProofProcessor<S> for MockCapabilities<S> {
         Err(InvalidProofError::PreconditionNotMet(
             "the mock capabilities process no proofs".to_owned(),
         ))
+    }
+
+    fn record_slot_income<A: InfallibleStateAccessor>(
+        &mut self,
+        _slot: SlotNumber,
+        _state: &mut A,
+    ) -> anyhow::Result<()> {
+        Ok(())
     }
 }
 

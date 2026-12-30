@@ -12,6 +12,8 @@ anyhow = { workspace = true }
 selendra-accounts = { workspace = true }
 # The bank's account holds the reserved fees; it moves, burns and pays them.
 selendra-bank = { workspace = true }
+# What a proof is checked against.
+selendra-chain-state = { workspace = true }
 # The burn percentage.
 selendra-fee-params = { workspace = true }
 # A sponsorship reserves and refunds the fees of the transactions it pays for.
@@ -23,7 +25,7 @@ selendra-interface = { workspace = true }
 selendra-modules-api = { workspace = true }
 # The operator's reward address (Operator mode).
 selendra-operator-incentives = { workspace = true }
-# The prover module's account (Zk mode).
+# The reward pool and its income (Zk mode), and the proof processing.
 selendra-prover-incentives = { workspace = true }
 # A sequencer's stake receives its escrow back.
 selendra-sequencer-registry = { workspace = true }
@@ -39,6 +41,8 @@ selendra-capabilities = { path = ".", features = ["test-utils"] }
 # The fee enforcer's test runtime: governance (SEL's mint authority) and the price oracle.
 selendra-governance = { workspace = true }
 selendra-price-oracle = { workspace = true }
+# Chain-state's code commitments at genesis.
+selendra-mock-zkvm = { workspace = true }
 # The test users' public keys (`Ed25519PublicKey`, `EthereumPublicKey`).
 selendra-primitives = { workspace = true }
 proptest = { workspace = true }
@@ -49,6 +53,7 @@ default = []
 native = [
     "selendra-accounts/native",
     "selendra-bank/native",
+    "selendra-chain-state/native",
     "selendra-fee-params/native",
     "selendra-fee-sponsor/native",
     "selendra-fee-tokens/native",
@@ -64,6 +69,7 @@ native = [
 arbitrary = [
     "selendra-accounts/arbitrary",
     "selendra-bank/arbitrary",
+    "selendra-chain-state/arbitrary",
     "selendra-fee-params/arbitrary",
     "selendra-fee-sponsor/arbitrary",
     "selendra-fee-tokens/arbitrary",
@@ -79,6 +85,7 @@ arbitrary = [
 test-utils = [
     "selendra-accounts/test-utils",
     "selendra-bank/test-utils",
+    "selendra-chain-state/test-utils",
     "selendra-fee-params/test-utils",
     "selendra-fee-sponsor/test-utils",
     "selendra-fee-tokens/test-utils",

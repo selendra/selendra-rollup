@@ -42,6 +42,7 @@ impl<S: Spec> ChainState for ChainStateModule<S> {
         let Ok(()) = self
             .slot_da_times
             .set(&slot, &header.time().unix_secs(), state);
+        let Ok(()) = self.slot_hashes.set(&slot, &header.hash(), state);
     }
 
     fn begin_rollup_block(

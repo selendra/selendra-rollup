@@ -116,6 +116,7 @@ pub fn runner() -> Runner {
             is_preferred_sequencer: true,
         },
         prover_incentives: ProverIncentivesConfig {
+            proving_penalty: Amount::ZERO,
             minimum_bond: Amount::new(MINIMUM_BOND),
             initial_provers: vec![(addr(P), Amount::new(BOND))],
         },

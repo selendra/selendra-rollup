@@ -12,6 +12,7 @@ use selendra_bank::{
     Bank, BankConfig, DerivedHolder, GAS_TOKEN_ID, TokenConfig, TokenHolder, TokenName, TokenSymbol,
 };
 use selendra_capabilities::{FeeEnforcer, FeeEnforcerError, SelendraCapabilities};
+use selendra_chain_state::{ChainStateConfig, ChainStateModule};
 use selendra_fee_params::{FeeParams, FeeParamsConfig, FeeParamsModule};
 use selendra_fee_sponsor::FeeSponsor;
 use selendra_fee_tokens::{FeeTokenGenesis, FeeTokens, FeeTokensConfig};
@@ -21,6 +22,7 @@ use selendra_interface::crypto::CredentialId;
 use selendra_interface::da::Time;
 use selendra_interface::stf::InvalidProofError;
 use selendra_interface::zk::aggregated_proof::SerializedAggregatedProof;
+use selendra_mock_zkvm::MockCodeCommitment;
 use selendra_modules_api::capabilities::{
     GasEnforcer, GasReservation, Guard, HasCapabilities, ProofProcessor, Rewards,
     SequencerAuthorization, SequencerRemuneration, TipTo, TransactionAuthorizer,
@@ -65,6 +67,7 @@ struct Rt<S: Spec> {
     price_oracle: PriceOracle<S>,
     fee_tokens: FeeTokens<S>,
     fee_sponsor: FeeSponsor<S>,
+    chain_state: ChainStateModule<S>,
 }
 
 impl<S: Spec> HasCapabilities<S> for Rt<S> {
@@ -77,7 +80,8 @@ impl<S: Spec> HasCapabilities<S> for Rt<S> {
             fee_sponsor: &mut self.fee_sponsor,
             fee_params: &self.fee_params,
             operator_incentives: &self.operator_incentives,
-            prover_incentives: &self.prover_incentives,
+            prover_incentives: &mut self.prover_incentives,
+            chain_state: &self.chain_state,
             sequencer_registry: &mut self.sequencer_registry,
             accounts: &self.accounts,
             uniqueness: &mut self.uniqueness,
@@ -192,6 +196,7 @@ fn genesis_config(is_preferred_sequencer: bool) -> RtGenesisConfig<S> {
             reward_address: addr(OP),
         },
         prover_incentives: ProverIncentivesConfig {
+            proving_penalty: Amount::ZERO,
             minimum_bond: amt(100),
             initial_provers: Vec::new(),
         },
@@ -211,6 +216,11 @@ fn genesis_config(is_preferred_sequencer: bool) -> RtGenesisConfig<S> {
             treasury: addr(T),
         },
         fee_sponsor: (),
+        chain_state: ChainStateConfig {
+            chain_id: 1961,
+            inner_code_commitment: MockCodeCommitment([1; 32]),
+            outer_code_commitment: MockCodeCommitment([2; 32]),
+        },
     }
 }
 
@@ -299,7 +309,7 @@ fn direct(rt: &mut Rt<S>) -> FeeEnforcer<'_, S> {
         &mut rt.fee_sponsor,
         &rt.fee_params,
         &rt.operator_incentives,
-        &rt.prover_incentives,
+        &mut rt.prover_incentives,
         &mut rt.sequencer_registry,
     )
 }
@@ -547,7 +557,7 @@ fn a_genesis_without_a_preferred_sequencer_has_none() {
 }
 
 #[test]
-fn every_proof_is_refused_and_nothing_is_touched() {
+fn a_proof_outside_zk_mode_is_refused_and_nothing_is_touched() {
     let mut untouched = runner();
     let mut runner = runner();
     let before = snapshot(&mut runner);
@@ -561,6 +571,7 @@ fn every_proof_is_refused_and_nothing_is_touched() {
                         raw_aggregated_proof: vec![1, 2, 3],
                     },
                     &addr(U),
+                    OperatingMode::Operator,
                     ExecutionContext::Node,
                     state,
                 )

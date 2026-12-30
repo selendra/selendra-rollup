@@ -224,6 +224,7 @@ fn mock_capabilities_rules() {
                     raw_aggregated_proof: Vec::new(),
                 },
                 &sender,
+                OperatingMode::Zk,
                 ExecutionContext::Node,
                 &mut state,
             )

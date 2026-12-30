@@ -1,4 +1,4 @@
-//! The module's genesis: the minimum bond and the first provers ([`ProverIncentivesConfig`]).
+//! The module's genesis: the minimum bond, the proving penalty and the first provers ([`ProverIncentivesConfig`]).
 
 use std::collections::BTreeSet;
 
@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{ProverIncentives, ProverIncentivesError, sel};
 
-/// The module's genesis configuration (strict JSON: unknown fields are rejected). Phase 8 adds
-/// the proving penalty and the admin.
+/// The module's genesis configuration (strict JSON: unknown fields are rejected). There is no
+/// admin (upstream's admin upgrades are not ported).
 ///
 /// Not a consensus type: genesis writes the state it describes, and the list is checked here
 /// (like the bank's configuration).
@@ -23,6 +23,9 @@ pub struct ProverIncentivesConfig<S: Spec> {
     /// once). The bank's genesis must have given each that much: the bank comes first in the
     /// runtime. None is allowed: the chain starts in Operator mode (upstream required one).
     pub initial_provers: Vec<(S::Address, Amount)>,
+    /// What is burned from the bond of a prover whose proof covers no unrewarded slot: at most
+    /// the minimum bond (`ProvingPenaltyAboveMinimumBond`).
+    pub proving_penalty: Amount,
 }
 
 impl<S: Spec> ProverIncentives<S> {
@@ -35,6 +38,12 @@ impl<S: Spec> ProverIncentives<S> {
         // make a prover with no bond.
         if config.minimum_bond == Amount::ZERO {
             Err(ProverIncentivesError::MinimumBondZero)?;
+        }
+        if config.proving_penalty > config.minimum_bond {
+            Err(ProverIncentivesError::ProvingPenaltyAboveMinimumBond {
+                proving_penalty: config.proving_penalty,
+                minimum_bond: config.minimum_bond,
+            })?;
         }
         let mut seen = BTreeSet::new();
         for (prover, bond) in &config.initial_provers {
@@ -62,6 +71,7 @@ impl<S: Spec> ProverIncentives<S> {
         }
         self.bonded_prover_count.set(&count, state)?;
         self.minimum_bond.set(&config.minimum_bond, state)?;
+        self.proving_penalty.set(&config.proving_penalty, state)?;
         Ok(())
     }
 }

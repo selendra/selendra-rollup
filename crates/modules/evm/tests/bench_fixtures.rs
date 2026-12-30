@@ -94,7 +94,7 @@ impl<S: Spec> HasGasEnforcer<S> for Rt<S> {
             &mut self.fee_sponsor,
             &self.fee_params,
             &self.operator_incentives,
-            &self.prover_incentives,
+            &mut self.prover_incentives,
             &mut self.sequencer_registry,
         )
     }
@@ -152,6 +152,7 @@ fn genesis(evm: EvmGenesisConfig) -> RtGenesisConfig<S> {
             reward_address: addr(OP),
         },
         prover_incentives: ProverIncentivesConfig {
+            proving_penalty: Amount::ZERO,
             minimum_bond: Amount::new(100),
             initial_provers: Vec::new(),
         },

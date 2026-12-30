@@ -47,6 +47,7 @@ fn runner() -> TestRunner<S, Rt<S>> {
             tokens: Vec::new(),
         },
         prover_incentives: ProverIncentivesConfig {
+            proving_penalty: Amount::ZERO,
             minimum_bond: Amount::new(500),
             initial_provers: vec![(addr(2), Amount::new(1000))],
         },

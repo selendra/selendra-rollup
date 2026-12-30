@@ -66,6 +66,7 @@ pub fn config_with(provers: Vec<(u8, u128)>) -> RtGenesisConfig<S> {
             tokens: Vec::new(),
         },
         prover_incentives: ProverIncentivesConfig {
+            proving_penalty: Amount::ZERO,
             minimum_bond: amount(500),
             initial_provers: provers
                 .into_iter()

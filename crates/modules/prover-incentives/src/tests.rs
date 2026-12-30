@@ -4,6 +4,7 @@
 
 use selendra_bank::{Bank, BankConfig, BankError, GAS_TOKEN_ID, TokenHolder};
 use selendra_governance::{Governance, GovernanceConfig};
+use selendra_interface::common::SlotNumber;
 use selendra_modules_api::test_utils::{TestRunner, TestSpec, context, standard_address};
 use selendra_modules_api::{Amount, DispatchCall, Gas, Genesis, Hooks, MessageCodec, Spec};
 
@@ -38,6 +39,7 @@ fn runner() -> TestRunner<S, Rt<S>> {
             tokens: Vec::new(),
         },
         prover_incentives: ProverIncentivesConfig {
+            proving_penalty: Amount::ZERO,
             minimum_bond: Amount::new(500),
             initial_provers: vec![(addr(1), Amount::new(1000))],
         },
@@ -212,4 +214,43 @@ fn register_maps_a_failed_bank_access_to_state() {
         matches!(result, Err(ProverIncentivesError::State { .. })),
         "{result:?}"
     );
+}
+
+/// S11b: `record_slot_income` records the reward pool's income at the end of each slot; slot 0's
+/// is 0, and an unrecorded slot has none.
+#[test]
+fn record_slot_income_keeps_the_running_total() {
+    let mut runner = runner();
+    runner.with_block_state(|rt, state| {
+        let provers = &mut rt.prover_incentives;
+        let slot = SlotNumber::new;
+        provers.record_slot_income(slot(1), state).unwrap();
+        provers
+            .add_reward_pool_income(Amount::new(7), state)
+            .unwrap();
+        provers
+            .add_reward_pool_income(Amount::new(5), state)
+            .unwrap();
+        provers.record_slot_income(slot(2), state).unwrap();
+        provers.record_slot_income(slot(3), state).unwrap();
+        for (at, income) in [
+            (0, Some(0)),
+            (1, Some(0)),
+            (2, Some(12)),
+            (3, Some(12)),
+            (4, None),
+        ] {
+            assert_eq!(
+                provers.income_through(slot(at), state).unwrap(),
+                income.map(Amount::new),
+                "slot {at}"
+            );
+        }
+        assert_eq!(
+            provers.add_reward_pool_income(Amount::MAX, state),
+            Err(ProverIncentivesError::RewardPoolIncomeOverflow)
+        );
+        assert_eq!(provers.reward_pool_income(state), Ok(Amount::new(12)));
+        assert_eq!(provers.last_claimed_reward(state), Ok(SlotNumber::GENESIS));
+    });
 }

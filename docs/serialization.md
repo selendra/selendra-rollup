@@ -714,7 +714,20 @@ timestamp, comes with Phase 8 S7.
 |---|---|---|
 | batch | a registered, active sequencer | `Vec<FullyBakedTx>` |
 | batch | anyone else (an emergency registration) | one `FullyBakedTx`, the blob at most 1_000 bytes |
-| proof | a registered, active sequencer | `Vec<u8>` |
+| proof | a registered, active sequencer | `Vec<u8>`, whose bytes are the borsh `ProofBlob` |
+
+**`ProofBlob`** (Phase 8 S11b, `selendra-modules-api`): what the bytes of a proof blob are.
+Blob selection decodes only the outer `Vec<u8>`; the state transition function decodes the
+`ProofBlob` with metered borsh (no trailing bytes) on the proof's pre-execution meter.
+
+- `proof: ProofType`: borsh tag, then the value. One variant, `0` `ZkAggregatedProof(
+  SerializedAggregatedProof)` (`u32` LE length, then the proof's bytes, which the outer zkVM
+  decodes). There is no optimistic mode, so upstream's attestation and challenge variants are not
+  ported; the tag leaves room in the format.
+- `details: TxDetails`: the transactions' fee details. The sequencer pays `max_fee` in SEL from
+  its own rollup address: `fee_token` and `fee_sponsorship` must be `None`. `runtime_version` is
+  **not checked** on proofs (a proof is not signed; upstream does not check its chain-hash
+  fragment on them either). The tip goes back to the payer.
 
 ## Module system types
 
@@ -1064,11 +1077,12 @@ compressed key and `r ‖ s`, low-S) in borsh, `0x` + lowercase hex in JSON (ups
   SEL (the base share burned by the fee parameters' percentage, `reward = (100 - burn)% of
   base` rounded down and `burned = base - reward`, the rest to the operator's reward address
   or the provers' reward pool (`prover_incentives`' `REWARD_POOL`, apart from the bonds); the SEL tip stays in the bank's account for the batch's
-  rewards) and in a fee token (the whole base share to the `fee_tokens` treasury, the tip to the
+  rewards; what goes to the pool is added to `reward_pool_income`) and in a fee token (the whole base share to the `fee_tokens` treasury, the tip to the
   sequencer's address in the token; no SEL moves and nothing is burned). The burn happens at
-  settlement: Phase 8's proof rewards must not burn again. Every error `settle` finds by its checks
+  settlement: the proof rewards do not burn again. Every error `settle` finds by its checks
   (before the first write) wrote nothing; a bank error after them means corrupt state and may leave
-  earlier writes, so the caller drops the scratchpad it settled on (`settle` reads kernel state
+  earlier writes, as may a prover incentives error (adding to the reward pool's income), so the
+  caller drops the scratchpad it settled on (`settle` reads kernel state
   only, and runs on the transaction's `TxScratchpad`). A slashed sequencer's remaining escrow is
   taken into the registry's `owed_burn` (the same bank transfer as a registered sequencer's
   stake), not burned at once. A `CallTarget` is what a transaction
@@ -1823,20 +1837,24 @@ Call 1 is the governance admin's override (lost or stolen key, typo): the sender
 
 ### `prover_incentives` (8)
 
-Holds `bank` (and so `governance`). Registration only; proof processing, rewards and penalties are
-Phase 8's. All bonds are SEL in the module's own bank account, `TokenHolder::Module(<the module's
+Holds `bank` (and so `governance`); it reads `chain_state` (passed in by the capabilities, not
+held). Registration, and proof processing (Phase 8 S11b). All bonds are SEL in the module's own bank account, `TokenHolder::Module(<the module's
 id>)`: it holds exactly the sum of `bonded_provers`. The provers' rewards are not held there: in
 Zk mode the fee enforcer pays the provers' share of the SEL base fee into the reward pool,
 `TokenHolder::Derived(REWARD_POOL)` (`derived_1qzc4wkksq0ukc5h47a9frvepxr38f0c4ek3z2gsynf6hd60t4mpq2lvp08`),
-`REWARD_POOL` = `SHA-256("SELENDRA/prover-reward-pool/v1")`; Phase 8's proof rewards are paid from
-it.
+`REWARD_POOL` = `SHA-256("SELENDRA/prover-reward-pool/v1")`; the proof rewards are paid from it,
+and nothing else spends it.
 
 | Item | Name | Namespace | Key → value |
 |---|---|---|---|
 | 0 | `bonded_provers` | user | rollup address → `Amount` (the bond) |
 | 1 | `minimum_bond` | user | `Amount` (SEL; upstream's was gas) |
-| 2–7 | reserved | | Phase 8: `last_claimed_reward`, `proving_penalty`, `latest_proof_successfully_verified`, `admin`, `admin_upgrades`, `latest_admin_upgrade_slot` (upstream's order): never reuse them |
+| 2 | `last_claimed_reward` | user | `SlotNumber` (`u64` LE): the last slot a proof was paid for; unset is 0 |
+| 3 | `proving_penalty` | user | `Amount` |
+| 4–7 | reserved | | `latest_proof_successfully_verified`, `admin`, `admin_upgrades`, `latest_admin_upgrade_slot` (upstream's order): never reuse them |
 | 8 | `bonded_prover_count` | user | `u32`: the number of entries of `bonded_provers` (keeps the operating-mode switch's check O(1)) |
+| 9 | `reward_pool_income` | user | `Amount`: the SEL the fee enforcer has ever paid into the reward pool; unset is 0 |
+| 10 | `income_through` | user | true slot (`SlotNumber`, from 1) → `Amount`: `reward_pool_income` at the end of that slot, written by the state transition function at every slot's end. Never pruned |
 
 | Tag | Call | JSON |
 |---|---|---|
@@ -1857,10 +1875,14 @@ fields here. The calls work in every operating mode.
   (`prover_count_underflow`: corrupt state), the payout of the whole bond first, then the delete
   and the count. No delay (upstream's).
 - **Events** (borsh: declaration order, tags 0 to 2): `Registered { prover, amount }`,
-  `Deposited { prover, deposit }`, `Exited { prover, amount_withdrawn }`.
-- **Genesis**: `{"minimum_bond": "500", "initial_provers": [["sel1…", "1000"]]}`, strict, both
-  required (Phase 8 adds `proving_penalty` and `admin`). Checked before any write: `minimum_bond ≥ 1`
-  (`minimum_bond_zero`), each bond at least the minimum (`bond_too_small`), no address twice
+  `Deposited { prover, deposit }`, `Exited { prover, amount_withdrawn }`, then (tags 3 to 5)
+  `ProverSlashed { prover, amount }`, `ProverPenalized { prover, amount }` and
+  `ProverRewarded { prover, amount, start, final }` (slots as `u64`). A proof receipt carries no
+  events, so those of proof processing are not stored.
+- **Genesis**: `{"minimum_bond": "500", "initial_provers": [["sel1…", "1000"]], "proving_penalty":
+  "100"}`, strict, all required (upstream's `admin` is not ported). Checked before any write:
+  `minimum_bond ≥ 1` (`minimum_bond_zero`), `proving_penalty ≤ minimum_bond`
+  (`proving_penalty_above_minimum_bond`), each bond at least the minimum (`bond_too_small`), no address twice
   (`duplicate_prover`; upstream failed on the second registration), the count fits a `u32`. Zero
   provers is allowed (upstream required one): the chain starts in Operator mode. Each bond is moved
   from the prover through the bank (the bank comes first in the runtime).
@@ -1868,7 +1890,38 @@ fields here. The calls work in every operating mode.
   access stays `state` (pinned in-crate by `register_maps_a_failed_bank_access_to_state`).
 - **Errors**: `{"error_code": "already_registered" | "not_registered" | "bond_too_small" |
   "bond_overflow" | "prover_count_overflow" | "prover_count_underflow" | "prover_count_unset" |
-  "minimum_bond_unset" | "minimum_bond_zero" | "duplicate_prover" | "bank" | "state", …}`.
+  "minimum_bond_unset" | "minimum_bond_zero" | "duplicate_prover" | "bank" | "state" |
+  "not_zk_mode" | "slots_not_visible" | "slashed" | "penalized" | "reward" | "unset" |
+  "proving_penalty_above_minimum_bond" | "reward_pool_income_overflow" | "outcome_not_covered" |
+  "prover_not_rewarded" | "slots_skipped", …}`.
+- **Proof processing** (`process_proof`), in order; a refusal is `PreconditionNotMet` and its
+  state is reverted:
+  1. the mode is Zk; the proof's meter holds, in gas and funds, the verification charge of step 3
+     plus `GAS_TO_COVER_PROOF_OUTCOME` (30_000 per dimension, required and not charged: it covers
+     the processing's state accesses, so that too little gas cannot escape a slash); the prover
+     (the blob's sequencer) is bonded, at least `minimum_bond`;
+  2. it decodes the claimed public data, unverified (failure: **slash**, as verification would),
+     and the prover must be in its `rewarded_addresses`, else **refused without a slash** and
+     without a verification (a proof copied from DA is useless to the copier: the prover service,
+     Phase 10, must list its own address);
+  3. it charges `FIXED_GAS_TO_CHARGE_PER_PROOF` (100 per dimension) plus
+     `GAS_TO_CHARGE_PER_PROOF_BYTE` (1) per byte of the proof, and verifies with chain-state's
+     outer commitment, which proves the list of step 2 (failure: **slash**);
+  4. `origin_state_root` = the genesis root, `inner_vkey_hash` = the inner commitment's, and
+     `initial_slot_number ≤ final_slot_number` (else slash);
+  5. `initial ≠ 0` and `final + 1 ≤` the visible slot, else **refused without a slash** (an honest
+     proof may arrive before its slots are visible; upstream slashes);
+  6. `initial_state_root` = `slot_roots[initial]`, `initial_slot_hash` = `slot_hashes[initial]`,
+     `final_slot_hash` = `slot_hashes[final]`, `final_state_root` = `slot_roots[final + 1]` (else
+     slash);
+  7. `initial > last_claimed_reward + 1` is **refused without a slash** (the skipped slots' income
+     could never be claimed). `start = max(initial, last_claimed_reward + 1)`. If `start > final`, the proving penalty is
+     burned from the bond (`ProverPenalized`; the prover stays registered even below the
+     minimum). Else the prover is paid `income_through[final] − income_through[start − 1]`
+     (`income_through[0]` = 0) from the reward pool, and `last_claimed_reward = final`.
+
+  A slash burns the whole bond and unregisters the prover (`ProverSlashed`); the writes of a slash
+  or a penalty are kept. `origin_slot_number` and `outer_vk_hash` are not checked.
 - No `StakeRegistration` trait (upstream's `registration_lib`): see `docs/provenance.md`.
 
 ### `operating_mode` (9)
@@ -2190,6 +2243,7 @@ calls it). Every item is **kernel** state, borsh. The based kernel (`selendra-ke
 | 7 | `chain_id` | `u64` | genesis |
 | 8 | `inner_code_commitment` | `CodeCommitmentHash` (32 bytes) | genesis |
 | 9 | `outer_code_commitment` | `CodeCommitmentHash` (32 bytes) | genesis |
+| 10 | `slot_hashes` | `SlotNumber` → the DA slot hash (`Da::SlotHash`) | `synchronize_chain` |
 
 Genesis does not write the versions (items 0 to 2): absent is zero. Seconds from a DA header's
 milliseconds are rounded down, and `0` for a time before 1970.
@@ -2198,6 +2252,9 @@ milliseconds are rounded down, and `0` for a time before 1970.
   state root before slot `t`, and `slot_da_times[t]`, its DA time. One of each per DA slot is kept
   and none is pruned; `slot_roots[1]` is the root after genesis, and `slot_da_times[0]` the
   genesis DA header's time.
+- **Slot hashes**: `slot_hashes[t]` is the hash of slot `t`'s DA header (none for slot 0), never
+  pruned. The proof checks read it and `slot_roots` through `visible_slot_hash` and
+  `visible_slot_root`, which give nothing past the visible slot.
 - **Visible slot**: a block's is `min(true, visible + increase)`, saturating.
 - **Time**: a block's is `max(parent, visible DA time, min(claimed or DA time, DA time))`, where
   the DA time is `slot_da_times[t]` and the visible DA time `slot_da_times[v]`, `v` the block's
@@ -2223,8 +2280,7 @@ fields rejected. `chain_id` is in `1..=MAX_CHAIN_ID` = 4_503_599_627_370_476, th
 
 No calls and no events. Not ported from `sov-chain-state`: setup mode and its admin, the oracle
 time (the block time replaces it), the operating mode (`operating_mode`), the per-height gas
-history, the slot and height histories and `KernelWithSlotMapping`, the DA slot hash (no reader
-before Phase 13), the queries (archival and APIs), the delayed user-space state root, the genesis DA height (the node's config) and the state
+history, the slot and height histories and `KernelWithSlotMapping`, the queries (archival and APIs), the delayed user-space state root, the genesis DA height (the node's config) and the state
 version (the version table).
 
 ### `blob_storage` (14)

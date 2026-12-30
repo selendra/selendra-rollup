@@ -12,8 +12,8 @@
 //!   treasury, the tip).
 //!
 //! - [`SelendraCapabilities`]: every capability of a runtime over its modules: the two above, the
-//!   sequencer registry's preferred sequencer, and proof processing, which refuses every proof
-//!   until Phase 8 S11.
+//!   sequencer registry's preferred sequencer, and proof processing by the prover incentives
+//!   (accepted in Zk mode only).
 //!
 //! This is a consensus library like the module crates, but not a module: it has no state and no
 //! discriminant.

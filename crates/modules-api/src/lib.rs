@@ -49,7 +49,8 @@
 //!   ([`transaction::Multisig`]), what authentication establishes
 //!   ([`transaction::AuthorizationData`]) and what fees pay
 //!   ([`transaction::TransactionConsumption`]);
-//! - [`batch`]: a blob the selector chose ([`SelectedBlob`], [`BlobDataWithId`]), a batch with
+//! - [`batch`]: a blob the selector chose ([`SelectedBlob`], [`BlobDataWithId`]), a proof
+//!   blob's format ([`ProofBlob`]), a batch with
 //!   its ID ([`BatchWithId`]) and a batch's receipt ([`BatchReceipt`],
 //!   [`BatchSequencerReceipt`]);
 //! - [`tx_receipt`]: a transaction's receipt ([`TransactionReceipt`], [`TxEffect`], their contents
@@ -117,7 +118,7 @@ selendra_interface::__if_native! {
 
 pub use batch::{
     BatchReceipt, BatchSequencerOutcome, BatchSequencerReceipt, BatchWithId, BlobDataWithId,
-    SelectedBlob,
+    ProofBlob, ProofType, SelectedBlob,
 };
 pub use chain_info::ChainInfo;
 #[cfg(feature = "native")]

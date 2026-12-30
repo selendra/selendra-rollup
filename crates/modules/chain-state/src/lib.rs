@@ -13,6 +13,10 @@
 //!   the rollup height move per rollup block, and the visible one never passes the true one.
 //! - **Visible state root**: one root per DA slot is kept, never pruned. A block sees the root at
 //!   the start of its visible slot.
+//! - **Slot hashes**: the DA hash of every slot is kept, never pruned.
+//!   [`visible_slot_hash`](ChainStateModule::visible_slot_hash) and
+//!   [`visible_slot_root`](ChainStateModule::visible_slot_root) read them up to the visible
+//!   slot, for the proof output checks.
 //! - **Block time**, in seconds: never decreases, and is at least the DA time of the block's
 //!   visible slot, which a sequencer claiming an old time cannot go below. It passes the
 //!   current DA slot's time only where the parent's or the visible slot's does. At genesis it
@@ -30,7 +34,7 @@
 //! user-space state root by the visible slot's root; the oracle time by the block time; the base
 //! fee by `selendra-fee-params`' exact functions, with no decay over empty slots. Not ported:
 //! setup mode and its admin (governance is the admin), the operating mode (the `operating_mode`
-//! module), the slot and height histories, the DA slot hash (no reader before archival), REST
+//! module), the slot and height histories, REST
 //! and WebSocket queries (archival and APIs), the attester parts, the genesis DA height and the state version (the node's config and the version
 //! table).
 
@@ -56,7 +60,9 @@ use selendra_modules_api::{
     BlockGasInfo, ChainInfo, Context, Gas, GenesisState, KernelStateAccessor, Module, ModuleId,
     ModuleInfo, NotInstantiable, Spec, TxState,
 };
-use selendra_state::{Kernel, KernelStateMap, KernelStateValue, StateReader, Storage};
+use selendra_state::{
+    Kernel, KernelStateMap, KernelStateValue, StateReader, Storage, VersionReader,
+};
 
 /// The chain-state module.
 #[derive(Clone, ModuleInfo)]
@@ -98,6 +104,10 @@ pub struct ChainStateModule<S: Spec> {
     /// The outer zkVM program's commitment.
     #[state(item = 9)]
     outer_code_commitment: KernelStateValue<CodeCommitmentHash>,
+    /// Per true slot number (from 1), the DA hash of the slot's header: what a proof's slot
+    /// hashes are checked against. Never pruned.
+    #[state(item = 10)]
+    slot_hashes: KernelStateMap<SlotNumber, <S::Da as DaSpec>::SlotHash>,
 }
 
 impl<S: Spec> Module for ChainStateModule<S> {
@@ -158,6 +168,40 @@ impl<S: Spec> ChainStateModule<S> {
         state: &mut A,
     ) -> Option<<S::Storage as Storage>::Root> {
         self.slot_roots.get(&SlotNumber::ONE, state).ok().flatten()
+    }
+
+    /// The state root before slot `slot`, if `slot` is at or below the accessor's visible slot
+    /// number: `None` past it (user space must not read ahead of its visible slot), or if no
+    /// root was recorded.
+    ///
+    /// # Errors
+    /// The read failed. It is not `None`: a caller that punishes a wrong root must tell a
+    /// failed read from a missing one.
+    pub fn visible_slot_root<A: StateReader<Kernel> + VersionReader>(
+        &self,
+        slot: SlotNumber,
+        state: &mut A,
+    ) -> Result<Option<<S::Storage as Storage>::Root>, A::Error> {
+        if slot > state.current_visible_slot_number().as_true() {
+            return Ok(None);
+        }
+        self.slot_roots.get(&slot, state)
+    }
+
+    /// The DA hash of slot `slot`, if `slot` is at or below the accessor's visible slot number:
+    /// `None` past it, or if none was recorded (slot 0 has none).
+    ///
+    /// # Errors
+    /// The read failed.
+    pub fn visible_slot_hash<A: StateReader<Kernel> + VersionReader>(
+        &self,
+        slot: SlotNumber,
+        state: &mut A,
+    ) -> Result<Option<<S::Da as DaSpec>::SlotHash>, A::Error> {
+        if slot > state.current_visible_slot_number().as_true() {
+            return Ok(None);
+        }
+        self.slot_hashes.get(&slot, state)
     }
 
     /// The inner zkVM program's commitment; `None` if genesis has not set it, or the read failed.

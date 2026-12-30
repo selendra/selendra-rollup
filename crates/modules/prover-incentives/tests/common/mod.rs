@@ -64,6 +64,7 @@ pub fn config() -> RtGenesisConfig<S> {
             tokens: Vec::new(),
         },
         prover_incentives: ProverIncentivesConfig {
+            proving_penalty: Amount::ZERO,
             minimum_bond: amount(MINIMUM_BOND),
             initial_provers: vec![(addr(G), amount(GENESIS_BOND))],
         },

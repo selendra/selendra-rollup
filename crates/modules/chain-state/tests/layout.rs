@@ -11,7 +11,7 @@ use selendra_modules_api::{
     ErrorDetail, LayoutError, ModuleDescriptor, ModuleKey, StateItem, check_layout,
 };
 
-/// Discriminant 13, name `chain_state`, ten state items, holding fee_params (5).
+/// Discriminant 13, name `chain_state`, eleven state items, holding fee_params (5).
 #[test]
 fn module_layout_known_answer() {
     let items = [
@@ -25,6 +25,7 @@ fn module_layout_known_answer() {
         "chain_id",
         "inner_code_commitment",
         "outer_code_commitment",
+        "slot_hashes",
     ];
     let layout: Vec<StateItem> = items
         .iter()

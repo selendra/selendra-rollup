@@ -3,7 +3,9 @@
 mod common;
 
 use common::probe::ProbeCall;
+use common::proofs::*;
 use common::*;
+use selendra_interface::stf::{InvalidProofError, ProofOutcome};
 use selendra_state::test_storage::TestStorage;
 use selendra_state::{ArrayWitness, Witness};
 
@@ -111,6 +113,53 @@ fn a_slot_with_a_forced_registration_and_a_burn_replays() {
     assert_eq!(
         format!("{:?}", replayed.batch_receipts),
         format!("{:?}", native.batch_receipts)
+    );
+    assert_eq!(replayed.state_root, native.state_root);
+    assert!(replayed.witness.is_empty());
+}
+
+/// §2.13: a slot with a valid, a penalized and a slashed proof.
+#[test]
+fn a_slot_with_proofs_replays() {
+    let mut rollup = Rollup::new();
+    rollup.traffic(2);
+    let valid = mock_proof(&rollup.public_data(1, 2));
+    let mut wrong = rollup.public_data(1, 2);
+    wrong.final_state_root = rollup.roots[0];
+    let slot_blobs = || {
+        let claimed = proof_blob(1, &valid, details());
+        Blobs {
+            batches: Vec::new(),
+            proofs: vec![
+                claimed,
+                proof_blob(2, &valid, details()),
+                proof_blob(3, &mock_proof(&wrong), details()),
+            ],
+        }
+    };
+    let pre_state_root = rollup.chain.root;
+    let native = rollup.next(slot_blobs());
+    let outcomes: Vec<_> = native.proof_receipts.iter().map(|r| &r.outcome).collect();
+    assert!(matches!(outcomes[0], ProofOutcome::Valid(_)));
+    assert!(matches!(
+        outcomes[1],
+        ProofOutcome::Invalid(InvalidProofError::ProverPenalized(_), _)
+    ));
+    assert!(matches!(
+        outcomes[2],
+        ProofOutcome::Invalid(InvalidProofError::ProverSlashed(_), _)
+    ));
+
+    let replayed = apply(
+        3,
+        pre_state_root,
+        TestStorage::Verifier,
+        native.witness,
+        slot_blobs(),
+    );
+    assert_eq!(
+        format!("{:?}", replayed.proof_receipts),
+        format!("{:?}", native.proof_receipts)
     );
     assert_eq!(replayed.state_root, native.state_root);
     assert!(replayed.witness.is_empty());

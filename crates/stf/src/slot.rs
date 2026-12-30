@@ -1,11 +1,14 @@
 //! The flow of a DA slot: the body of `apply_slot`.
 
+use selendra_interface::common::SlotNumber;
 use selendra_interface::da::{DaSpec, RelevantBlobIters};
-use selendra_interface::stf::{ApplySlotOutputInner, BatchReceipt, ExecutionContext, ProofReceipt};
-use selendra_modules_api::capabilities::{SequencerAuthorization, SequencerRemuneration};
+use selendra_interface::stf::{ApplySlotOutputInner, BatchReceipt, ExecutionContext};
+use selendra_modules_api::capabilities::{
+    ProofProcessor, SequencerAuthorization, SequencerRemuneration,
+};
 use selendra_modules_api::{
     Amount, BatchSequencerReceipt, BlobDataWithId, BlobSelector, BlockGasInfo, BlockState,
-    ChainState, Gas, Kernel, KernelOperatingMode, KernelStateAccessor, OperatingMode, Runtime,
+    ChainState, Kernel, KernelOperatingMode, KernelStateAccessor, OperatingMode, Runtime,
     SelectedBlob, SequencerType, SlotGasMeter, Spec, TxReceiptContents,
 };
 #[cfg(feature = "native")]
@@ -14,21 +17,14 @@ use selendra_state::{StateCheckpoint, Storage, Witness};
 
 use crate::batch::{BlockEnv, ChainFacts, Sequencer, apply_batch};
 use crate::forced::{ForcedTx, apply_forced_registration};
+use crate::proof::{Proof, Receipt as ProofBlobReceipt, apply_proof};
 use crate::{StfBlueprint, StfStorage};
 
 /// The receipts of a slot's batches.
 type BatchReceipts<S> = Vec<BatchReceipt<BatchSequencerReceipt<S>, TxReceiptContents<S>>>;
 
 /// The receipts of a slot's proofs.
-type ProofReceipts<S> = Vec<
-    ProofReceipt<
-        <S as Spec>::Address,
-        <S as Spec>::Da,
-        <<S as Spec>::Storage as Storage>::Root,
-        <S as Spec>::Gas,
-        <<S as Spec>::Gas as Gas>::Price,
-    >,
->;
+type ProofReceipts<S> = Vec<ProofBlobReceipt<S>>;
 
 /// What the blobs of a rollup block did.
 struct BlockOutcome<S: Spec> {
@@ -39,9 +35,8 @@ struct BlockOutcome<S: Spec> {
 }
 
 /// Runs a rollup block's blobs, between its begin and end hooks, in their order: the batches (the
-/// [`batch`](crate::batch) module) and the forced registrations (the
-/// [`forced`](crate::forced) module). Proofs are dropped until S11b, with no receipts (a proof's
-/// escrow stays in the bank's account).
+/// [`batch`](crate::batch) module), the forced registrations (the
+/// [`forced`](crate::forced) module) and the proofs (the [`proof`](crate::proof) module).
 fn apply_block_blobs<S: Spec, R: Runtime<S>>(
     runtime: &mut R,
     blobs: Vec<SelectedBlob<S>>,
@@ -77,6 +72,7 @@ fn apply_block_blobs<S: Spec, R: Runtime<S>>(
     let mut slot_gas = SlotGasMeter::<S>::new(*gas_info.gas_limit(), preferred);
 
     let mut batch_receipts = Vec::new();
+    let mut proof_receipts = Vec::new();
     for blob in blobs {
         let batch = match blob.blob_data {
             BlobDataWithId::Batch(batch) => batch,
@@ -96,7 +92,24 @@ fn apply_block_blobs<S: Spec, R: Runtime<S>>(
                 batch_receipts.push(receipt);
                 continue;
             }
-            BlobDataWithId::Proof { .. } => continue,
+            BlobDataWithId::Proof {
+                proof,
+                id,
+                sequencer_address,
+            } => {
+                let proof = Proof {
+                    bytes: &proof,
+                    id,
+                    da_address: blob.sender,
+                    rollup_address: sequencer_address,
+                    // A proof always has an escrow.
+                    escrow: blob.reserved_gas_tokens.unwrap_or(Amount::ZERO),
+                };
+                let (receipt, next) = apply_proof(runtime, &env, proof, &mut slot_gas, checkpoint);
+                checkpoint = next;
+                proof_receipts.push(receipt);
+                continue;
+            }
         };
         let is_preferred = runtime.sequencer_authorization().is_preferred_sequencer(
             &blob.sender,
@@ -129,9 +142,25 @@ fn apply_block_blobs<S: Spec, R: Runtime<S>>(
     let outcome = BlockOutcome {
         gas_used: slot_gas.total_gas_used(),
         batch_receipts,
-        proof_receipts: Vec::new(),
+        proof_receipts,
     };
     (outcome, checkpoint)
+}
+
+/// Records what the prover reward pool has taken in by the end of `slot`, the true slot.
+fn record_slot_income<S: Spec, R: Runtime<S>>(
+    runtime: &mut R,
+    slot: SlotNumber,
+    checkpoint: &mut StateCheckpoint<S::Storage>,
+) {
+    let recorded = runtime
+        .proof_processor()
+        .record_slot_income(slot, &mut BlockState::<S>::new(checkpoint));
+    // D8: a proof that needs the missing record is refused.
+    if let Err(_error) = recorded {
+        #[cfg(feature = "native")]
+        tracing::warn!(%_error, "the reward pool's income of a slot was not recorded");
+    }
 }
 
 /// Queues what was charged to a burn since the last call, at the true slot (D6). Before each
@@ -245,6 +274,8 @@ where
     }
 
     queue_owed_burn::<S, R>(&mut runtime, &mut checkpoint);
+    let true_slot = checkpoint.versions().true_slot_number;
+    record_slot_income::<S, R>(&mut runtime, true_slot, &mut checkpoint);
 
     // For reports only: the record may differ natively and in the zk guest.
     let refused = checkpoint.take_refused_writes();

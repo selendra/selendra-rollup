@@ -15,7 +15,7 @@ use selendra_modules_api::{
     InfallibleStateAccessor, OperatingMode, Spec, StateAccessor, TokenId, TxDetails,
 };
 use selendra_operator_incentives::{OperatorIncentives, OperatorIncentivesError};
-use selendra_prover_incentives::ProverIncentives;
+use selendra_prover_incentives::{ProverIncentives, ProverIncentivesError};
 use selendra_sequencer_registry::{AddToStakeError, SequencerRegistry};
 use selendra_state::VersionReader;
 
@@ -28,6 +28,7 @@ use selendra_state::VersionReader;
 /// funds are not where the reservation put them, a value genesis must have set is missing).
 /// Every error found by their checks, which come before the first write, wrote nothing. A
 /// [`Bank`](Self::Bank) error after the checks (a supply below the burn, a recipient's balance
+/// overflowing) or a [`ProverIncentives`](Self::ProverIncentives) one (the reward pool's income
 /// overflowing) means corrupt state and may leave earlier writes: the caller must drop the
 /// scratchpad it settled on. The state transition function decides what to do with the
 /// reservation (Phase 8). For `return_escrowed_funds_to_sequencer`, nothing was written either.
@@ -47,6 +48,9 @@ pub enum FeeEnforcerError {
     /// The fee parameters could not be read at the transaction's height.
     #[error("fee parameters: {0}")]
     FeeParams(#[from] FeeParamsError),
+    /// What went to the reward pool could not be added to its income.
+    #[error("prover incentives: {0}")]
+    ProverIncentives(#[from] ProverIncentivesError),
     /// The operator's reward address could not be read.
     #[error("operator incentives: {0}")]
     OperatorIncentives(#[from] OperatorIncentivesError),
@@ -151,7 +155,8 @@ fn coins(token: Option<TokenId>, amount: Amount) -> Coins {
 ///     is burned). The burn happens here: the supply falls at once, and Phase 8's prover
 ///     rewards must not burn again. The reward is paid to the operator's reward address
 ///     (Operator mode) or to the provers' reward pool (Zk mode:
-///     [`ProverIncentives::reward_pool`], apart from the bonds' account).
+///     [`ProverIncentives::reward_pool`], apart from the bonds' account, and counted in the
+///     pool's income, which the proof rewards are computed from).
 ///   - **A fee token**: all of it to the treasury ([`FeeTokens::treasury`]). Nothing is burned,
 ///     and no SEL moves.
 ///
@@ -159,7 +164,8 @@ fn coins(token: Option<TokenId>, amount: Amount) -> Coins {
 ///   escrow returns it), and goes to the [`TipTo::Sequencer`] address in the token for a fee
 ///   token. Every check, the balance of the bank's account and the recipients included, comes
 ///   before the first write, so an error they find wrote nothing; a [`FeeEnforcerError::Bank`]
-///   after them means corrupt state and may be partial (the caller drops the scratchpad).
+///   or [`FeeEnforcerError::ProverIncentives`] after them means corrupt state and may be partial
+///   (the caller drops the scratchpad).
 ///   `settle` reads kernel state only (the fee parameters), so it runs on a transaction's
 ///   scratchpad.
 /// - **The bank's account** holds the reserved fees, and, during a batch, the sequencer's bond
@@ -192,20 +198,20 @@ pub struct FeeEnforcer<'a, S: Spec> {
     fee_sponsor: &'a mut FeeSponsor<S>,
     fee_params: &'a FeeParamsModule<S>,
     operator_incentives: &'a OperatorIncentives<S>,
-    prover_incentives: &'a ProverIncentives<S>,
+    prover_incentives: &'a mut ProverIncentives<S>,
     sequencer_registry: &'a mut SequencerRegistry<S>,
 }
 
 impl<'a, S: Spec> FeeEnforcer<'a, S> {
-    /// An enforcer over the modules: the bank, the sponsorships and the registry are written,
-    /// the others read.
+    /// An enforcer over the modules: the bank, the sponsorships, the prover incentives (the
+    /// reward pool's income) and the registry are written, the others read.
     pub fn new(
         bank: &'a mut Bank<S>,
         fee_tokens: &'a FeeTokens<S>,
         fee_sponsor: &'a mut FeeSponsor<S>,
         fee_params: &'a FeeParamsModule<S>,
         operator_incentives: &'a OperatorIncentives<S>,
-        prover_incentives: &'a ProverIncentives<S>,
+        prover_incentives: &'a mut ProverIncentives<S>,
         sequencer_registry: &'a mut SequencerRegistry<S>,
     ) -> Self {
         Self {
@@ -377,8 +383,14 @@ impl<'a, S: Spec> FeeEnforcer<'a, S> {
                 .burn_from_module(coins(None, split.burned), state)?;
         }
         if split.reward != Amount::ZERO {
+            let to_pool = split.recipient == self.prover_incentives.reward_pool();
             self.bank
                 .release_to(split.recipient, coins(None, split.reward), state)?;
+            if to_pool {
+                // The proof rewards are computed from what the pool took in.
+                self.prover_incentives
+                    .add_reward_pool_income(split.reward, state)?;
+            }
         }
         Ok(())
     }

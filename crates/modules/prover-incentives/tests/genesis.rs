@@ -74,6 +74,20 @@ fn genesis_minimum_bond_zero_rejected() {
     TestRunner::<S, Rt<S>>::new(Rt::default(), &one).unwrap();
 }
 
+/// S11b: the proving penalty is at most the minimum bond, checked before any write.
+#[test]
+fn genesis_proving_penalty_above_minimum_bond_rejected() {
+    let mut above = config();
+    above.prover_incentives.proving_penalty = amount(MINIMUM_BOND + 1);
+    assert_eq!(
+        error_of(&above),
+        "the proving penalty 501 is above the minimum bond 500"
+    );
+    let mut equal = config();
+    equal.prover_incentives.proving_penalty = amount(MINIMUM_BOND);
+    TestRunner::<S, Rt<S>>::new(Rt::default(), &equal).unwrap();
+}
+
 /// Each initial bond reaches the minimum; at the minimum it passes.
 #[test]
 fn genesis_bond_below_minimum_rejected() {
@@ -107,24 +121,21 @@ fn genesis_bond_without_funds_fails() {
 
 fn json(extra: &str) -> String {
     format!(
-        r#"{{"minimum_bond":"500","initial_provers":[["{}","1000"]]{extra}}}"#,
+        r#"{{"minimum_bond":"500","initial_provers":[["{}","1000"]],"proving_penalty":"0"{extra}}}"#,
         addr(G)
     )
 }
 
-/// Exactly the two fields, nothing else; amounts are strings.
+/// Exactly the three fields, nothing else; amounts are strings.
 #[test]
 fn config_json_is_strict() {
     let parsed = serde_json::from_str::<ProverIncentivesConfig<S>>(&json("")).unwrap();
     assert_eq!(parsed, config().prover_incentives);
     assert_eq!(serde_json::to_string(&parsed).unwrap(), json(""));
     assert!(serde_json::from_str::<ProverIncentivesConfig<S>>(&json(r#","x":1"#)).is_err());
-    // Phase 8's fields are not accepted yet.
-    assert!(
-        serde_json::from_str::<ProverIncentivesConfig<S>>(&json(r#","proving_penalty":"1""#))
-            .is_err()
-    );
-    for field in ["minimum_bond", "initial_provers"] {
+    // Upstream's admin is not ported.
+    assert!(serde_json::from_str::<ProverIncentivesConfig<S>>(&json(r#","admin":null"#)).is_err());
+    for field in ["minimum_bond", "initial_provers", "proving_penalty"] {
         let mut value: serde_json::Value = serde_json::from_str(&json("")).unwrap();
         value.as_object_mut().unwrap().remove(field);
         assert!(

@@ -29,7 +29,12 @@
 //! `owed_burn` is queued with its true slot and burned at the first block whose visible slot has
 //! reached it.
 //!
-//! **Not yet here:** proofs (S11b). Those blobs are dropped.
+//! **Proofs** (S11b): a registered sequencer's proof blob is paid for from its SEL balance and
+//! processed by the prover incentives ([`ProofProcessor`], Zk mode only), with a proof receipt
+//! each. At the end of every slot the reward pool's income is recorded, which the rewards are
+//! computed from.
+//!
+//! [`ProofProcessor`]: selendra_modules_api::capabilities::ProofProcessor
 //!
 //! [`init_chain`]: selendra_interface::stf::StateTransitionFunction::init_chain
 //! [`apply_slot`]: selendra_interface::stf::StateTransitionFunction::apply_slot
@@ -44,6 +49,7 @@
 mod batch;
 mod forced;
 mod genesis;
+mod proof;
 mod slot;
 mod storage;
 

@@ -5,6 +5,7 @@ mod common;
 use common::*;
 use selendra_fee_params::{CallMessage, FeeParamsModule, next_base_fee};
 use selendra_interface::common::{RollupHeight, SlotNumber, VisibleSlotNumber};
+use selendra_interface::da::BlockHeaderTrait;
 use selendra_modules_api::test_utils::context;
 use selendra_modules_api::{
     BlockGasInfo, ChainInfo, ChainState, GasArray, GasPrice, GasUnit, Kernel, KernelStateAccessor,
@@ -388,4 +389,48 @@ fn empty_state() {
     assert_eq!(height(state), Some(RollupHeight::new(1)));
     assert_eq!(visible_slot(state), Some(VisibleSlotNumber::GENESIS));
     assert_eq!(block_time(state), Some(0));
+}
+
+/// S11b: the DA hash of every slot is recorded, and it and the slot roots are read only up to
+/// the visible slot.
+#[test]
+fn slot_hashes_are_recorded_and_read_up_to_the_visible_slot() {
+    let mut runner = runner();
+    for slot in 1..=3 {
+        sync(
+            &mut runner,
+            &header_at(T + slot),
+            root(u8::try_from(slot).unwrap()),
+        );
+    }
+    // The visible slot is 2.
+    begin(&mut runner, block(2, None));
+    read_versions(&mut runner);
+    runner.with_kernel_state(|rt, state| {
+        let chain_state = &rt.chain_state;
+        assert_eq!(
+            chain_state.visible_slot_hash(SlotNumber::GENESIS, state),
+            Ok(None)
+        );
+        for slot in 1..=2 {
+            let number = SlotNumber::new(slot);
+            assert_eq!(
+                chain_state.visible_slot_hash(number, state),
+                Ok(Some(header_at(T + slot).hash()))
+            );
+            assert_eq!(
+                chain_state.visible_slot_root(number, state),
+                Ok(Some(root(u8::try_from(slot).unwrap())))
+            );
+        }
+        // Recorded, but past the visible slot.
+        assert_eq!(
+            chain_state.visible_slot_hash(SlotNumber::new(3), state),
+            Ok(None)
+        );
+        assert_eq!(
+            chain_state.visible_slot_root(SlotNumber::new(3), state),
+            Ok(None)
+        );
+    });
 }

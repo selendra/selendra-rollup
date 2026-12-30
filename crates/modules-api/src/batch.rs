@@ -7,13 +7,16 @@
 
 use std::sync::Arc;
 
+use borsh::{BorshDeserialize, BorshSerialize};
 use selendra_interface::da::DaSpec;
 use selendra_interface::stf::FullyBakedTx;
+use selendra_interface::zk::aggregated_proof::SerializedAggregatedProof;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::capabilities::Rewards;
-use crate::{Amount, Gas, Spec, TxReceiptContents};
+use crate::transaction::TxDetails;
+use crate::{Amount, ConsensusType, Gas, Spec, TxReceiptContents};
 
 /// The receipt of a batch.
 pub type BatchReceipt<S> =
@@ -55,6 +58,35 @@ impl<S: Spec, B> SelectedBlob<S, B> {
     }
 }
 
+/// The kind of proof a [`ProofBlob`] carries.
+///
+/// borsh: the tag, then the proof. Only aggregated zk proofs: there is no optimistic mode, so
+/// upstream's attestations and challenges are not ported.
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize, ConsensusType)]
+#[borsh(use_discriminant = true)]
+#[repr(u8)]
+pub enum ProofType {
+    /// An aggregated zk proof.
+    ZkAggregatedProof(SerializedAggregatedProof) = 0,
+}
+
+/// What a proof blob's bytes are (upstream `SerializeProofWithDetails`): the proof, and the fee
+/// details its sequencer pays for it with, from its own SEL balance.
+///
+/// borsh: `proof`, then `details`, with no trailing bytes. `details.fee_token` and
+/// `details.fee_sponsorship` must be `None`. `details.runtime_version` is not checked: a proof is
+/// not signed (upstream does not check its chain hash on proofs either).
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct ProofBlob<S: Spec> {
+    /// The proof.
+    pub proof: ProofType,
+    /// The fee details.
+    pub details: TxDetails<S>,
+}
+
+/// Every field is a consensus type.
+impl<S: Spec> ConsensusType for ProofBlob<S> {}
+
 /// What a selected blob holds, with its id. It stays in the process: it has no encoding.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BlobDataWithId<S: Spec, B = BatchWithId<S>> {
@@ -62,7 +94,8 @@ pub enum BlobDataWithId<S: Spec, B = BatchWithId<S>> {
     Batch(B),
     /// A proof.
     Proof {
-        /// The proof's bytes.
+        /// The blob's bytes: the borsh of a [`ProofBlob`], decoded by the state transition
+        /// function.
         proof: Arc<[u8]>,
         /// The hash of the DA blob that carried the proof.
         id: [u8; 32],
@@ -141,7 +174,7 @@ mod tests {
 
     use super::*;
     use crate::test_utils::{MockAddress, MockDaSpec, TestSpec};
-    use crate::{GasPrice, GasUnit};
+    use crate::{GasPrice, GasUnit, PriorityFeeBips};
 
     fn sequencer_receipt() -> BatchSequencerReceipt<TestSpec> {
         BatchSequencerReceipt {
@@ -152,6 +185,38 @@ mod tests {
                 rewards: Rewards::new(Amount::new(2), Amount::new(9)),
             },
         }
+    }
+
+    /// S11b: a proof blob is the proof's tag (0), its bytes, then the fee details; nothing
+    /// follows.
+    #[test]
+    fn proof_blob_encoding_known_answer() {
+        let details = TxDetails::<TestSpec> {
+            max_priority_fee_bips: PriorityFeeBips(1),
+            max_fee: Amount::new(2),
+            gas_limit: None,
+            fee_token: None,
+            fee_sponsorship: None,
+            runtime_version: 3,
+        };
+        let blob = ProofBlob {
+            proof: ProofType::ZkAggregatedProof(SerializedAggregatedProof {
+                raw_aggregated_proof: vec![0xaa, 0xbb],
+            }),
+            details: details.clone(),
+        };
+        let mut expected = vec![0, 2, 0, 0, 0, 0xaa, 0xbb];
+        expected.extend(borsh::to_vec(&details).unwrap());
+        assert_eq!(borsh::to_vec(&blob).unwrap(), expected);
+        assert_eq!(
+            borsh::from_slice::<ProofBlob<TestSpec>>(&expected).unwrap(),
+            blob
+        );
+        let mut unknown = expected.clone();
+        unknown[0] = 1;
+        assert!(borsh::from_slice::<ProofBlob<TestSpec>>(&unknown).is_err());
+        expected.push(0);
+        assert!(borsh::from_slice::<ProofBlob<TestSpec>>(&expected).is_err());
     }
 
     #[test]

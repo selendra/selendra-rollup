@@ -2109,6 +2109,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "selendra-chain-state"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "schemars",
+ "selendra-fee-params",
+ "selendra-interface",
+ "selendra-modules-api",
+ "selendra-state",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "selendra-evm"
 version = "0.1.0"
 dependencies = [
@@ -2383,6 +2397,7 @@ dependencies = [
  "borsh",
  "schemars",
  "selendra-bank",
+ "selendra-chain-state",
  "selendra-interface",
  "selendra-modules-api",
  "selendra-state",

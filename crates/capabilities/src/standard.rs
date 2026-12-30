@@ -2,10 +2,12 @@
 
 use selendra_accounts::Accounts;
 use selendra_bank::Bank;
+use selendra_chain_state::ChainStateModule;
 use selendra_fee_params::FeeParamsModule;
 use selendra_fee_sponsor::FeeSponsor;
 use selendra_fee_tokens::FeeTokens;
 use selendra_interface::Bytes;
+use selendra_interface::common::SlotNumber;
 use selendra_interface::da::DaSpec;
 use selendra_interface::stf::InvalidProofError;
 use selendra_interface::zk::aggregated_proof::SerializedAggregatedProof;
@@ -38,8 +40,8 @@ use crate::{AccountsAuthorizer, FeeEnforcer};
 /// - [`TransactionAuthorizer`][]: [`AccountsAuthorizer`].
 /// - [`SequencerAuthorization`] and [`SequencerRemuneration`]: the sequencer registry's preferred
 ///   sequencer; and its burn of what sequencers owe (D6).
-/// - [`ProofProcessor`]: refuses every proof, so nothing is paid for proofs yet (Phase 8 S11 adds
-///   the processing, and the payment from the prover reward pool, without burning again).
+/// - [`ProofProcessor`]: the prover incentives module's proof processing, checked against
+///   chain-state; rewards are paid from the prover reward pool, without burning again.
 ///
 /// It holds the modules rather than the delegates, and builds a delegate for each method: the
 /// sequencer registry is written by the gas enforcer and read by the sequencer traits.
@@ -62,8 +64,10 @@ pub struct SelendraCapabilities<'a, S: Spec> {
     pub fee_params: &'a FeeParamsModule<S>,
     /// The operator's reward address (Operator mode).
     pub operator_incentives: &'a OperatorIncentives<S>,
-    /// The provers' reward pool (Zk mode).
-    pub prover_incentives: &'a ProverIncentives<S>,
+    /// The provers' bonds, their proofs and the reward pool (Zk mode).
+    pub prover_incentives: &'a mut ProverIncentives<S>,
+    /// What a proof is checked against.
+    pub chain_state: &'a ChainStateModule<S>,
     /// The sequencers' stakes and escrow, and which one is preferred.
     pub sequencer_registry: &'a mut SequencerRegistry<S>,
     /// Who a transaction runs as.
@@ -80,7 +84,7 @@ impl<S: Spec> SelendraCapabilities<'_, S> {
             &mut *self.fee_sponsor,
             self.fee_params,
             self.operator_incentives,
-            self.prover_incentives,
+            &mut *self.prover_incentives,
             &mut *self.sequencer_registry,
         )
     }
@@ -274,18 +278,30 @@ impl<S: Spec> SequencerRemuneration<S> for SelendraCapabilities<'_, S> {
 }
 
 impl<S: Spec> ProofProcessor<S> for SelendraCapabilities<'_, S> {
-    /// Refuses every proof until Phase 8 S11, without reading or writing state (so it charges no
-    /// gas). The error is revertable.
     fn process_aggregated_proof<ST: TxState<S>>(
         &mut self,
-        _proof: SerializedAggregatedProof,
-        _prover_address: &S::Address,
+        proof: SerializedAggregatedProof,
+        prover_address: &S::Address,
+        operating_mode: OperatingMode,
         _execution_context: ExecutionContext,
-        _state: &mut ST,
+        state: &mut ST,
     ) -> Result<(SpecAggregatedProofPublicData<S>, SerializedAggregatedProof), InvalidProofError>
     {
-        Err(InvalidProofError::PreconditionNotMet(
-            "proof processing is not implemented yet (Phase 8 S11)".to_owned(),
-        ))
+        let public_data = self.prover_incentives.process_proof(
+            self.chain_state,
+            &proof,
+            prover_address,
+            operating_mode,
+            state,
+        )?;
+        Ok((public_data, proof))
+    }
+
+    fn record_slot_income<A: InfallibleStateAccessor>(
+        &mut self,
+        slot: SlotNumber,
+        state: &mut A,
+    ) -> anyhow::Result<()> {
+        Ok(self.prover_incentives.record_slot_income(slot, state)?)
     }
 }

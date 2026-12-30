@@ -1,6 +1,6 @@
 [package]
 name = "selendra-prover-incentives"
-description = "Selendra's prover incentives module (registration half): provers bond SEL, top the bond up and exit; the proof processing, rewards and penalties come in Phase 8."
+description = "Selendra's prover incentives module: provers bond SEL, top the bond up and exit; aggregated proofs are processed, rewarded, penalized and slashed."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,7 +14,9 @@ borsh = { workspace = true }
 schemars = { workspace = true }
 # The bonds are SEL held in this module's bank account (`transfer_from`).
 selendra-bank = { workspace = true }
-# `DaSpec`.
+# The genesis root, code commitments, slot roots and slot hashes a proof is checked against.
+selendra-chain-state = { workspace = true }
+# `DaSpec`, the aggregated proof and its verifier.
 selendra-interface = { workspace = true }
 selendra-modules-api = { workspace = true }
 # The state containers (`StateMap`, `StateValue`) and the accessor traits.
@@ -34,11 +36,26 @@ serde_json = { workspace = true }
 [features]
 default = []
 # Node-only code (never in the zk guest); it also keeps emitted events.
-native = ["selendra-modules-api/native", "selendra-bank/native"]
+native = [
+    "selendra-modules-api/native",
+    "selendra-bank/native",
+    "selendra-chain-state/native",
+    "selendra-interface/native",
+]
 # `arbitrary::Arbitrary` for this crate's types (the round-trip tests).
-arbitrary = ["dep:arbitrary", "selendra-modules-api/arbitrary", "selendra-bank/arbitrary"]
+arbitrary = [
+    "dep:arbitrary",
+    "selendra-modules-api/arbitrary",
+    "selendra-bank/arbitrary",
+    "selendra-chain-state/arbitrary",
+    "selendra-interface/arbitrary",
+]
 # Test support. Never in a node or guest build.
-test-utils = ["selendra-modules-api/test-utils", "selendra-bank/test-utils"]
+test-utils = [
+    "selendra-modules-api/test-utils",
+    "selendra-bank/test-utils",
+    "selendra-chain-state/test-utils",
+]
 
 [lints]
 workspace = true

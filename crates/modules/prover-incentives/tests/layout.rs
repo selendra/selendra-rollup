@@ -5,6 +5,7 @@ mod common;
 
 use common::*;
 use selendra_bank::TokenHolder;
+use selendra_interface::common::SlotNumber;
 use selendra_interface::reexports::digest::Digest;
 use selendra_modules_api::StateItem;
 use selendra_modules_api::test_utils::{
@@ -22,8 +23,8 @@ fn hex(text: &str) -> Vec<u8> {
         .collect()
 }
 
-/// Discriminant 8, name `prover_incentives`, three state items (2 to 7 are reserved for
-/// Phase 8), holding the bank (2).
+/// Discriminant 8, name `prover_incentives`, seven state items (4 to 7 are reserved for
+/// upstream's), holding the bank (2).
 #[test]
 fn module_layout_known_answer() {
     assert_module_layout::<ProverIncentives<S>>(
@@ -32,7 +33,11 @@ fn module_layout_known_answer() {
         &[
             StateItem::new(0, "bonded_provers"),
             StateItem::new(1, "minimum_bond"),
+            StateItem::new(2, "last_claimed_reward"),
+            StateItem::new(3, "proving_penalty"),
             StateItem::new(8, "bonded_prover_count"),
+            StateItem::new(9, "reward_pool_income"),
+            StateItem::new(10, "income_through"),
         ],
         &[(2, "bank")],
     );
@@ -122,6 +127,48 @@ fn event_encodings_known_answer() {
         assert_eq!(borsh::to_vec(&event).unwrap(), expected);
         assert_consensus_roundtrip(&event);
     }
+    // S11b's events, appended: tags 3 to 5.
+    for (tag, event) in [
+        (
+            3u8,
+            Event::<S>::ProverSlashed {
+                prover: addr(0xaa),
+                amount: amount(7),
+            },
+        ),
+        (
+            4,
+            Event::<S>::ProverPenalized {
+                prover: addr(0xaa),
+                amount: amount(7),
+            },
+        ),
+    ] {
+        let mut expected = vec![tag];
+        expected.extend(&prover);
+        expected.extend(7u128.to_le_bytes());
+        assert_eq!(borsh::to_vec(&event).unwrap(), expected);
+        assert_consensus_roundtrip(&event);
+    }
+    let rewarded = Event::<S>::ProverRewarded {
+        prover: addr(0xaa),
+        amount: amount(7),
+        start: SlotNumber::new(2),
+        r#final: SlotNumber::new(3),
+    };
+    let mut expected = vec![5];
+    expected.extend(&prover);
+    expected.extend(7u128.to_le_bytes());
+    expected.extend(2u64.to_le_bytes());
+    expected.extend(3u64.to_le_bytes());
+    assert_eq!(borsh::to_vec(&rewarded).unwrap(), expected);
+    assert_consensus_roundtrip(&rewarded);
+    assert_eq!(
+        serde_json::to_value(&rewarded).unwrap(),
+        serde_json::json!({"prover_rewarded": {
+            "prover": addr(0xaa).to_string(), "amount": "7", "start": 2, "final": 3
+        }})
+    );
     assert_eq!(
         serde_json::to_value(Event::<S>::Exited {
             prover: addr(0xaa),
