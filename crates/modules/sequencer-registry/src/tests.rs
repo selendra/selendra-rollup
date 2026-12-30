@@ -13,10 +13,12 @@ use selendra_modules_api::test_utils::{
 };
 use selendra_modules_api::{
     Amount, BasicGasMeter, Context, Credential, DispatchCall, Gas, Genesis, Hooks, MessageCodec,
-    SequencerType, Spec, WorkingSet,
+    PrivilegedKernelAccessor, SequencerType, Spec, WorkingSet,
 };
 use selendra_state::test_storage::TestStorage;
-use selendra_state::{ArrayWitness, CheckpointVersions, TxScratchpad, VersionReader};
+use selendra_state::{
+    ArrayWitness, CheckpointVersions, Kernel, StateReader, TxScratchpad, VersionReader,
+};
 
 use crate::{
     AddToStakeError, BalanceState, KnownSequencer, SequencerRegistry, SequencerRegistryConfig,
@@ -475,4 +477,79 @@ fn a_slash_or_charge_that_overflows_owed_burn_writes_nothing() {
             Some(da(0))
         );
     });
+}
+
+/// The queue's entries, oldest first.
+fn queue<A: StateReader<Kernel>>(
+    registry: &SequencerRegistry<S>,
+    state: &mut A,
+) -> Vec<(SlotNumber, Amount)> {
+    let head = registry.burn_queue_head.get(state).unwrap().unwrap_or(0);
+    let tail = registry.burn_queue_tail.get(state).unwrap().unwrap_or(0);
+    (head..tail)
+        .map(|index| registry.burn_queue.get(&index, state).unwrap().unwrap())
+        .collect()
+}
+
+/// D6: charges are queued with their slot, merged within one, and popped up to the visible slot.
+#[test]
+fn the_burn_queue_appends_merges_and_pops_up_to_the_visible_slot() {
+    let mut runner = runner();
+    runner.next_block();
+    let queued = |runner: &mut TestRunner<S, Rt<S>>| {
+        runner.with_kernel_state(|rt, state| {
+            (
+                queue(&rt.sequencer_registry, state),
+                state.true_slot_number(),
+            )
+        })
+    };
+    let charge = |runner: &mut TestRunner<S, Rt<S>>, amount| {
+        runner.with_kernel_state(|rt, state| {
+            let registry = &mut rt.sequencer_registry;
+            registry
+                .charge_stake_to_owed_burn(&da(0), Amount::new(amount), state)
+                .unwrap();
+            registry.queue_owed_burn(state).unwrap();
+        });
+    };
+    let burn = |runner: &mut TestRunner<S, Rt<S>>| {
+        runner.with_block_state(|rt, state| rt.sequencer_registry.burn_owed(state))
+    };
+    let owed = |runner: &mut TestRunner<S, Rt<S>>| {
+        runner.with_kernel_state(|rt, state| rt.sequencer_registry.owed_burn(state).unwrap().0)
+    };
+
+    // Empty: nothing to queue, nothing to burn.
+    runner.with_kernel_state(|rt, state| rt.sequencer_registry.queue_owed_burn(state).unwrap());
+    assert_eq!(queued(&mut runner).0, []);
+    assert_eq!(burn(&mut runner), Ok(()));
+
+    charge(&mut runner, 10);
+    charge(&mut runner, 5);
+    let (entries, slot) = queued(&mut runner);
+    assert_eq!(entries, [(slot, Amount::new(15))]);
+
+    // An entry of a slot the visible slot has not reached stays.
+    let later = slot.saturating_add(100);
+    runner.with_kernel_state(|rt, state| {
+        let registry = &mut rt.sequencer_registry;
+        let Ok(()) = registry.burn_queue.set(&1, &(later, Amount::new(7)), state);
+        let Ok(()) = registry.burn_queue_tail.set(&2, state);
+        let Ok(()) = registry.queued_burn.set(&Amount::new(22), state);
+        let Ok(()) = registry.owed_burn.set(&Amount::new(22), state);
+    });
+    assert_eq!(burn(&mut runner), Ok(()));
+    assert_eq!(queued(&mut runner).0, [(later, Amount::new(7))]);
+    assert_eq!(owed(&mut runner), 7);
+
+    // A missing entry is corrupt state: nothing is burned.
+    runner.with_kernel_state(|rt, state| {
+        let Ok(()) = rt.sequencer_registry.burn_queue_head.set(&0, state);
+    });
+    assert_eq!(
+        burn(&mut runner),
+        Err(SequencerRegistryError::BurnQueueCorrupt { index: 0 })
+    );
+    assert_eq!(owed(&mut runner), 7);
 }

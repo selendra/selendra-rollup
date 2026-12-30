@@ -157,6 +157,13 @@ impl ChainState for StubKernel<'_> {
         Some(0)
     }
 
+    fn max_forced_tx_gas(
+        &self,
+        _state: &mut KernelStateAccessor<'_, S>,
+    ) -> Option<<S as Spec>::Gas> {
+        None
+    }
+
     fn visible_hash(&self, _state: &mut KernelStateAccessor<'_, S>) -> Root {
         TestStorage::default().root()
     }

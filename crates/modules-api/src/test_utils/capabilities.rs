@@ -17,8 +17,8 @@ use crate::capabilities::{
 use crate::transaction::{AuthenticatedTransactionData, AuthorizationData, TransactionConsumption};
 use crate::{
     Amount, CallTarget, Context, ConversionRate, Gas, InfallibleKernelStateAccessor,
-    InfallibleKernelStateReader, InfallibleStateAccessor, OperatingMode, SequencerType, Spec,
-    SponsorshipId, StateAccessor, TokenId, TxState,
+    InfallibleKernelStateReader, InfallibleStateAccessor, OperatingMode, PrivilegedKernelAccessor,
+    SequencerType, Spec, SponsorshipId, StateAccessor, TokenId, TxState,
 };
 
 /// Every capability of a runtime, over in-memory maps instead of module state: balances,
@@ -463,6 +463,21 @@ impl<S: Spec> SequencerAuthorization<S> for MockCapabilities<S> {
 }
 
 impl<S: Spec> SequencerRemuneration<S> for MockCapabilities<S> {
+    /// The mock has no registry: nothing is owed.
+    fn queue_owed_burn<A: InfallibleKernelStateAccessor + PrivilegedKernelAccessor>(
+        &mut self,
+        _state: &mut A,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn burn_owed<A: InfallibleStateAccessor + InfallibleKernelStateAccessor + VersionReader>(
+        &mut self,
+        _state: &mut A,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
+
     fn preferred_sequencer(
         &self,
         _state: &mut impl InfallibleKernelStateReader,

@@ -22,7 +22,7 @@ fn hex(text: &str) -> Vec<u8> {
         .collect()
 }
 
-/// Discriminant 6, name `sequencer_registry`, six state items (upstream's four, then `owed_burn` and `slashed`), holding
+/// Discriminant 6, name `sequencer_registry`, ten state items (upstream's four, then `owed_burn`, `slashed` and the burn queue's four), holding
 /// the bank (2).
 #[test]
 fn module_layout_known_answer() {
@@ -36,6 +36,10 @@ fn module_layout_known_answer() {
             StateItem::new(3, "escrow"),
             StateItem::new(4, "owed_burn"),
             StateItem::new(5, "slashed"),
+            StateItem::new(6, "burn_queue"),
+            StateItem::new(7, "burn_queue_head"),
+            StateItem::new(8, "burn_queue_tail"),
+            StateItem::new(9, "queued_burn"),
         ],
         &[(2, "bank")],
     );

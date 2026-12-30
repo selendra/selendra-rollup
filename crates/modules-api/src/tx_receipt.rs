@@ -128,6 +128,18 @@ pub enum TxProcessingError {
     /// not penalized.
     #[error("The transaction could not be settled, reason: {0}.")]
     SettlementFailed(String),
+    /// A forced transaction (from a DA address that is not a registered sequencer's) whose call
+    /// is not a sequencer registration. Nothing was marked or paid.
+    #[error("Only a sequencer registration may be forced, reason: {0}.")]
+    NotForcedRegistration(String),
+    /// A forced registration of a DA address other than the one that posted it (P8-71). Nothing
+    /// was marked or paid.
+    #[error("A forced registration must be posted by the DA address it registers, reason: {0}.")]
+    ForcedRegistrationNotFromSender(String),
+    /// A sequencer registration in a registered sequencer's batch, where it cannot succeed
+    /// (P8-71). The sequencer is penalized; the user is neither marked nor charged.
+    #[error("A sequencer registration cannot be sent in a batch, reason: {0}.")]
+    RegistrationInBatch(String),
 }
 
 #[cfg(test)]
@@ -219,6 +231,12 @@ mod tests {
             (E::MarkTxAttemptedFailed(r()), "mark_tx_attempted_failed"),
             (E::OutOfGas(r()), "out_of_gas"),
             (E::SettlementFailed(r()), "settlement_failed"),
+            (E::NotForcedRegistration(r()), "not_forced_registration"),
+            (
+                E::ForcedRegistrationNotFromSender(r()),
+                "forced_registration_not_from_sender",
+            ),
+            (E::RegistrationInBatch(r()), "registration_in_batch"),
         ] {
             assert_eq!(serde_json::to_value(error).unwrap(), json!({ name: "r" }));
         }

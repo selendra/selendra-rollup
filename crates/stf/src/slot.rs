@@ -13,6 +13,7 @@ use selendra_state::StateUpdate;
 use selendra_state::{StateCheckpoint, Storage, Witness};
 
 use crate::batch::{BlockEnv, ChainFacts, Sequencer, apply_batch};
+use crate::forced::{ForcedTx, apply_forced_registration};
 use crate::{StfBlueprint, StfStorage};
 
 /// The receipts of a slot's batches.
@@ -37,9 +38,10 @@ struct BlockOutcome<S: Spec> {
     proof_receipts: ProofReceipts<S>,
 }
 
-/// Runs a rollup block's blobs, between its begin and end hooks: the batches (the
-/// [`batch`](crate::batch) module). Proofs and emergency registrations are dropped until S11,
-/// with no receipts (a proof's escrow stays in the bank's account).
+/// Runs a rollup block's blobs, between its begin and end hooks, in their order: the batches (the
+/// [`batch`](crate::batch) module) and the forced registrations (the
+/// [`forced`](crate::forced) module). Proofs are dropped until S11b, with no receipts (a proof's
+/// escrow stays in the bank's account).
 fn apply_block_blobs<S: Spec, R: Runtime<S>>(
     runtime: &mut R,
     blobs: Vec<SelectedBlob<S>>,
@@ -76,8 +78,25 @@ fn apply_block_blobs<S: Spec, R: Runtime<S>>(
 
     let mut batch_receipts = Vec::new();
     for blob in blobs {
-        let BlobDataWithId::Batch(batch) = blob.blob_data else {
-            continue;
+        let batch = match blob.blob_data {
+            BlobDataWithId::Batch(batch) => batch,
+            BlobDataWithId::EmergencyRegistration { tx, id } => {
+                let (receipt, next) = apply_forced_registration(
+                    runtime,
+                    &env,
+                    ForcedTx {
+                        tx,
+                        id,
+                        sender: blob.sender,
+                    },
+                    &mut slot_gas,
+                    checkpoint,
+                );
+                checkpoint = next;
+                batch_receipts.push(receipt);
+                continue;
+            }
+            BlobDataWithId::Proof { .. } => continue,
         };
         let is_preferred = runtime.sequencer_authorization().is_preferred_sequencer(
             &blob.sender,
@@ -113,6 +132,38 @@ fn apply_block_blobs<S: Spec, R: Runtime<S>>(
         proof_receipts: Vec::new(),
     };
     (outcome, checkpoint)
+}
+
+/// Queues what was charged to a burn since the last call, at the true slot (D6). Before each
+/// block's burn and at the end of the slot, so a charge is queued with the slot that made it.
+fn queue_owed_burn<S: Spec, R: Runtime<S>>(
+    runtime: &mut R,
+    checkpoint: &mut StateCheckpoint<S::Storage>,
+) {
+    let queued = runtime
+        .sequencer_remuneration()
+        .queue_owed_burn(&mut KernelStateAccessor::<S>::new(checkpoint));
+    // D8: what is owed stays, for a later call.
+    if let Err(_error) = queued {
+        #[cfg(feature = "native")]
+        tracing::warn!(%_error, "what is owed to a burn was not queued");
+    }
+}
+
+/// Burns, in user space, what was queued at slots the block's visible slot has reached (D6).
+fn burn_owed<S: Spec, R: Runtime<S>>(
+    runtime: &mut R,
+    checkpoint: &mut StateCheckpoint<S::Storage>,
+) {
+    queue_owed_burn::<S, R>(runtime, checkpoint);
+    let burned = runtime
+        .sequencer_remuneration()
+        .burn_owed(&mut BlockState::<S>::new(checkpoint));
+    // D8: an error burns nothing and leaves the queue as it was.
+    if let Err(_error) = burned {
+        #[cfg(feature = "native")]
+        tracing::warn!(%_error, "nothing was burned in this block");
+    }
 }
 
 /// Runs one DA slot (see the [crate docs](crate)). It returns no error: it panics only if the
@@ -164,6 +215,9 @@ where
         #[cfg(feature = "native")]
         runtime.finalize_hook(&visible_hash, &mut checkpoint.accessory_state());
 
+        // Before the begin hooks: the block's modules see the burned supply.
+        burn_owed::<S, R>(&mut runtime, &mut checkpoint);
+
         runtime.begin_rollup_block_hook(&visible_hash, &mut BlockState::new(&mut checkpoint));
         // Once per block, after the begin hooks (the operating mode's applies a due switch):
         // everything the block settles uses this one value.
@@ -189,6 +243,8 @@ where
         batch_receipts.extend(outcome.batch_receipts);
         proof_receipts.extend(outcome.proof_receipts);
     }
+
+    queue_owed_burn::<S, R>(&mut runtime, &mut checkpoint);
 
     // For reports only: the record may differ natively and in the zk guest.
     let refused = checkpoint.take_refused_writes();

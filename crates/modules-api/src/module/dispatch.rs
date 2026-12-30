@@ -5,6 +5,7 @@ use core::fmt::Debug;
 
 use borsh::{BorshDeserialize, BorshSerialize};
 use selendra_interface::common::ConsensusType;
+use selendra_interface::da::DaSpec;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -112,6 +113,15 @@ pub trait DispatchCall: Send + Sync {
 
     /// What `call` calls ([`Module::call_target`] of its module), for the fee reservation.
     fn call_target(call: &Self::Decodable) -> CallTarget;
+
+    /// The DA address `call` registers on the forced path
+    /// ([`Module::forced_registration_da_address`] of its module; `None` if not overridden,
+    /// which refuses every forced transaction).
+    fn forced_registration_da_address(
+        _call: &Self::Decodable,
+    ) -> Option<<<Self::Spec as Spec>::Da as DaSpec>::Address> {
+        None
+    }
 
     /// Checks the runtime's layout at run time ([`validate_layout`](crate::validate_layout) of
     /// [`MODULES`](Self::MODULES): [`check_layout`](crate::check_layout), and the held modules'

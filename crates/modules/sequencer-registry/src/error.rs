@@ -42,6 +42,13 @@ pub enum SequencerRegistryError {
         /// The amount to add.
         amount: Amount,
     },
+    /// The queue of burns is not what the module wrote (corrupt state): an entry is missing, an
+    /// index or a sum does not fit, or the queue holds more than `owed_burn`.
+    #[error("the burn queue is corrupt at index {index}")]
+    BurnQueueCorrupt {
+        /// The index of the entry it was met at.
+        index: u64,
+    },
     /// The DA address is registered already.
     #[error("{da_address} is registered already, by {address}")]
     AlreadyRegistered {

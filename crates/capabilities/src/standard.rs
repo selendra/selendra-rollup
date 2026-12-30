@@ -19,8 +19,8 @@ use selendra_modules_api::transaction::{
 };
 use selendra_modules_api::{
     Amount, CallTarget, Context, ExecutionContext, Gas, InfallibleKernelStateAccessor,
-    InfallibleKernelStateReader, InfallibleStateAccessor, OperatingMode, SequencerType, Spec,
-    StateAccessor, TxState,
+    InfallibleKernelStateReader, InfallibleStateAccessor, OperatingMode, PrivilegedKernelAccessor,
+    SequencerType, Spec, StateAccessor, TxState,
 };
 use selendra_operator_incentives::OperatorIncentives;
 use selendra_prover_incentives::ProverIncentives;
@@ -37,7 +37,7 @@ use crate::{AccountsAuthorizer, FeeEnforcer};
 /// - [`GasEnforcer`][]: [`FeeEnforcer`].
 /// - [`TransactionAuthorizer`][]: [`AccountsAuthorizer`].
 /// - [`SequencerAuthorization`] and [`SequencerRemuneration`]: the sequencer registry's preferred
-///   sequencer.
+///   sequencer; and its burn of what sequencers owe (D6).
 /// - [`ProofProcessor`]: refuses every proof, so nothing is paid for proofs yet (Phase 8 S11 adds
 ///   the processing, and the payment from the prover reward pool, without burning again).
 ///
@@ -243,6 +243,20 @@ impl<S: Spec> SequencerAuthorization<S> for SelendraCapabilities<'_, S> {
 }
 
 impl<S: Spec> SequencerRemuneration<S> for SelendraCapabilities<'_, S> {
+    fn queue_owed_burn<A: InfallibleKernelStateAccessor + PrivilegedKernelAccessor>(
+        &mut self,
+        state: &mut A,
+    ) -> anyhow::Result<()> {
+        Ok(self.sequencer_registry.queue_owed_burn(state)?)
+    }
+
+    fn burn_owed<A: InfallibleStateAccessor + InfallibleKernelStateAccessor + VersionReader>(
+        &mut self,
+        state: &mut A,
+    ) -> anyhow::Result<()> {
+        Ok(self.sequencer_registry.burn_owed(state)?)
+    }
+
     /// The registry's preferred sequencer, if it is still active.
     ///
     /// The reads cannot fail: the accessor's error is `Infallible`. A stored value that does

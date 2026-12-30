@@ -792,10 +792,18 @@ picks.
   `authentication_failed`, `check_uniqueness_failed`, `cannot_reserve_gas`,
   `cannot_resolve_context`, `mark_tx_attempted_failed`, `out_of_gas`, `settlement_failed`
   (`GasEnforcer::settle` or `reward_prover_from_sequencer_balance` returned an error: a bug or
-  corrupt state; the transaction's writes were dropped and the sequencer is not penalized).
+  corrupt state; the transaction's writes were dropped and the sequencer is not penalized),
+  `not_forced_registration` (a forced transaction whose call is not the sequencer registry's
+  `Register`; nothing was marked or paid), `forced_registration_not_from_sender` (a forced
+  `Register` of a DA address other than the blob's sender; nothing was marked or paid),
+  `registration_in_batch` (a `Register` in a registered sequencer's batch; the sequencer is
+  penalized, the signer neither marked nor charged).
 - **Batches** (`batch`): `BatchSequencerReceipt` is `{da_address, gas_price, gas_used, outcome:
   {rewards}}`, with no unknown fields. `BatchWithId` has no encoding.
   `SelectedBlob`, `BlobDataWithId` and the blob selector's output are in-process only too.
+  A forced registration (Phase 8 S11a) has a batch receipt of its own: `batch_hash` the blob's
+  hash, `da_address` the blob's sender (no registered sequencer), zero `rewards`, and one
+  transaction receipt, or one ignored receipt at index 0.
 - **`Rewards`**: a consensus type. Borsh is two `Amount`s, the reward then the penalty (32 bytes);
   JSON is `{"accumulated_reward": "…", "accumulated_penalty": "…"}`, with no unknown fields.
 - **Proof receipts**: `gas_used` and `gas_price` are typed (the STF's `Gas` and `GasPrice`), no
@@ -1673,8 +1681,12 @@ bank account, `TokenHolder::Module(<the module's id>)`.
 | 1 | `preferred_sequencer` | kernel | the preferred DA address (genesis sets it, a slash clears it; no call writes it) |
 | 2 | `minimum_bond` | user | `Amount` |
 | 3 | `escrow` | kernel | `DerivedHolder` → `Amount`: how much of the registry's SEL is escrowed for each holder (a deferred blob's reserved stake) |
-| 4 | `owed_burn` | kernel | `Amount` (borsh `u128` LE; missing is zero): SEL in the registry's account that waits for a burn (slashed stakes, blob decoding charges, and the escrow of a batch whose sequencer was slashed meanwhile; Phase 8 burns it) |
+| 4 | `owed_burn` | kernel | `Amount` (borsh `u128` LE; missing is zero): SEL in the registry's account that waits for a burn (slashed stakes, blob decoding charges, and the escrow of a batch whose sequencer was slashed meanwhile; burned as below) |
 | 5 | `slashed` | kernel | DA address → nothing (the value is empty): the slashed DA addresses, which cannot register again |
+| 6 | `burn_queue` | kernel | `u64` index → `(SlotNumber, Amount)`: what is to burn, oldest first, one entry per true slot that charged `owed_burn` |
+| 7 | `burn_queue_head` | kernel | `u64`: the index of the oldest entry (missing is zero) |
+| 8 | `burn_queue_tail` | kernel | `u64`: the index one past the newest entry (missing is zero; equal to the head when the queue is empty) |
+| 9 | `queued_burn` | kernel | `Amount`: the sum of the queue's entries, the part of `owed_burn` that is queued (missing is zero) |
 
 The key of item 0 is the DA layer's address type (the mock's: 32 bytes; JSON `"0x…"`). Phase 9:
 the DA layer's address type must be the canonical form the layer reports as a blob's sender.
@@ -1685,6 +1697,12 @@ the DA layer's address type must be the canonical form the layer reports as a bl
   `"balance_state": {"pending_withdrawal": {"ready_at": 300}}`; no unknown fields.
 - **The stake, the escrow and `owed_burn`** add up: the registry's account holds exactly the sum of
   the stakes, the sum of the escrow entries and `owed_burn` (a supply-invariant test).
+- **The burn (Phase 8 D6).** The functions that charge `owed_burn` only grow it; the STF queues
+  `owed_burn - queued_burn` at the true slot before each block's burn and at the end of each DA
+  slot (adding to the newest entry if it has that slot). At the start of each rollup block, before
+  the begin hooks, the entries whose slot is at most the visible slot are popped and their sum is
+  burned from the registry's account (`Bank::burn_from`, no event) and taken off `owed_burn` and
+  `queued_burn`. A failure burns nothing and leaves the queue.
 
 | Tag | Call | JSON |
 |---|---|---|

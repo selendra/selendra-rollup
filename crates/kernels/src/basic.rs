@@ -84,6 +84,10 @@ impl<S: Spec> ChainState for BasicKernel<'_, S> {
         ChainState::block_timestamp(self.chain_state, state)
     }
 
+    fn max_forced_tx_gas(&self, state: &mut KernelStateAccessor<'_, S>) -> Option<S::Gas> {
+        self.chain_state.max_forced_tx_gas(state)
+    }
+
     fn visible_hash(
         &self,
         state: &mut KernelStateAccessor<'_, S>,

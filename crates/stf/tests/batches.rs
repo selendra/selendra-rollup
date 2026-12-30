@@ -3,16 +3,18 @@
 
 mod common;
 
+use std::cell::Cell;
+
 use common::probe::{ProbeCall, take_contexts};
 use common::*;
 #[cfg(feature = "native")]
 use selendra_bank::{Bank, Coins, GAS_TOKEN_ID, TokenHolder};
 #[cfg(feature = "native")]
 use selendra_interface::stf::StoredEvent;
-use selendra_interface::stf::{BatchReceipt, ExecutionContext, FullyBakedTx, TransactionReceipt};
+use selendra_interface::stf::{BatchReceipt, FullyBakedTx, TransactionReceipt};
 #[cfg(feature = "native")]
 use selendra_modules_api::ModuleInfo;
-use selendra_modules_api::transaction::{PriorityFeeBips, TxDetails, UniquenessData};
+use selendra_modules_api::transaction::{PriorityFeeBips, TxDetails};
 use selendra_modules_api::{
     Amount, BatchSequencerReceipt, ChainInfo, GasUnit, KernelStateAccessor,
     MAX_SEQUENCER_EXEC_GAS_PER_TX, SlotGasMeter, Spec, TxEffect, TxProcessingError,
@@ -27,10 +29,24 @@ const PRICE: u128 = 10;
 type Receipt = TransactionReceipt<TxReceiptContents<S>>;
 type Batch = BatchReceipt<BatchSequencerReceipt<S>, TxReceiptContents<S>>;
 
+thread_local! {
+    /// What blob selection charged the last [`run`]'s blob for its decoding.
+    static DECODING: Cell<u128> = const { Cell::new(0) };
+}
+
+/// The decoding charge of the last [`run`]'s blob. The sequencer's stake paid it, and the same
+/// slot's block burned it (D6), so it is no longer in [`stake`].
+fn decoding() -> u128 {
+    DECODING.get()
+}
+
 /// The one batch of `txs`, run in the chain's next slot.
 fn run(chain: &mut Chain, list: Vec<FullyBakedTx>) -> Batch {
     let id = u8::try_from(chain.slot).unwrap() + 1;
-    let mut output = chain.next(Blobs::batches(vec![blob(id, 0, txs(list))]));
+    let data = txs(list);
+    let per_byte = value(<S as Spec>::GAS_SCHEDULE.state.decode_per_byte);
+    DECODING.set(per_byte * u128::try_from(data.len()).unwrap());
+    let mut output = chain.next(Blobs::batches(vec![blob(id, 0, data)]));
     assert_eq!(output.batch_receipts.len(), 1);
     output.batch_receipts.remove(0)
 }
@@ -70,21 +86,6 @@ fn calls(storage: &TestStorage) -> u64 {
         .unwrap_or(0)
 }
 
-/// Whether `user`'s nonce 0 is used.
-fn marked(storage: &TestStorage, user: &User) -> bool {
-    let mut checkpoint = StateCheckpoint::new(storage.clone());
-    Rt::<S>::default()
-        .uniqueness
-        .check_uniqueness(
-            &user.credential_id(),
-            UniquenessData::Nonce(0),
-            &[0; 32].into(),
-            &ExecutionContext::Node,
-            &mut checkpoint,
-        )
-        .is_err()
-}
-
 /// Asserts that the transaction was skipped, that the sequencer paid exactly its gas, and that the
 /// operator got its share (90 %: 10 % is burned); returns the penalty.
 fn assert_penalized(before: &Chain, after: &Chain, receipt: &Batch) -> u128 {
@@ -96,7 +97,10 @@ fn assert_penalized(before: &Chain, after: &Chain, receipt: &Batch) -> u128 {
         penalty
     );
     assert_eq!(receipt.inner.outcome.rewards.accumulated_reward().0, 0);
-    assert_eq!(stake(&after.storage), stake(&before.storage) - penalty);
+    assert_eq!(
+        stake(&after.storage) + decoding(),
+        stake(&before.storage) - penalty
+    );
     assert_eq!(
         balance(&after.storage, addr(OP)) - balance(&before.storage, addr(OP)),
         penalty - penalty / 10
@@ -139,7 +143,10 @@ fn a_valid_transaction_pays_its_fee_and_tips_the_sequencer() {
         fee - fee / 10
     );
     // The escrow came back in full, with the tip.
-    assert_eq!(stake(&chain.storage), stake(&before.storage) + tip);
+    assert_eq!(
+        stake(&chain.storage) + decoding(),
+        stake(&before.storage) + tip
+    );
     assert!(marked(&chain.storage, &user(A)));
 
     assert_eq!(receipt.inner.da_address, da(0));
@@ -192,7 +199,7 @@ fn a_failed_penalty_payment_records_no_penalty() {
     );
     assert_eq!(receipt.inner.outcome.rewards.accumulated_penalty().0, 0);
     assert_eq!(receipt.inner.gas_used, gas_used(tx));
-    assert_eq!(stake(&chain.storage), stake(&before.storage));
+    assert_eq!(stake(&chain.storage) + decoding(), stake(&before.storage));
     assert_eq!(
         balance(&chain.storage, addr(OP)),
         balance(&before.storage, addr(OP))
@@ -278,7 +285,7 @@ fn a_failing_call_is_reverted_and_charged() {
     assert_eq!(calls(&chain.storage), 0);
     let fee = value(gas_used(tx_receipt));
     assert_eq!(balance(&chain.storage, user(A).address()), FUNDS - fee);
-    assert_eq!(stake(&chain.storage), stake(&before.storage));
+    assert_eq!(stake(&chain.storage) + decoding(), stake(&before.storage));
     assert!(marked(&chain.storage, &user(A)));
 }
 
@@ -311,7 +318,7 @@ fn a_failed_settlement_drops_the_transaction() {
     assert_eq!(calls(&chain.storage), 1);
     assert_eq!(balance(&chain.storage, user(A).address()), FUNDS);
     assert!(!marked(&chain.storage, &user(A)));
-    assert_eq!(stake(&chain.storage), stake(&before.storage));
+    assert_eq!(stake(&chain.storage) + decoding(), stake(&before.storage));
 }
 
 /// A genesis whose preferred sequencer's budget is a little above what one transaction may use.
@@ -367,7 +374,7 @@ fn a_slot_below_a_transactions_worst_case_ignores_the_rest_of_the_batch() {
         [(1, GasUnit::from([0; 2])), (2, GasUnit::from([0; 2]))]
     );
     assert_eq!(receipt.inner.outcome.rewards.accumulated_penalty().0, 0);
-    assert_eq!(stake(&chain.storage), stake(&before.storage));
+    assert_eq!(stake(&chain.storage) + decoding(), stake(&before.storage));
     assert!(!marked(&chain.storage, &user(B)));
 }
 
@@ -396,7 +403,7 @@ fn receipts_are_in_order_and_the_rewards_add_up() {
     assert_eq!(rewards.accumulated_reward().0, tips);
     assert_eq!(rewards.accumulated_penalty().0, penalty);
     assert_eq!(
-        stake(&chain.storage),
+        stake(&chain.storage) + decoding(),
         stake(&before.storage) + tips - penalty
     );
     let [a, b, c]: [[u64; 2]; 3] = [0, 1, 2].map(|i| gas_used(&receipts[i]).into());
@@ -438,7 +445,7 @@ fn a_batch_does_not_run_without_the_chain_id_or_the_block_time() {
         assert!(receipt.tx_receipts.is_empty());
         assert!(receipt.ignored_tx_receipts.is_empty());
         assert_eq!(receipt.inner.outcome.rewards.accumulated_penalty().0, 0);
-        assert_eq!(stake(&chain.storage), stake(&before.storage));
+        assert_eq!(stake(&chain.storage) + decoding(), stake(&before.storage));
         assert_eq!(calls(&chain.storage), 0);
     }
 }
@@ -469,7 +476,10 @@ fn a_refused_pre_execution_charge_is_penalized() {
         receipt.inner.outcome.rewards.accumulated_penalty().0,
         shortfall
     );
-    assert_eq!(stake(&chain.storage), stake(&before.storage) - shortfall);
+    assert_eq!(
+        stake(&chain.storage) + decoding(),
+        stake(&before.storage) - shortfall
+    );
     assert_eq!(calls(&chain.storage), 0);
     assert_eq!(balance(&chain.storage, user(A).address()), FUNDS - 100);
 }
@@ -541,7 +551,10 @@ fn a_gas_limit_at_the_static_bound_makes_the_user_pay_the_bound() {
     assert_eq!(rewards.accumulated_penalty().0, shortfall);
     assert_eq!(rewards.accumulated_reward().0, 0);
     assert_eq!(balance(&chain.storage, user(A).address()), FUNDS - paid);
-    assert_eq!(stake(&chain.storage), stake(&before.storage) - shortfall);
+    assert_eq!(
+        stake(&chain.storage) + decoding(),
+        stake(&before.storage) - shortfall
+    );
     let share = |value: u128| value - value / 10;
     assert_eq!(
         balance(&chain.storage, addr(OP)) - balance(&before.storage, addr(OP)),

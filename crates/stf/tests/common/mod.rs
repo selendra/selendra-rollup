@@ -46,7 +46,7 @@ use selendra_modules_api::transaction::{
 use selendra_modules_api::{
     AccountAddress, Amount, BlobSelector, BlobSelectorOutput, BlockGasInfo, ChainState,
     DispatchCall, EncodeCall, Event, GasPrice, GasUnit, Genesis, HasKernel, Hooks, Kernel,
-    KernelOperatingMode, KernelStateAccessor, MessageCodec, OperatingMode, Percent,
+    KernelOperatingMode, KernelStateAccessor, MessageCodec, ModuleInfo, OperatingMode, Percent,
     RollupBlockInfo, Runtime, SelectedBlob, SelectedRollupBlock, Spec,
 };
 use selendra_operating_mode::OperatingModeModule;
@@ -197,6 +197,14 @@ impl ChainState for TestKernel<'_> {
         self.0.block_timestamp(state).filter(|_| !missing)
     }
 
+    fn max_forced_tx_gas(
+        &self,
+        state: &mut KernelStateAccessor<'_, S>,
+    ) -> Option<<S as Spec>::Gas> {
+        let missing = MISSING.get() == Some(Fact::ForcedGas);
+        self.0.max_forced_tx_gas(state).filter(|_| !missing)
+    }
+
     fn visible_hash(&self, state: &mut KernelStateAccessor<'_, S>) -> Root {
         self.0.visible_hash(state)
     }
@@ -228,6 +236,9 @@ impl BlobSelector for TestKernel<'_> {
                 blobs: Vec::new(),
             });
         }
+        if let (Some(increase), Some(block)) = (VISIBLE_INCREASE.get(), output.blocks.first_mut()) {
+            block.info.visible_slot_number_increase = increase;
+        }
         if none {
             output.blocks.clear();
         }
@@ -235,11 +246,23 @@ impl BlobSelector for TestKernel<'_> {
     }
 }
 
+thread_local! {
+    static VISIBLE_INCREASE: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+/// Makes this thread's blocks advance the visible slot by `increase` (`Some(0)`: it lags the
+/// true slot); `None` is [`BasicKernel`]'s own, up to the true slot.
+pub fn set_visible_increase(increase: Option<u64>) {
+    VISIBLE_INCREASE.set(increase);
+}
+
 /// A fact chain-state holds that a test can make [`TestKernel`] miss.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Fact {
     ChainId,
     BlockTime,
+    /// The forced transaction's gas limit.
+    ForcedGas,
 }
 
 thread_local! {
@@ -556,8 +579,8 @@ pub fn balance(storage: &TestStorage, holder: <S as Spec>::Address) -> u128 {
         .0
 }
 
-/// The preferred sequencer's stake, plus what it owes to a burn: blob selection charges it the
-/// decoding of its blobs that way, which is not the transactions' business.
+/// The preferred sequencer's stake, plus what is still owed to a burn: blob selection charges it
+/// the decoding of its blobs that way, and the block burns it (D6).
 pub fn stake(storage: &TestStorage) -> u128 {
     let mut checkpoint = selendra_state::StateCheckpoint::new(storage.clone());
     let registry = Rt::<S>::default().sequencer_registry;
@@ -567,6 +590,84 @@ pub fn stake(storage: &TestStorage) -> u128 {
         .unwrap()
         .unwrap();
     sequencer.balance.0 + registry.owed_burn(&mut state).unwrap().0
+}
+
+/// A `Register` of `da(sequencer)` bonding `amount`.
+pub fn register_call(sequencer: u8, amount: u128) -> Call {
+    <Rt<S> as EncodeCall<SequencerRegistry<S>>>::to_decodable(
+        selendra_sequencer_registry::CallMessage::Register {
+            da_address: da(sequencer),
+            amount: Amount::new(amount),
+        },
+    )
+}
+
+/// The emergency registration blob of `da(sender)` holding `tx`.
+pub fn forced_blob(id: u8, sender: u8, tx: &FullyBakedTx) -> MockBlob {
+    blob(id, sender, borsh::to_vec(tx).unwrap())
+}
+
+/// The stake of the sequencer of `da(sequencer)`, if it is registered.
+pub fn sequencer_stake(storage: &TestStorage, sequencer: u8) -> Option<u128> {
+    let mut checkpoint = selendra_state::StateCheckpoint::new(storage.clone());
+    Rt::<S>::default()
+        .sequencer_registry
+        .sender_balance(
+            &da(sequencer),
+            &mut KernelStateAccessor::<S>::new(&mut checkpoint),
+        )
+        .unwrap()
+        .map(Amount::get)
+}
+
+pub fn owed_burn(storage: &TestStorage) -> u128 {
+    let mut checkpoint = selendra_state::StateCheckpoint::new(storage.clone());
+    Rt::<S>::default()
+        .sequencer_registry
+        .owed_burn(&mut KernelStateAccessor::<S>::new(&mut checkpoint))
+        .unwrap()
+        .0
+}
+
+/// The registry's account.
+pub fn registry_account() -> TokenHolder<S> {
+    TokenHolder::Module(*Rt::<S>::default().sequencer_registry.id())
+}
+
+/// The SEL of `holder`.
+pub fn holding(storage: &TestStorage, holder: TokenHolder<S>) -> u128 {
+    let mut checkpoint = selendra_state::StateCheckpoint::new(storage.clone());
+    Rt::<S>::default()
+        .bank
+        .balance_of(holder, &GAS_TOKEN_ID, &mut checkpoint)
+        .unwrap()
+        .0
+}
+
+/// SEL's total supply.
+pub fn supply(storage: &TestStorage) -> u128 {
+    let mut checkpoint = selendra_state::StateCheckpoint::new(storage.clone());
+    Rt::<S>::default()
+        .bank
+        .total_supply(&GAS_TOKEN_ID, &mut checkpoint)
+        .unwrap()
+        .unwrap()
+        .0
+}
+
+/// Whether `user`'s nonce 0 is used.
+pub fn marked(storage: &TestStorage, user: &User) -> bool {
+    let mut checkpoint = selendra_state::StateCheckpoint::new(storage.clone());
+    Rt::<S>::default()
+        .uniqueness
+        .check_uniqueness(
+            &user.credential_id(),
+            UniquenessData::Nonce(0),
+            &[0; 32].into(),
+            &ExecutionContext::Node,
+            &mut checkpoint,
+        )
+        .is_err()
 }
 
 /// The `0x…` account of the address `hex`.

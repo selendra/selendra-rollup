@@ -68,3 +68,50 @@ fn a_replay_with_a_missing_hint_panics() {
     hints.truncate(1);
     replay(pre_state_root, ArrayWitness::from_hints(hints));
 }
+
+/// Slot 2 of [`a_slot_with_a_forced_registration_and_a_burn_replays`]: a forced registration,
+/// and the preferred sequencer's batch, whose decoding charge the slot's block burns.
+fn forced_blobs() -> Blobs {
+    let tx = user(B).tx(register_call(7, 1_000), 0, details());
+    Blobs::batches(vec![
+        forced_blob(1, 7, &tx),
+        blob(
+            2,
+            0,
+            txs(vec![user(A).tx(transfer(addr(T), 5), 0, details())]),
+        ),
+    ])
+}
+
+#[test]
+fn a_slot_with_a_forced_registration_and_a_burn_replays() {
+    let mut chain = Chain::genesis();
+    chain.next(Blobs::default());
+    let pre_state_root = chain.root;
+    let registry_before = holding(&chain.storage, registry_account());
+    let native = chain.next(forced_blobs());
+    assert_eq!(sequencer_stake(&chain.storage, 7), Some(1_000));
+    assert_eq!(owed_burn(&chain.storage), 0);
+    // The bond came in, and the decoding charge, out of the preferred sequencer's stake, was
+    // burned from the registry's account (P8-75): the base fee's burn does not touch it.
+    let charged = BOND - sequencer_stake(&chain.storage, 0).unwrap();
+    assert!(charged > 0);
+    assert_eq!(
+        holding(&chain.storage, registry_account()),
+        registry_before + 1_000 - charged
+    );
+
+    let replayed = apply(
+        2,
+        pre_state_root,
+        TestStorage::Verifier,
+        native.witness,
+        forced_blobs(),
+    );
+    assert_eq!(
+        format!("{:?}", replayed.batch_receipts),
+        format!("{:?}", native.batch_receipts)
+    );
+    assert_eq!(replayed.state_root, native.state_root);
+    assert!(replayed.witness.is_empty());
+}

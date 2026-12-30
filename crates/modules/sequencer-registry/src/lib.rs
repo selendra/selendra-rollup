@@ -32,6 +32,11 @@
 //! (slashed stakes, decoding charges, and the escrow of a batch whose sequencer was slashed
 //! meanwhile). The account holds exactly the stakes, the escrow entries and `owed_burn`.
 //!
+//! **The burn (D6).** Each charge to `owed_burn` is queued with the true slot that made it
+//! ([`SequencerRegistry::queue_owed_burn`]), and burned at the first rollup block whose visible
+//! slot has reached that slot ([`SequencerRegistry::burn_owed`]): the preferred sequencer, which
+//! chose the visible slot, knows the burn.
+//!
 //! **One key, one registration (plan D7).** The registry is keyed by DA address alone: it relies
 //! on no rollup-address or credential uniqueness (one rollup address may own several DA
 //! registrations, as upstream). With the DA-address binding above, a DA address is registered
@@ -52,6 +57,7 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
+mod burn;
 mod call;
 mod capabilities;
 mod error;
@@ -67,7 +73,7 @@ pub use error::{AddToStakeError, NotAllowed, SequencerRegistryError};
 pub use event::Event;
 pub use genesis::SequencerRegistryConfig;
 use selendra_bank::{Bank, Coins, DerivedHolder, GAS_TOKEN_ID, TokenHolder};
-use selendra_interface::common::VisibleSlotNumber;
+use selendra_interface::common::{SlotNumber, VisibleSlotNumber};
 use selendra_interface::da::DaSpec;
 use selendra_modules_api::{
     Amount, ConsensusType, Context, GenesisState, Module, ModuleId, ModuleInfo, Spec, TxState,
@@ -194,12 +200,26 @@ pub struct SequencerRegistry<S: Spec> {
     /// ([`charge_stake_to_owed_burn`](SequencerRegistry::charge_stake_to_owed_burn)) and the
     /// escrow of batches whose sequencer was no longer registered when they ended
     /// ([`absorb_unregistered_escrow`](SequencerRegistry::absorb_unregistered_escrow)). Missing
-    /// is zero. Kernel state; Phase 8 burns it where the preferred sequencer and the nodes agree.
+    /// is zero. Kernel state; [`burn_owed`](SequencerRegistry::burn_owed) burns it.
     #[state(item = 4)]
     owed_burn: KernelStateValue<Amount>,
     /// The DA addresses that were slashed: none registers again. Kernel state.
     #[state(item = 5)]
     slashed: KernelStateMap<DaAddress<S>, ()>,
+    /// The queue of what is to burn, oldest first: the true slot of each charge and its sum for
+    /// that slot, at the indices from `burn_queue_head` up to `burn_queue_tail`. Kernel state.
+    #[state(item = 6)]
+    burn_queue: KernelStateMap<u64, (SlotNumber, Amount)>,
+    /// The index of the oldest entry of `burn_queue`. Missing is zero.
+    #[state(item = 7)]
+    burn_queue_head: KernelStateValue<u64>,
+    /// The index one past the newest entry of `burn_queue`. Missing is zero.
+    #[state(item = 8)]
+    burn_queue_tail: KernelStateValue<u64>,
+    /// The sum of the entries of `burn_queue`: the part of `owed_burn` that is queued. Missing is
+    /// zero.
+    #[state(item = 9)]
+    queued_burn: KernelStateValue<Amount>,
 }
 
 impl<S: Spec> Module for SequencerRegistry<S> {
@@ -207,6 +227,13 @@ impl<S: Spec> Module for SequencerRegistry<S> {
     type CallMessage = CallMessage<S>;
     type Event = Event<S>;
     type Error = SequencerRegistryError;
+
+    fn forced_registration_da_address(message: &CallMessage<S>) -> Option<DaAddress<S>> {
+        match message {
+            CallMessage::Register { da_address, .. } => Some(*da_address),
+            _ => None,
+        }
+    }
 
     fn genesis(
         &mut self,

@@ -576,3 +576,57 @@ fn every_proof_is_refused_and_nothing_is_touched() {
     untouched.next_block();
     assert_eq!(runner.root(), untouched.root());
 }
+
+/// P8-53: a penalty is paid out of the bank's account, as a transaction's base fee: 10% is
+/// burned, the rest goes to the operator, or in Zk mode to the reward pool. More than the account
+/// holds is an error that moves nothing.
+#[test]
+fn a_penalty_is_paid_from_the_bank_account() {
+    let pool = ProverIncentives::<S>::default().reward_pool();
+    for (mode, recipient) in [
+        (OperatingMode::Operator, user(OP)),
+        (OperatingMode::Zk, pool),
+    ] {
+        let mut runner = runner();
+        // Puts 700 of the stake in the bank's account, as blob selection does.
+        runner.with_block_state(|rt, state| {
+            let entry = DerivedHolder::new([7; 32]);
+            rt.sequencer_registry
+                .reserve_part_of_the_stake(&da(0), amt(700), entry, state)
+                .unwrap();
+            rt.sequencer_registry
+                .retrieve_funds_from_escrow(&entry, amt(0), bank_account(), user(SEQ), state)
+                .unwrap();
+        });
+        let pay = |runner: &mut Runner, amount| {
+            runner.with_block_state(|rt, state| {
+                rt.gas_enforcer().reward_prover_from_sequencer_balance(
+                    amt(amount),
+                    &addr(SEQ),
+                    mode,
+                    state,
+                )
+            })
+        };
+        let balances = |runner: &mut Runner| {
+            [
+                bal(runner, bank_account(), None),
+                bal(runner, recipient, None),
+                bal(runner, user(SEQ), None),
+            ]
+        };
+
+        let [bank, received, sequencer] = balances(&mut runner);
+        assert_eq!(bank, 700);
+        pay(&mut runner, 200).unwrap();
+        assert_eq!(balances(&mut runner), [500, received + 180, sequencer]);
+
+        let before = snapshot(&mut runner);
+        let error = pay(&mut runner, 501).unwrap_err();
+        assert!(
+            error.downcast_ref::<FeeEnforcerError>().is_some(),
+            "{error}"
+        );
+        assert_eq!(snapshot(&mut runner), before);
+    }
+}

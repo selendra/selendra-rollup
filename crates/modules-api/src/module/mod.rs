@@ -365,6 +365,17 @@ pub trait Module: ModuleInfo + Clone {
         crate::CallTarget::Module(Self::DISCRIMINANT)
     }
 
+    /// The DA address `message` registers as a sequencer, if it is a forced registration: a call
+    /// that a sender whose DA address is not a registered sequencer's may send on the forced
+    /// path, from that very DA address, and that no batch may carry (P8-71). `None`, unless the
+    /// module says otherwise (the sequencer registry's `Register`, the way into the sequencer
+    /// set).
+    fn forced_registration_da_address(
+        _message: &Self::CallMessage,
+    ) -> Option<<<Self::Spec as Spec>::Da as DaSpec>::Address> {
+        None
+    }
+
     /// Initializes the module's state, once, when the rollup starts. Expensive work is fine
     /// here, but it must be deterministic.
     ///

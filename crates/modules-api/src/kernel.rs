@@ -122,6 +122,16 @@ pub trait ChainState {
     /// substitutes a default (no batch runs then): a time of 0 would make every price look fresh.
     fn block_timestamp(&self, state: &mut KernelStateAccessor<'_, Self::Spec>) -> Option<u64>;
 
+    /// The gas a forced registration may use in the current rollup block (the fee parameters'
+    /// `max_forced_tx_gas` at its height).
+    ///
+    /// O(1) and never panics. `None` only on corrupt state: genesis sets the parameters. The
+    /// state transition function never substitutes a default (no forced registration runs then).
+    fn max_forced_tx_gas(
+        &self,
+        state: &mut KernelStateAccessor<'_, Self::Spec>,
+    ) -> Option<<Self::Spec as Spec>::Gas>;
+
     /// The state root user space sees in the current rollup block, which the begin hooks get:
     /// the root at the start of the block's visible slot (the root after slot `visible − 1`,
     /// both namespace halves), which [`synchronize_chain`](Self::synchronize_chain) recorded.

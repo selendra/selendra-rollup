@@ -8,8 +8,9 @@
 //!    selects the slot's rollup blocks and their blobs;
 //! 2. for each rollup block: the kernel begins it, the versions are read again, the per-block
 //!    cache is cleared, then (natively) the runtime's finalize hook runs for the *parent* block,
-//!    the begin hooks run, the operating mode is read, the block's blobs run, the end hooks run,
-//!    and the kernel ends the block. A slot with no block runs no hook;
+//!    what is owed to a burn at slots the visible slot has reached is burned (D6), the begin
+//!    hooks run, the operating mode is read, the block's blobs run, the end hooks run, and the
+//!    kernel ends the block. A slot with no block runs no hook;
 //! 3. the slot's state update is computed (one state root per DA slot) and, in a replay of a
 //!    witness (the zk guest), the witness is checked to be used up.
 //!
@@ -21,7 +22,14 @@
 //! run and settled, and its batch's escrow is returned. The block's gas, which its batches'
 //! transactions used, sets the next block's base fee.
 //!
-//! **Not yet here:** proofs and emergency registrations (S11). Those blobs are dropped.
+//! **Forced registrations** (S11a): a sender that is not a registered sequencer registers by
+//! posting its own blob; the transaction pays for itself.
+//!
+//! **Burns** (D6, S11a): what blob selection and the escrow returns charge to the registry's
+//! `owed_burn` is queued with its true slot and burned at the first block whose visible slot has
+//! reached it.
+//!
+//! **Not yet here:** proofs (S11b). Those blobs are dropped.
 //!
 //! [`init_chain`]: selendra_interface::stf::StateTransitionFunction::init_chain
 //! [`apply_slot`]: selendra_interface::stf::StateTransitionFunction::apply_slot
@@ -34,6 +42,7 @@
 )]
 
 mod batch;
+mod forced;
 mod genesis;
 mod slot;
 mod storage;

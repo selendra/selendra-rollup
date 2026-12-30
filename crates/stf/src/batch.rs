@@ -8,7 +8,9 @@
 //!    left of the escrow;
 //! 2. the context, the uniqueness check, the mark and the fee reservation, on the same meter. A
 //!    failure here reverts all of it and **penalizes** the sequencer: it pays the
-//!    pre-execution gas from the escrow;
+//!    pre-execution gas from the escrow. So does a sequencer registration
+//!    ([`DispatchCall::forced_registration_da_address`]), refused right after authentication: it
+//!    cannot succeed in a batch, and a copy of one must not mark or charge its signer (P8-71);
 //! 3. the call, on a meter built on the reservation which is charged the pre-execution gas
 //!    first. If that charge is refused the call does not run: the meter takes as much of it as
 //!    it can, which the user pays, and the sequencer is penalized the rest;
@@ -53,8 +55,8 @@ use selendra_modules_api::{
     BlockState, Context, DispatchCall, Gas, GasArray, GasMeter, IgnoredTxContents,
     MAX_SEQUENCER_EXEC_GAS_PER_TX, ModuleError, OperatingMode, PreExecWorkingSet,
     RevertedTxContents, Runtime, RuntimeEventProcessor, SequencerType, SkippedTxContents,
-    SlotGasMeter, Spec, SuccessfulTxContents, TransactionReceipt, TxEffect, TxProcessingError,
-    TypeErasedEvent, WorkingSet,
+    SlotGasMeter, Spec, SuccessfulTxContents, TransactionReceipt, TxEffect, TxOutcome,
+    TxProcessingError, TypeErasedEvent, WorkingSet,
 };
 use selendra_state::metered::{PhaseOutcome, RevertReason};
 use selendra_state::{StateCheckpoint, TxScratchpad};
@@ -103,18 +105,18 @@ enum TxResult<S: Spec> {
 }
 
 /// Why a transaction was skipped before its call.
-struct Failure {
-    tx_hash: TxHash,
-    error: TxProcessingError,
+pub(crate) struct Failure {
+    pub tx_hash: TxHash,
+    pub error: TxProcessingError,
 }
 
 /// A transaction that passed every check before its call.
-struct Checked<S: Spec, Call> {
-    tx: AuthenticatedTransactionData<S>,
-    auth_data: AuthorizationData<S>,
-    call: Call,
-    context: Context<S>,
-    reservation: GasReservation<S>,
+pub(crate) struct Checked<S: Spec, Call> {
+    pub tx: AuthenticatedTransactionData<S>,
+    pub auth_data: AuthorizationData<S>,
+    pub call: Call,
+    pub context: Context<S>,
+    pub reservation: GasReservation<S>,
 }
 
 /// Runs `batch`, whose sequencer escrowed `escrow` at blob selection, and returns the escrow
@@ -336,10 +338,7 @@ fn process_tx<S: Spec, R: Runtime<S>>(
     };
     let mut state = WorkingSet::new(scratchpad, meter);
     let result = match charged {
-        Ok(()) => runtime
-            .pre_dispatch_tx_hook(&tx, &mut state)
-            .and_then(|()| runtime.dispatch_call(call, &mut state, &context))
-            .and_then(|()| runtime.post_dispatch_tx_hook(&tx, &context, &mut state)),
+        Ok(()) => run_call(runtime, &tx, call, &context, &mut state),
         Err(error) => Err(ModuleError::from(anyhow::anyhow!(
             "the pre-execution gas: {error}"
         ))),
@@ -353,10 +352,10 @@ fn process_tx<S: Spec, R: Runtime<S>>(
     let settled = settle::<S, R>(
         runtime,
         env,
-        sequencer,
         reservation,
         &consumption,
-        penalty,
+        TipTo::Sequencer(&sequencer.rollup_address),
+        (penalty != Amount::ZERO).then_some((penalty, &sequencer.rollup_address)),
         &mut scratchpad,
     );
     let outcome = match settled {
@@ -386,18 +385,7 @@ fn process_tx<S: Spec, R: Runtime<S>>(
         let error = TxProcessingError::OutOfGas(refused);
         (skipped(tx_hash, pre_exec_gas, error), pre_exec_gas)
     } else {
-        let effect = match finalized.outcome {
-            PhaseOutcome::Committed => TxEffect::<S>::Successful(SuccessfulTxContents { gas_used }),
-            PhaseOutcome::Reverted(reason) => TxEffect::<S>::Reverted(RevertedTxContents {
-                gas_used,
-                reason: match reason {
-                    RevertReason::Module(error) => error,
-                    RevertReason::Poisoned(failure) => {
-                        ModuleError::from(anyhow::anyhow!("{failure}"))
-                    }
-                },
-            }),
-        };
+        let effect = effect(finalized.outcome, gas_used);
         let events = stored_events::<S, R>(finalized.events, tx_hash);
         (receipt(tx_hash, events, effect), gas_used)
     };
@@ -410,36 +398,54 @@ fn process_tx<S: Spec, R: Runtime<S>>(
     (result, scratchpad.commit())
 }
 
-/// Settles a transaction's reservation on its scratchpad and takes `penalty` (zero: none) from
-/// the escrow. On an error (D8) the caller drops the scratchpad.
-fn settle<S: Spec, R: Runtime<S>>(
+/// Runs the call of a transaction between its hooks.
+pub(crate) fn run_call<S: Spec, R: Runtime<S>>(
+    runtime: &mut R,
+    tx: &AuthenticatedTransactionData<S>,
+    call: <R as DispatchCall>::Decodable,
+    context: &Context<S>,
+    state: &mut WorkingSet<S>,
+) -> Result<(), ModuleError> {
+    runtime
+        .pre_dispatch_tx_hook(tx, state)
+        .and_then(|()| runtime.dispatch_call(call, state, context))
+        .and_then(|()| runtime.post_dispatch_tx_hook(tx, context, state))
+}
+
+/// What the receipt says of a call that ran.
+pub(crate) fn effect<S: Spec>(outcome: TxOutcome<S, ModuleError>, gas_used: S::Gas) -> TxEffect<S> {
+    match outcome {
+        PhaseOutcome::Committed => TxEffect::<S>::Successful(SuccessfulTxContents { gas_used }),
+        PhaseOutcome::Reverted(reason) => TxEffect::<S>::Reverted(RevertedTxContents {
+            gas_used,
+            reason: match reason {
+                RevertReason::Module(error) => error,
+                RevertReason::Poisoned(failure) => ModuleError::from(anyhow::anyhow!("{failure}")),
+            },
+        }),
+    }
+}
+
+/// Settles a transaction's reservation on its scratchpad and takes `penalty` (an amount from the
+/// batch's escrow, and the sequencer's rollup address). On an error (D8) the caller drops the
+/// scratchpad.
+pub(crate) fn settle<S: Spec, R: Runtime<S>>(
     runtime: &mut R,
     env: &BlockEnv<S>,
-    sequencer: &Sequencer<S>,
     reservation: GasReservation<S>,
     consumption: &TransactionConsumption<S::Gas>,
-    penalty: Amount,
+    tip_to: TipTo<'_, S>,
+    penalty: Option<(Amount, &S::Address)>,
     scratchpad: &mut TxScratchpad<S::Storage>,
 ) -> Result<SettleOutcome, String> {
     let outcome = runtime
         .gas_enforcer()
-        .settle(
-            reservation,
-            consumption,
-            TipTo::Sequencer(&sequencer.rollup_address),
-            env.mode,
-            scratchpad,
-        )
+        .settle(reservation, consumption, tip_to, env.mode, scratchpad)
         .map_err(|error| error.to_string())?;
-    if penalty != Amount::ZERO {
+    if let Some((penalty, payer)) = penalty {
         runtime
             .gas_enforcer()
-            .reward_prover_from_sequencer_balance(
-                penalty,
-                &sequencer.rollup_address,
-                env.mode,
-                scratchpad,
-            )
+            .reward_prover_from_sequencer_balance(penalty, payer, env.mode, scratchpad)
             .map_err(|error| error.to_string())?;
     }
     // P8-09: a refused unmetered write leaves the settlement incomplete.
@@ -473,11 +479,14 @@ fn check_tx<S: Spec, R: Runtime<S>>(
             error: TxProcessingError::OutOfGas(error),
         },
     })?;
-    let failed = |error: TxProcessingError| Failure {
-        tx_hash: *auth_data.tx_hash(),
-        error,
-    };
-
+    if R::forced_registration_da_address(&call).is_some() {
+        return Err(Failure {
+            tx_hash: *auth_data.tx_hash(),
+            error: TxProcessingError::RegistrationInBatch(
+                "a new sequencer posts its registration in a blob of its own".to_owned(),
+            ),
+        });
+    }
     let context = runtime
         .transaction_authorizer()
         .resolve_context(
@@ -490,14 +499,50 @@ fn check_tx<S: Spec, R: Runtime<S>>(
             sequencer.sequencer_type,
             chain.block_timestamp,
         )
-        .map_err(|error| failed(TxProcessingError::CannotResolveContext(error.to_string())))?;
+        .map_err(|error| Failure {
+            tx_hash: *auth_data.tx_hash(),
+            error: TxProcessingError::CannotResolveContext(error.to_string()),
+        })?;
+    reserve(
+        runtime,
+        env,
+        &sequencer.da_address,
+        AuthenticationOutput {
+            tx,
+            auth_data,
+            call,
+        },
+        context,
+        pre_exec,
+    )
+}
+
+/// The uniqueness check and mark, and the fee reservation, of an authenticated transaction, on
+/// the pre-execution state. The caller reverts their writes if one fails.
+pub(crate) fn reserve<S: Spec, R: Runtime<S>>(
+    runtime: &mut R,
+    env: &BlockEnv<S>,
+    sequencer: &<S::Da as DaSpec>::Address,
+    authenticated: AuthenticationOutput<S, <R as DispatchCall>::Decodable>,
+    context: Context<S>,
+    pre_exec: &mut PreExecWorkingSet<S>,
+) -> Result<Checked<S, <R as DispatchCall>::Decodable>, Failure> {
+    let AuthenticationOutput {
+        tx,
+        auth_data,
+        call,
+    } = authenticated;
+    let failed = |error: TxProcessingError| Failure {
+        tx_hash: *auth_data.tx_hash(),
+        error,
+    };
     runtime
         .transaction_authorizer()
         .check_uniqueness(&auth_data, &context, &env.execution_context, pre_exec)
         .map_err(|error| failed(TxProcessingError::CheckUniquenessFailed(error.to_string())))?;
     runtime
         .transaction_authorizer()
-        .mark_tx_attempted(&auth_data, &sequencer.da_address, pre_exec)
+        .mark_tx_attempted(&auth_data, sequencer, pre_exec)
         .map_err(|error| failed(TxProcessingError::MarkTxAttemptedFailed(error.to_string())))?;
     let reservation = runtime
         .gas_enforcer()
@@ -513,7 +558,7 @@ fn check_tx<S: Spec, R: Runtime<S>>(
     })
 }
 
-fn receipt<S: Spec>(
+pub(crate) fn receipt<S: Spec>(
     tx_hash: TxHash,
     events: Vec<StoredEvent>,
     effect: TxEffect<S>,
@@ -527,7 +572,7 @@ fn receipt<S: Spec>(
     }
 }
 
-fn skipped<S: Spec>(
+pub(crate) fn skipped<S: Spec>(
     tx_hash: TxHash,
     gas_used: S::Gas,
     error: TxProcessingError,
@@ -541,7 +586,7 @@ fn skipped<S: Spec>(
 
 /// A call's committed events as the ledger stores them: the key and the borsh encoding of the
 /// runtime's event. Events are kept natively only; in the zk guest there are none.
-fn stored_events<S: Spec, R: Runtime<S>>(
+pub(crate) fn stored_events<S: Spec, R: Runtime<S>>(
     events: Vec<TypeErasedEvent>,
     tx_hash: TxHash,
 ) -> Vec<StoredEvent> {

@@ -5,7 +5,12 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use selendra_interface::da::DaSpec;
 use serde::{Deserialize, Serialize};
 
-use crate::{Amount, ConsensusType, InfallibleKernelStateReader, Spec};
+use selendra_state::VersionReader;
+
+use crate::{
+    Amount, ConsensusType, InfallibleKernelStateAccessor, InfallibleKernelStateReader,
+    InfallibleStateAccessor, PrivilegedKernelAccessor, Spec,
+};
 
 /// A sequencer allowed to sequence: its rollup address and staked balance.
 ///
@@ -52,7 +57,8 @@ impl<S: Spec, T: SequencerAuthorization<S> + ?Sized> SequencerAuthorization<S> f
     }
 }
 
-/// The sequencer's remuneration: which sequencer is preferred.
+/// The sequencer's remuneration: which sequencer is preferred, and the burn of what
+/// sequencers were charged.
 ///
 /// This trait pays nothing (upstream's `reward_sequencer_or_refund` is removed: Selendra's
 /// settlement already pays the tip). Where a transaction's tip goes: for a registered
@@ -64,8 +70,31 @@ impl<S: Spec, T: SequencerAuthorization<S> + ?Sized> SequencerAuthorization<S> f
 /// Coupled with the [`GasEnforcer`](super::GasEnforcer) and the blob selector (Phase 8): they
 /// move the same funds.
 ///
-/// It reads Kernel state (the sequencer registry's) and writes nothing.
+/// Its burn methods write (D6): what blob selection and the escrow returns owe to a burn is
+/// queued with the true slot that charged it, and burned at the first rollup block whose visible
+/// slot has reached that slot. The state transition function drops neither error on the floor: a
+/// failed call leaves what is owed for later.
 pub trait SequencerRemuneration<S: Spec> {
+    /// Queues, at the current true slot, what was charged since the last call. The state
+    /// transition function calls it before each block's burn and at the end of each DA slot.
+    ///
+    /// # Errors
+    /// A bug or corrupt state (D8); nothing was written.
+    fn queue_owed_burn<A: InfallibleKernelStateAccessor + PrivilegedKernelAccessor>(
+        &mut self,
+        state: &mut A,
+    ) -> anyhow::Result<()>;
+
+    /// Burns what was queued at slots the current block's visible slot has reached. The state
+    /// transition function calls it at the start of each rollup block, before the begin hooks.
+    ///
+    /// # Errors
+    /// A bug or corrupt state (D8); nothing was burned or written.
+    fn burn_owed<A: InfallibleStateAccessor + InfallibleKernelStateAccessor + VersionReader>(
+        &mut self,
+        state: &mut A,
+    ) -> anyhow::Result<()>;
+
     /// The preferred sequencer, if there is one.
     fn preferred_sequencer(
         &self,
@@ -74,6 +103,20 @@ pub trait SequencerRemuneration<S: Spec> {
 }
 
 impl<S: Spec, T: SequencerRemuneration<S> + ?Sized> SequencerRemuneration<S> for &mut T {
+    fn queue_owed_burn<A: InfallibleKernelStateAccessor + PrivilegedKernelAccessor>(
+        &mut self,
+        state: &mut A,
+    ) -> anyhow::Result<()> {
+        (**self).queue_owed_burn(state)
+    }
+
+    fn burn_owed<A: InfallibleStateAccessor + InfallibleKernelStateAccessor + VersionReader>(
+        &mut self,
+        state: &mut A,
+    ) -> anyhow::Result<()> {
+        (**self).burn_owed(state)
+    }
+
     fn preferred_sequencer(
         &self,
         state: &mut impl InfallibleKernelStateReader,

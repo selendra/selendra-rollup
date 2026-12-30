@@ -99,6 +99,12 @@ impl<S: Spec> ChainState for ChainStateModule<S> {
         ChainInfo::block_timestamp(self, state)
     }
 
+    fn max_forced_tx_gas(&self, state: &mut KernelStateAccessor<'_, S>) -> Option<S::Gas> {
+        let Ok(height) = self.rollup_height.get(state);
+        let params = self.fee_params.params_at(height?, state).ok()?;
+        Some(params.max_forced_tx_gas())
+    }
+
     fn visible_hash(
         &self,
         state: &mut KernelStateAccessor<'_, S>,

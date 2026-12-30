@@ -43,6 +43,13 @@ thread_local! {
     static SEEN: RefCell<Vec<Seen>> = const { RefCell::new(Vec::new()) };
     static OVERSIZED_WRITE: Cell<bool> = const { Cell::new(false) };
     static CONTEXTS: RefCell<Vec<(u64, u64)>> = const { RefCell::new(Vec::new()) };
+    static FORCED_RECORD: Cell<Option<u8>> = const { Cell::new(None) };
+}
+
+/// Makes this thread's [`ProbeCall::Record`] a forced registration of `da(sender)` (`None`: an
+/// ordinary call), so that one transaction can run on the forced path and in a batch.
+pub fn set_forced_record(sender: Option<u8>) {
+    FORCED_RECORD.set(sender);
 }
 
 /// Takes what this thread's [`ProbeCall::Record`] calls saw: the block time and the priority fee's
@@ -125,6 +132,14 @@ where
     type CallMessage = ProbeCall;
     type Event = NotInstantiable;
     type Error = anyhow::Error;
+
+    fn forced_registration_da_address(message: &ProbeCall) -> Option<<S::Da as DaSpec>::Address> {
+        let sender = FORCED_RECORD.get()?;
+        if *message != ProbeCall::Record {
+            return None;
+        }
+        borsh::from_slice(&[sender; 32]).ok()
+    }
 
     fn genesis(
         &mut self,

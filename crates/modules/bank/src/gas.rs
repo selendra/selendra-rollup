@@ -70,4 +70,20 @@ impl<S: Spec> Bank<S> {
         let module_account = self.module_account();
         self.burn_coins(module_account, coins, state)
     }
+
+    /// Burns `coins` of `holder`'s for another module that holds funds in an account of its own
+    /// (the sequencer registry's owed burn): like [`burn`](Self::burn), but emits nothing, so it
+    /// runs on any accessor (a block's state). The caller must have the right to the funds.
+    ///
+    /// # Errors
+    /// No such token, `holder` has less than the amount, or a state access failed; nothing is
+    /// written then.
+    pub fn burn_from(
+        &mut self,
+        holder: TokenHolder<S>,
+        coins: Coins,
+        state: &mut impl StateAccessor,
+    ) -> Result<(), BankError> {
+        self.burn_coins(holder, coins, state)
+    }
 }
