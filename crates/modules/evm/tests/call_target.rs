@@ -13,7 +13,7 @@ use selendra_evm::{
 };
 use selendra_interface::common::{RollupHeight, SafeVec};
 use selendra_modules_api::capabilities::TransactionAuthenticator;
-use selendra_modules_api::{CallTarget, ModuleInfo};
+use selendra_modules_api::{CallTarget, DispatchCall, EncodeCall, ModuleInfo};
 use selendra_primitives::EthereumAddress;
 
 const EVM: CallTarget = CallTarget::Module(15);
@@ -110,5 +110,21 @@ fn an_rlp_call_follows_its_recipient() {
             ..P::new(kind)
         });
         assert_eq!(creation.call_target(), EVM, "{kind:?}");
+    }
+}
+
+/// The runtime's dispatch asks the EVM's `Module::call_target`, which is the message's.
+#[test]
+fn the_runtimes_target_is_the_messages() {
+    let to = eth(0x77);
+    for message in [
+        execute_message(Some(to), 0, Vec::new(), 50_000),
+        execute_message(None, 0, vec![0x60, 0x00], 100_000),
+    ] {
+        let call = <common::Rt<common::S> as EncodeCall<EvmModule>>::to_decodable(message.clone());
+        assert_eq!(
+            <common::Rt<common::S> as DispatchCall>::call_target(&call),
+            message.call_target()
+        );
     }
 }

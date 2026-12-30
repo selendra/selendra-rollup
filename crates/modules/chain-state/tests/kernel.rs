@@ -118,7 +118,7 @@ fn block_time_is_monotone_and_bounded_by_the_da_time() {
         sync(&mut runner, &header(da), root(1));
         begin(&mut runner, block(0, claimed));
         runner
-            .query(|rt, state| rt.chain_state.block_timestamp(state))
+            .query(|rt, state| ChainInfo::block_timestamp(&rt.chain_state, state))
             .unwrap()
     };
     let da = |secs: u64| i64::try_from(secs).unwrap() * 1000;
@@ -149,7 +149,7 @@ fn block_time_is_at_least_the_visible_slots_da_time() {
     let mut time = |increase, claimed| {
         begin(&mut runner, block(increase, claimed));
         runner
-            .query(|rt, state| rt.chain_state.block_timestamp(state))
+            .query(|rt, state| ChainInfo::block_timestamp(&rt.chain_state, state))
             .unwrap()
     };
     // A claim of 0: the floor, above the parent.
@@ -171,7 +171,7 @@ fn a_zero_claim_follows_the_visible_slots_da_time() {
     for visible in 1..=8 {
         sync(&mut runner, &header_at(T + 20 * (5 + visible)), root(1));
         begin(&mut runner, block(1, Some(0)));
-        let time = runner.query(|rt, state| rt.chain_state.block_timestamp(state));
+        let time = runner.query(|rt, state| ChainInfo::block_timestamp(&rt.chain_state, state));
         assert_eq!(time, Some(T + 20 * visible));
     }
 }
@@ -345,7 +345,10 @@ fn chain_info_is_the_current_blocks() {
         chain_state.base_fee_per_gas(state),
         Some(price(INITIAL_BASE_FEE))
     );
-    assert_eq!(chain_state.block_timestamp(state), Some(7));
+    assert_eq!(ChainInfo::block_timestamp(chain_state, state), Some(7));
+    // The kernel's methods give the same.
+    assert_eq!(ChainState::block_timestamp(chain_state, state), Some(7));
+    assert_eq!(ChainState::chain_id(chain_state, state), Some(CHAIN_ID));
     chain_state.synchronize_chain(&header_at(9), &root(1), state);
     chain_state.begin_rollup_block(&block(0, Some(8)), state);
     chain_state.end_rollup_block(&gas(100_000_000_000), state);
@@ -354,7 +357,7 @@ fn chain_info_is_the_current_blocks() {
     let current = *block_gas(state).unwrap().base_fee_per_gas();
     assert_ne!(current, price(INITIAL_BASE_FEE));
     assert_eq!(chain_state.base_fee_per_gas(state), Some(current));
-    assert_eq!(chain_state.block_timestamp(state), Some(8));
+    assert_eq!(ChainInfo::block_timestamp(chain_state, state), Some(8));
 }
 
 /// On state genesis never wrote, everything has its documented answer.
@@ -373,7 +376,9 @@ fn empty_state() {
     assert_eq!(chain_state.inner_code_commitment(state), None);
     assert_eq!(chain_state.outer_code_commitment(state), None);
     assert_eq!(chain_state.base_fee_per_gas(state), None);
-    assert_eq!(chain_state.block_timestamp(state), None);
+    assert_eq!(ChainInfo::block_timestamp(chain_state, state), None);
+    assert_eq!(ChainState::block_timestamp(chain_state, state), None);
+    assert_eq!(ChainState::chain_id(chain_state, state), None);
     assert_eq!(chain_state.visible_hash(state), zero_root());
     chain_state.end_rollup_block(&gas(1), state);
     assert_eq!(block_gas(state), None);

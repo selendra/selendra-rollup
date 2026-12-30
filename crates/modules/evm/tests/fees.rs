@@ -42,6 +42,8 @@ use selendra_evm::{
     MAX_CALL_DATA_BYTES, MAX_EVM_TX_GAS, evm_gas_charge, executed_event_reserve, max_leaves_len,
     pending_cost, priority_fee_bips,
 };
+#[cfg(feature = "native")]
+use selendra_evm::{OwnedSelendraTransaction, TxPosition};
 use selendra_fee_params::{FeeParamsConfig, FeeParamsModule};
 use selendra_fee_sponsor::{
     CallMessage as SponsorCall, FeeSponsor, FeeSponsorError, PayeeRule, Terms, TxPolicy,
@@ -1391,7 +1393,7 @@ fn word_value(word: selendra_evm::Word) -> u128 {
 /// - base 7, EIP-1559 max 100, priority 3: `7 + min(3, 93)` = 10 (the tip converts to 4,285 bips,
 ///   which the settlement turns into `⌊gas_value × 4,285 / 10,000⌋`, at most `3 × gas_used`).
 ///
-/// For an `Execute` it is the base fee.
+/// For an `Execute` it is the base fee plus its transaction's tip per gas (Phase 8 S10).
 ///
 /// **Fails on the old code** (base 7 gave 9).
 #[test]
@@ -1425,7 +1427,7 @@ fn gasprice_is_the_effective_price_for_rlp_and_the_base_fee_for_execute() {
         );
     }
 
-    // An `Execute` sees the base fee, whatever tip its transaction offers.
+    // An `Execute` sees base 8 plus the 50% tip its transaction offers.
     let mut runner = runner();
     let message = execute_message(Some(eth(VALUES_AT)), 0, Vec::new(), 400_000);
     let details = TxDetails {
@@ -1442,8 +1444,43 @@ fn gasprice_is_the_effective_price_for_rlp_and_the_base_fee_for_execute() {
     )
     .unwrap();
     assert!(result.call.is_committed(), "{:?}", result.call.outcome);
-    assert_eq!(word_value(storage_slot(&mut runner, eth(VALUES_AT), 4)), 8);
+    assert_eq!(word_value(storage_slot(&mut runner, eth(VALUES_AT), 4)), 12);
     assert_eq!(word_value(storage_slot(&mut runner, eth(VALUES_AT), 3)), 8);
+}
+
+/// P8-64: an `Execute`'s recorded `effectiveGasPrice` is the price its call saw, the base fee
+/// plus the tip; the `0x53` leaf keeps the base fee.
+#[cfg(feature = "native")]
+#[test]
+fn an_executes_record_holds_the_price_with_the_tip() {
+    let mut runner = runner();
+    let message = execute_message(Some(eth(VALUES_AT)), 0, Vec::new(), 400_000);
+    let details = TxDetails {
+        max_priority_fee_bips: PriorityFeeBips(5_000),
+        ..native_details(4_000_000, 400_000, None)
+    };
+    let result = run_execute(
+        &mut runner,
+        key_address(1),
+        Credential::Secp256k1(key(1)),
+        0,
+        &message,
+        details,
+    )
+    .unwrap();
+    assert!(result.call.is_committed(), "{:?}", result.call.outcome);
+    let position = TxPosition {
+        block: runner.height().get(),
+        index: 0,
+    };
+    runner.next_block();
+
+    let tx = runner
+        .query_accessory(|rt, state| rt.evm.transaction_at(position, state))
+        .unwrap();
+    assert_eq!(tx.record.effective_gas_price, 12);
+    let leaf = OwnedSelendraTransaction::decode(&tx.tx).unwrap();
+    assert_eq!(leaf.gas_price, 8);
 }
 
 // -------------------------------------------------------------------------------------------

@@ -108,6 +108,20 @@ pub trait ChainState {
         state: &mut KernelStateAccessor<'_, Self::Spec>,
     );
 
+    /// The chain ID, which authentication is bound to (D9: the one in chain-state's genesis).
+    ///
+    /// O(1) and never panics. `None` only on corrupt state: genesis sets it. The state
+    /// transition function never substitutes a default (no batch runs then).
+    fn chain_id(&self, state: &mut KernelStateAccessor<'_, Self::Spec>) -> Option<u64>;
+
+    /// The time of the current rollup block, in seconds since the Unix epoch
+    /// ([`begin_rollup_block`](Self::begin_rollup_block) sets it): what
+    /// [`Context::block_timestamp`](crate::Context::block_timestamp) gets.
+    ///
+    /// O(1) and never panics. `None` only on corrupt state. The state transition function never
+    /// substitutes a default (no batch runs then): a time of 0 would make every price look fresh.
+    fn block_timestamp(&self, state: &mut KernelStateAccessor<'_, Self::Spec>) -> Option<u64>;
+
     /// The state root user space sees in the current rollup block, which the begin hooks get:
     /// the root at the start of the block's visible slot (the root after slot `visible − 1`,
     /// both namespace halves), which [`synchronize_chain`](Self::synchronize_chain) recorded.

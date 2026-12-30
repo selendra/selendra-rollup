@@ -18,7 +18,7 @@ use selendra_state::metered::PricedByEvmGas;
 
 use crate::db::{EvmDb, EvmDbError};
 use crate::executor::{self, Run, RunError, Tx};
-use crate::fees::effective_gas_price;
+use crate::fees::{effective_gas_price, tip_per_gas};
 use crate::gas::{
     RlpLimit, affordable_evm_gas, evm_gas_charge, largest_fitting, log_storage_gas, max_leaves_len,
     pending_cost, rlp_effective_gas_limit, rlp_target_total,
@@ -395,11 +395,11 @@ impl<S: Spec, C: ChainInfo<S>> Evm<S, C> {
             });
         }
 
-        // 5. The EVM gas price (`GASPRICE`). An `Execute` sees the base fee (it cannot see the
-        // transaction's tip: Phase 8 passes it through the context); an `Rlp` call sees Ethereum's
-        // effective price of its fee fields, and must offer at least the base fee. A validation
-        // failure runs no EVM work, so every native unit is already billed: it pays the larger of
-        // the meter's total and `min(effective, 21,000) × ratio`.
+        // 5. The EVM gas price (`GASPRICE`). An `Execute` sees the base fee plus its transaction's
+        // tip per gas (from the context); an `Rlp` call sees Ethereum's effective price of its fee
+        // fields, and must offer at least the base fee. A validation failure runs no EVM work, so
+        // every native unit is already billed: it pays the larger of the meter's total and
+        // `min(effective, 21,000) × ratio`.
         let Some(evm_price) = evm_price else {
             return Err(self.validation_failure(
                 effective,
@@ -409,7 +409,14 @@ impl<S: Spec, C: ChainInfo<S>> Evm<S, C> {
             ));
         };
         let tx_gas_price = match &origin {
-            Origin::Execute => u128::from(evm_price),
+            // The tip of a `u64` price and `u64` basis points fits a `u128` with room for the
+            // price itself, so no max fee (`u128::MAX`) caps it and the fallback cannot happen.
+            Origin::Execute => effective_gas_price(
+                evm_price,
+                u128::MAX,
+                tip_per_gas(evm_price, context.max_priority_fee_bips()),
+            )
+            .unwrap_or_else(|| u128::from(evm_price)),
             Origin::Signed {
                 max_fee_per_gas,
                 max_priority_fee_per_gas,
@@ -512,6 +519,7 @@ impl<S: Spec, C: ChainInfo<S>> Evm<S, C> {
                 gas_used,
                 effective,
                 evm_price,
+                tx_gas_price,
                 receipt_type,
                 pending: &pending,
                 leaf,
@@ -561,6 +569,7 @@ impl<S: Spec, C: ChainInfo<S>> Evm<S, C> {
             gas_used,
             effective,
             evm_price,
+            tx_gas_price,
             receipt_type,
             pending,
             mut leaf,
@@ -618,6 +627,7 @@ impl<S: Spec, C: ChainInfo<S>> Evm<S, C> {
             let entry = PendingTxEntry {
                 tx_len: u64::try_from(tx_leaf.len()).map_err(|_| overflow())?,
                 receipt_len: u64::try_from(receipt.len()).map_err(|_| overflow())?,
+                gas_price: tx_gas_price,
             };
             receipt_len = entry.receipt_len;
             let index = pending.count;
@@ -698,6 +708,7 @@ struct Finish<'a> {
     gas_used: u64,
     effective: u64,
     evm_price: u64,
+    tx_gas_price: u128,
     receipt_type: Option<u8>,
     pending: &'a PendingBlock,
     leaf: Leaf<'a>,

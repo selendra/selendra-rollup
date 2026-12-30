@@ -2,6 +2,7 @@
 
 mod common;
 
+use common::probe::ProbeCall;
 use common::*;
 use selendra_state::test_storage::TestStorage;
 use selendra_state::{ArrayWitness, Witness};
@@ -15,8 +16,14 @@ fn native_slot() -> (Root, ArrayWitness, Root) {
     (pre_state_root, output.witness, output.state_root)
 }
 
+/// A batch with a successful, a failing and a junk transaction, and a slot's second block.
 fn slot_blobs() -> Blobs {
-    Blobs::batches(vec![blob(1, 0, batch(1)), blob(2, SECOND_BLOCK, batch(1))])
+    let mut list = vec![
+        user(A).tx(transfer(addr(T), 5), 0, details()),
+        user(B).tx(probe_call(ProbeCall::Fail), 0, details()),
+    ];
+    list.extend(borsh::from_slice::<Vec<_>>(&batch(1)).unwrap());
+    Blobs::batches(vec![blob(1, 0, txs(list)), blob(2, SECOND_BLOCK, batch(1))])
 }
 
 fn replay(pre_state_root: Root, witness: ArrayWitness) -> Output {
@@ -39,6 +46,7 @@ fn a_replay_computes_the_same_root_and_consumes_the_witness() {
     let (pre_state_root, witness, root) = native_slot();
     assert!(!witness.is_empty());
     let output = replay(pre_state_root, witness);
+    assert_eq!(output.batch_receipts[0].tx_receipts.len(), 3);
     assert_eq!(output.state_root, root);
     assert!(output.witness.is_empty());
 }

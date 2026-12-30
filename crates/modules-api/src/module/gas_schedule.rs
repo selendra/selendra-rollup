@@ -53,6 +53,9 @@ pub struct GasSchedule<G> {
     pub event_base: G,
     /// Cost per byte of an emitted event (its key and its borsh encoding).
     pub event_per_byte: G,
+    /// Fixed cost of settling one transaction (Phase 8 D7): `settle` is unmetered, so the state
+    /// transition function charges this to every transaction's pre-execution meter, up front.
+    pub settlement: G,
 }
 
 impl<G> GasSchedule<G> {
@@ -86,7 +89,10 @@ const fn gas(dimensions: [u64; GAS_DIMENSIONS]) -> GasUnit<GAS_DIMENSIONS> {
 ///   transaction, not provable state);
 /// - encoding like decoding (`BORSH_PER_BYTE_READ`);
 /// - a public-key decode (a curve point decompression) at half a signature verification;
-/// - an event like an accessory write.
+/// - an event like an accessory write;
+/// - a settlement as about 12 reads and 8 writes of ~64-byte values (a sponsored SEL
+///   settlement's), each about 65 at the placeholders above (`access` + `read` or `write`, plus
+///   the value's bytes): `12·65 + 8·65 = 1,300` per dimension.
 pub const SELENDRA_GAS_SCHEDULE: GasSchedule<GasUnit<GAS_DIMENSIONS>> = GasSchedule {
     state: StateAccessCosts {
         access: gas([1, 1]),
@@ -112,6 +118,7 @@ pub const SELENDRA_GAS_SCHEDULE: GasSchedule<GasUnit<GAS_DIMENSIONS>> = GasSched
     sig_per_byte: SchemeCosts::uniform(gas([1, 1])),
     event_base: gas([1, 1]),
     event_per_byte: gas([1, 1]),
+    settlement: gas([1_300, 1_300]),
 };
 
 #[cfg(test)]
@@ -149,6 +156,7 @@ mod tests {
             s.sig_per_byte.secp256k1,
             s.event_base,
             s.event_per_byte,
+            s.settlement,
         ] {
             assert!(
                 GasUnit::ZEROED.dim_is_less_than(cost),
@@ -159,5 +167,6 @@ mod tests {
         assert_eq!(state.hash_update, GasUnit::from([30, 30]));
         assert_eq!(state.hash_per_byte, GasUnit::from([10, 10]));
         assert_eq!(s.sig_verify.ed25519, GasUnit::from([100, 100]));
+        assert_eq!(s.settlement, GasUnit::from([1_300, 1_300]));
     }
 }

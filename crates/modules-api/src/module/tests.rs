@@ -493,6 +493,13 @@ impl<S: Spec> DispatchCall for TestRuntime<S> {
             TestRuntimeCall::Counter(_) => self.counter.id(),
         }
     }
+
+    fn call_target(call: &TestRuntimeCall) -> CallTarget {
+        match call {
+            TestRuntimeCall::Hooked(message) => <Hooked<S> as Module>::call_target(message),
+            TestRuntimeCall::Counter(message) => <Counter<S> as Module>::call_target(message),
+        }
+    }
 }
 
 impl<S: Spec> EncodeCall<Counter<S>> for TestRuntime<S> {

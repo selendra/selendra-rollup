@@ -183,8 +183,8 @@ pub struct EvmTxRecord {
     /// The EVM gas the transaction used: its receipt's cumulative gas less the previous one's.
     pub gas_used: u64,
     /// The price the transaction paid per gas: Ethereum's effective gas price for an `Rlp` call,
-    /// the Selendra transaction's `gas_price` for an `Execute`. The SEL actually charged is not
-    /// recorded.
+    /// the call's `GASPRICE` (base fee plus tip, not the leaf's `gas_price`) for an `Execute`. The
+    /// SEL actually charged is not recorded.
     pub effective_gas_price: u128,
     /// The index, in the block, of the transaction's first log.
     pub log_index_start: u64,

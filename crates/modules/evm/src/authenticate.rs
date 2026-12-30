@@ -26,10 +26,12 @@
 //!   against the max fee, the product `gas_limit × max_fee_per_gas`, the EVM gas charge, and last
 //!   the gas limit against the authentication's own gas
 //!   ([`RlpTxError::GasLimitBelowAuthenticationGas`]): `gas_limit × EVM_GAS_RATIO[d]` must be at
-//!   least [`authentication_gas`] (stage 1, R2, R4 and R5, computed statically from the envelope's
+//!   least [`authentication_gas`] plus the schedule's `settlement` (stage 1, R2, R4 and R5, computed statically from the envelope's
 //!   length, `n`, `m` and the schedule: a static check like Ethereum's intrinsic-gas check, which
 //!   the sequencer can run). It is refused here, so a refused transaction is not charged R4 and R5.
-//!   With it the pre-execution charge to the transaction's meter can always be paid in gas;
+//!   It guarantees that the sender pays for authentication and settlement. The authorizer's
+//!   metered checks may exceed a limit set at that bound; then the sequencer pays only the
+//!   shortfall;
 //! - **R4, signing hash**: `m` is the length of the signing payload (alloy's
 //!   `payload_len_for_signature`, no encoding before the charge): `encode_per_byte·m +
 //!   hash_update`, then `hash_per_byte·m`; then the signing hash;
@@ -176,7 +178,8 @@ pub enum RlpTxError {
         gas_limit: u64,
     },
     /// The gas limit, at [`EVM_GAS_RATIO`], is below the gas the transaction's own
-    /// authentication uses ([`authentication_gas`]): it could never pay for it. A static check,
+    /// authentication uses ([`authentication_gas`]) plus the settlement charge: it could never
+    /// pay for it. A static check,
     /// like Ethereum's intrinsic-gas check: the sequencer can run it from the bytes.
     #[error(
         "the gas limit {gas_limit} is below the gas the authentication needs, {needed:?} per \
@@ -185,7 +188,8 @@ pub enum RlpTxError {
     GasLimitBelowAuthenticationGas {
         /// The signed gas limit.
         gas_limit: u64,
-        /// [`authentication_gas`] for this transaction, per gas dimension.
+        /// [`authentication_gas`] for this transaction plus the settlement charge, per gas
+        /// dimension.
         needed: [u64; selendra_modules_api::GAS_DIMENSIONS],
     },
 }
@@ -229,13 +233,15 @@ pub fn authentication_gas<S: Spec>(n: u64, m: u64) -> Option<S::Gas> {
 
 /// The end of R3: the gas limit, at the EVM gas ratio, must cover the authentication's own gas
 /// ([`authentication_gas`], from `n`, `m` and the schedule: constant work, uncharged, so a refused
-/// transaction is not charged R4 and R5). Else [`RlpTxError::GasLimitBelowAuthenticationGas`].
+/// transaction is not charged R4 and R5) and the settlement charge (Phase 8 D7). Else
+/// [`RlpTxError::GasLimitBelowAuthenticationGas`].
 fn check_covers_authentication<S: Spec>(
     checked: &Checked,
     n: u64,
     m: u64,
 ) -> Result<(), FatalError> {
     let needed: [u64; selendra_modules_api::GAS_DIMENSIONS] = authentication_gas::<S>(n, m)
+        .and_then(|gas| gas.checked_combine(S::GAS_SCHEDULE.settlement))
         .unwrap_or(<S::Gas as GasArray>::MAX)
         .into();
     if checked

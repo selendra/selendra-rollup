@@ -417,7 +417,7 @@ def build(fmt):
     com = commitment(1, SCHEMA_1)
     call = call_data(b"selendra")
     uniq = uniqueness(0, 5)
-    det = details(fmt, 100, 1_000_000, (10_000, 20_000), 1)
+    det = details(fmt, 100, 1_000_000, (100_000, 200_000), 1)
     pay = u8(0) + call + uniq + det + pk + option(None) + com
     ph = hashlib.sha256(pay).digest()
     sb = signing_bytes(ph)
@@ -498,7 +498,7 @@ def build(fmt):
     com = commitment(2, SCHEMA_2)
     call = call_ping(7)
     uniq = uniqueness(0, 0)
-    det = details(fmt, 1, 1, (1, 2), 2, token, sponsor)
+    det = details(fmt, 1, 1, (100_000, 200_000), 2, token, sponsor)
     pay = u8(1) + call + uniq + det + caddr + option(None) + com
     ph = hashlib.sha256(pay).digest()
     sb = signing_bytes(ph)

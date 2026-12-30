@@ -208,10 +208,10 @@ pub mod __private {
     pub use crate::transaction::AuthenticatedTransactionData;
     // `ConsensusType` is the trait and its derive.
     pub use crate::{
-        BlockHooks, BlockState, ConsensusType, Context, DispatchCall, EncodeCall, FinalizeHook,
-        Genesis, GenesisState, MAX_EVENT_NAME_LEN, Module, ModuleDescriptor, ModuleError,
-        ModuleEvent, ModuleId, ModuleInfo, ModuleMessage, RuntimeEventProcessor, Spec, StateItem,
-        TxHooks, TxState, TypeErasedEvent, sort_values_by_modules_dependencies,
+        BlockHooks, BlockState, CallTarget, ConsensusType, Context, DispatchCall, EncodeCall,
+        FinalizeHook, Genesis, GenesisState, MAX_EVENT_NAME_LEN, Module, ModuleDescriptor,
+        ModuleError, ModuleEvent, ModuleId, ModuleInfo, ModuleMessage, RuntimeEventProcessor, Spec,
+        StateItem, TxHooks, TxState, TypeErasedEvent, sort_values_by_modules_dependencies,
     };
 
     /// Compiles only if the module `M` runs with the spec `S`: `#[derive(ModuleInfo)]` checks

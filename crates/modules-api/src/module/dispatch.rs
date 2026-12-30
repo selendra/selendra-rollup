@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::{Context, Module, Spec};
-use crate::{LayoutError, ModuleDescriptor, ModuleError, ModuleId, TxState};
+use crate::{CallTarget, LayoutError, ModuleDescriptor, ModuleError, ModuleId, TxState};
 
 /// A runtime-level message, a runtime's call or event: one module's message, tagged with that
 /// module. Implemented by the runtime's call and event types (derived; upstream used strum's
@@ -109,6 +109,9 @@ pub trait DispatchCall: Send + Sync {
 
     /// The id of the module `call` goes to.
     fn module_id(&self, call: &Self::Decodable) -> &ModuleId;
+
+    /// What `call` calls ([`Module::call_target`] of its module), for the fee reservation.
+    fn call_target(call: &Self::Decodable) -> CallTarget;
 
     /// Checks the runtime's layout at run time ([`validate_layout`](crate::validate_layout) of
     /// [`MODULES`](Self::MODULES): [`check_layout`](crate::check_layout), and the held modules'

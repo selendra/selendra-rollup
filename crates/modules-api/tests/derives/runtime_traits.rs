@@ -149,6 +149,14 @@ impl ChainState for StubKernel<'_> {
     ) {
     }
 
+    fn chain_id(&self, _state: &mut KernelStateAccessor<'_, S>) -> Option<u64> {
+        Some(1961)
+    }
+
+    fn block_timestamp(&self, _state: &mut KernelStateAccessor<'_, S>) -> Option<u64> {
+        Some(0)
+    }
+
     fn visible_hash(&self, _state: &mut KernelStateAccessor<'_, S>) -> Root {
         TestStorage::default().root()
     }

@@ -88,7 +88,7 @@ fn details() -> TxDetails<TestSpec> {
     TxDetails {
         max_priority_fee_bips: PriorityFeeBips(250),
         max_fee: Amount::new((1u128 << 100) + 7),
-        gas_limit: Some(GasUnit::from([5_000, 1 << 40])),
+        gas_limit: Some(GasUnit::from([500_000, 1 << 40])),
         fee_token: Some(TokenId::new([0x11; 32])),
         fee_sponsorship: Some(SponsorshipId::new([0x22; 32])),
         runtime_version: 1,
@@ -127,7 +127,7 @@ const SALT: &str = "898b8a52faf3f07978fb7a4aed043add96ab4678ee2c021e1abe29b0b489
 
 /// The digest of the fixture (all fields set, `Generation(7)`): known answer, equal to both
 /// independent implementations'.
-const DIGEST: &str = "110e912a76fbb24e04b99e0c47692f99a0e0436504471e7790a246694e02bcbb";
+const DIGEST: &str = "0875c244370c66f5c99c88576c3440e01af1f426a486805a9839948763ad9ef6";
 
 // -------------------------------------------------------------------------------------------
 // The type hashes and the digest
@@ -250,7 +250,7 @@ fn typed_data_json(chain_id: &str, salt: &str, message: &str) -> alloy_dyn_abi::
 #[test]
 fn digest_matches_alloy_dyn_abi_json() {
     let commitment = commitment();
-    // Every field set: `maxFee` is `2^100 + 7`, the gas limit `[5000, 2^40]`.
+    // Every field set: `maxFee` is `2^100 + 7`, the gas limit `[500000, 2^40]`.
     let typed = typed_data_json(
         "1961",
         SALT,
@@ -261,7 +261,7 @@ fn digest_matches_alloy_dyn_abi_json() {
   "uniqueness": "7",
   "maxPriorityFeeBips": "250",
   "maxFee": "1267650600228229401496703205383",
-  "gasLimit": ["5000", "1099511627776"],
+  "gasLimit": ["500000", "1099511627776"],
   "feeToken": ["0x{}"],
   "feeSponsorship": ["0x{}"],
   "runtimeVersion": 1
@@ -602,7 +602,7 @@ mod authenticating {
     /// set): the 65 bytes `eth_signTypedData_v4` returns for [`DIGEST`] (RFC 6979, low-S, `v`
     /// 27 or 28), computed independently with a pure-Python RFC 6979 and secp256k1 signer
     /// (`python3 -I`: HMAC-SHA-256 nonce, `r ‖ s ‖ 27 + parity` after the low-S flip).
-    const SIGNATURE: &str = "0fdfd4854a6e2816028c431311e2e9850dbaa784c7350fb331c97d7fbc13510a2dd3e0fd5e99a37533397b2ac039d9ed44ad62ea2a46f9734fa710000ddd8e811c";
+    const SIGNATURE: &str = "a91fff75142879cae773df58a3751d2002f005814973028249c3d895f532abbc2ae0af077abd2cad83e0a8269b3f745123da4620d0d438330a099a5b78c751e21b";
 
     fn user() -> TestUser<EvmCryptoSpec> {
         TestUser::new(EthereumPrivateKey::from_bytes(KEY).unwrap())

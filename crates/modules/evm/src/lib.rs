@@ -94,8 +94,10 @@
 //! below the base fee is refused when the gas is reserved (the fee enforcer's gas limit check),
 //! and, as defence in depth, by [`EvmError::MaxFeePerGasBelowBaseFee`]. `GASPRICE` is the
 //! effective price ([`effective_gas_price`], Ethereum's `base + min(prio, max − base)`) for an
-//! `Rlp` call; an `Execute` sees the base fee (its
-//! call cannot see the transaction's tip: Phase 8 passes it through the context).
+//! `Rlp` call; for an `Execute` it is the base fee plus the tip per gas ([`tip_per_gas`] of the
+//! transaction's `max_priority_fee_bips`, which the context carries), so the two agree. An
+//! `Execute`'s recorded `effectiveGasPrice` is that `GASPRICE`; its `0x53` leaf's `gas_price` keeps
+//! the base fee.
 //!
 //! **D1's promise: an Ethereum transaction pays its EVM gas, and its native overhead is absorbed
 //! only into its intrinsic gas and its logs' storage.** `I` is revm's initial gas for the
@@ -116,8 +118,9 @@
 //! `u0 + R(0) ≤ I × ratio` (ignoring the chunk step) the limit is the signed `gl`; otherwise the EVM
 //! runs with less gas than signed (Phase 12 calibrates the schedule so that the overhead is at most
 //! the intrinsic gas times the ratio). The tip needs no reserve: the settlement caps it by the
-//! funds left. The authenticator refuses a gas limit below the authentication's own gas
-//! ([`authentication_gas`], [`RlpTxError::GasLimitBelowAuthenticationGas`]). An `Execute` is
+//! funds left. The authenticator refuses a gas limit below the authentication's own gas plus the
+//! settlement charge ([`authentication_gas`], [`RlpTxError::GasLimitBelowAuthenticationGas`]). An
+//! `Execute` is
 //! unchanged: it charges its gas before any write and its overhead is on top.
 //!
 //! [`CallMessage::call_target`] is what a sponsorship must list to pay for an explicit call: the
@@ -181,8 +184,8 @@
 //! Block 0 is recorded by block 1's begin hook (natively), which writes it from the header it
 //! seals (genesis writes no record: a native-only write there would charge native-only gas). An `Rlp` transaction's sender is recovered again in the end hook (the
 //! signature is checked as the authenticator did). The receipt's `effectiveGasPrice` is Ethereum's
-//! formula for an `Rlp` call and `GASPRICE` for an `Execute`; the SEL a settlement charged is not
-//! recorded.
+//! formula for an `Rlp` call and the call's `GASPRICE` (base fee plus tip) for an `Execute`; the
+//! SEL a settlement charged is not recorded.
 //!
 //! The **read functions** are methods of [`Evm`] (native only) over a reader of Accessory state,
 //! returning Selendra's records and never RPC types: `block_range`, `latest_block_number`,
@@ -218,7 +221,7 @@
 //!   above [`MAX_CALL_DATA_BYTES`], an access list above 256 × 256 and a legacy transaction with
 //!   no chain ID (pre-EIP-155) are refused at authentication. `tests/rlp_auth.rs`.
 //! - **The authentication costs gas** (R3, Phase 12): a gas limit below
-//!   [`authentication_gas`] is refused, and the EVM gas of a transaction is not all it pays when
+//!   [`authentication_gas`] plus the settlement charge is refused, and the EVM gas of a transaction is not all it pays when
 //!   its native overhead exceeds its intrinsic gas. `tests/rlp_auth.rs`
 //!   (`refusal_gas_known_answers`), `tests/fees.rs`. Accepted until Phase 12 (user, 2026-12-23).
 //! - **An `Rlp` call may run with less EVM gas than it signed** (the affordability clamp, D1):
@@ -339,7 +342,7 @@ use selendra_governance::{Activation, Governance, Scheduled};
 use selendra_interface::common::RollupHeight;
 use selendra_interface::da::DaSpec;
 use selendra_modules_api::{
-    ChainInfo, Context, GenesisState, Module, ModuleId, ModuleInfo, Spec, TxState,
+    CallTarget, ChainInfo, Context, GenesisState, Module, ModuleId, ModuleInfo, Spec, TxState,
 };
 use selendra_primitives::EthereumAddress;
 use selendra_state::{
@@ -392,7 +395,7 @@ pub const BLOCK_RECORDS_KEPT: u64 = 10_000;
 pub const MAX_PRUNED_PER_FINALIZE: u64 = 16;
 
 /// The EVM module's discriminant (`15`, the `module_info` attribute of [`Evm`], which needs a
-/// literal): the module's [`CallTarget`](selendra_modules_api::CallTarget) for a call that is not a
+/// literal): the module's [`CallTarget`] for a call that is not a
 /// call to an address. A test pins that the two agree.
 pub const EVM_MODULE_DISCRIMINANT: u8 = 15;
 
@@ -482,6 +485,10 @@ impl<S: Spec, C: ChainInfo<S>> Module for Evm<S, C> {
         state: &mut impl GenesisState<S>,
     ) -> anyhow::Result<()> {
         self.init_module(config, state)
+    }
+
+    fn call_target(message: &CallMessage) -> CallTarget {
+        message.call_target()
     }
 
     fn call(

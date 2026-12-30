@@ -2,7 +2,10 @@
 
 use selendra_state::metered::StateGasMeter;
 
-use crate::{Amount, Gas, GasArray, GasMeteringError, OutOfFundsDetails, OutOfGasDetails, Spec};
+use crate::{
+    Amount, GAS_DIMENSIONS, Gas, GasArray, GasMeteringError, OutOfFundsDetails, OutOfGasDetails,
+    Spec,
+};
 
 /// The gas used by a meter and its value at the meter's price.
 ///
@@ -183,6 +186,33 @@ impl<S: Spec> BasicGasMeter<S> {
         Ok(())
     }
 
+    /// Charges as much of `amount` as the meter can take and returns what it charged: in each
+    /// dimension at most the remaining gas, and, with a funds budget, at most what the funds
+    /// left pay for (the dimensions are filled in order).
+    pub fn charge_up_to(&mut self, amount: S::Gas) -> S::Gas {
+        let mut part: [u64; GAS_DIMENSIONS] =
+            S::Gas::calculate_min(amount, self.remaining_gas).into();
+        if let Some(mut funds) = self.remaining_funds {
+            let prices: &[Amount; GAS_DIMENSIONS] = self.gas_price.as_ref();
+            for (gas, price) in part.iter_mut().zip(prices) {
+                if let Some(affordable) = funds.0.checked_div(price.0) {
+                    *gas = (*gas).min(u64::try_from(affordable).unwrap_or(u64::MAX));
+                    // At most `funds`, as `gas <= funds / price`.
+                    funds = price
+                        .checked_mul(Amount::new(u128::from(*gas)))
+                        .and_then(|value| funds.checked_sub(value))
+                        .unwrap_or(Amount::ZERO);
+                }
+            }
+        }
+        let part = S::Gas::from(part);
+        // Within both bounds, so only an overflow of the total's value can refuse it.
+        match self.charge_gas(part) {
+            Ok(()) => part,
+            Err(_) => S::Gas::ZEROED,
+        }
+    }
+
     /// Charges `amount · parameter` in every dimension (e.g. a per-byte cost times a length).
     ///
     /// # Errors
@@ -329,6 +359,30 @@ mod tests {
         assert!(gas_meter.charge_gas(GasUnit::from([10; 2])).is_err());
         assert_eq!(gas_meter.remaining_funds(), Some(remaining_funds));
         assert_eq!(gas_meter.remaining_gas(), remaining_gas);
+    }
+
+    /// P8-66: a partial charge takes what each dimension's gas and the funds allow.
+    #[test]
+    fn charge_up_to_takes_what_gas_and_funds_allow() {
+        let price = GasPrice::<2>::from([Amount::new(10); 2]);
+        let gas = GasUnit::from([50, 5]);
+        let mut meter = BasicGasMeter::<S>::new_with_gas(gas, price);
+        assert_eq!(
+            meter.charge_up_to(GasUnit::from([20, 20])),
+            GasUnit::from([20, 5])
+        );
+        assert_eq!(meter.gas_used(), GasUnit::from([20, 5]));
+
+        let mut meter = BasicGasMeter::<S>::new_with_funds_and_gas(Amount::new(255), gas, price);
+        assert_eq!(
+            meter.charge_up_to(GasUnit::from([20, 20])),
+            GasUnit::from([20, 5])
+        );
+        assert_eq!(
+            meter.charge_up_to(GasUnit::from([20, 0])),
+            GasUnit::from([0, 0])
+        );
+        assert_eq!(meter.remaining_funds(), Some(Amount::new(5)));
     }
 
     #[test]

@@ -228,7 +228,7 @@ impl<S: Spec, C: ChainInfo<S>> Evm<S, C> {
             return;
         };
         let pending = PendingBlock::at_height(state.cache_get(&pending::block_key()), height);
-        let (tx_leaves, receipt_leaves) = pending_leaves(&pending, state);
+        let (tx_leaves, receipt_leaves, _gas_prices) = pending_leaves(&pending, state);
         let header = EvmHeader {
             parent_hash: env.parent_hash,
             coinbase: env.coinbase,
@@ -248,7 +248,8 @@ impl<S: Spec, C: ChainInfo<S>> Evm<S, C> {
         // Accessory state. Nothing provable depends on it (M3).
         #[cfg(feature = "native")]
         {
-            let Ok(()) = self.record_block(&header, &tx_leaves, &receipt_leaves, state);
+            let Ok(()) =
+                self.record_block(&header, &tx_leaves, &receipt_leaves, &_gas_prices, state);
         }
     }
 
@@ -401,21 +402,23 @@ fn ordered_root(leaves: &[Vec<u8>]) -> EvmHash {
     alloy_consensus::proofs::ordered_trie_root_encoded(leaves).into()
 }
 
-/// The leaves of the block's pending transactions and receipts, in order. A transaction whose
-/// pieces are missing or inconsistent is left out (unreachable).
+/// The leaves of the block's pending transactions and receipts and the calls' gas prices, in
+/// order. A transaction whose pieces are missing or inconsistent is left out (unreachable).
 fn pending_leaves<S: Spec>(
     pending: &PendingBlock,
     state: &BlockState<'_, S>,
-) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+) -> (Vec<Vec<u8>>, Vec<Vec<u8>>, Vec<u128>) {
     let mut tx_leaves = Vec::new();
     let mut receipt_leaves = Vec::new();
+    let mut gas_prices = Vec::new();
     for index in 0..pending.count {
-        if let Some((tx_leaf, receipt_leaf)) = pending_transaction(index, state) {
+        if let Some((tx_leaf, receipt_leaf, gas_price)) = pending_transaction(index, state) {
             tx_leaves.push(tx_leaf);
             receipt_leaves.push(receipt_leaf);
+            gas_prices.push(gas_price);
         }
     }
-    (tx_leaves, receipt_leaves)
+    (tx_leaves, receipt_leaves, gas_prices)
 }
 
 /// The two leaves of transaction `index`: its chunks joined, then split at the transaction's
@@ -423,7 +426,7 @@ fn pending_leaves<S: Spec>(
 fn pending_transaction<S: Spec>(
     index: u64,
     state: &BlockState<'_, S>,
-) -> Option<(Vec<u8>, Vec<u8>)> {
+) -> Option<(Vec<u8>, Vec<u8>, u128)> {
     let entry = *state.cache_get::<PendingTxEntry>(&pending::entry_key(index))?;
     let total = entry.tx_len.checked_add(entry.receipt_len)?;
     let mut bytes = Vec::new();
@@ -436,5 +439,5 @@ fn pending_transaction<S: Spec>(
         return None;
     }
     let receipt_leaf = bytes.split_off(usize::try_from(entry.tx_len).ok()?);
-    Some((bytes, receipt_leaf))
+    Some((bytes, receipt_leaf, entry.gas_price))
 }

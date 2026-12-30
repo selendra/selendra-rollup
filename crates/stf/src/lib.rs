@@ -17,8 +17,11 @@
 //! hooks, with the visible hash those hooks get: the EVM's native record gets the same root as
 //! the header the begin hook seals. So the newest block is not finalized until the next begins.
 //!
-//! **Not yet here** (Phase 8 S9): batches and their fees (S10), proofs and emergency
-//! registrations (S11). The selected blobs are dropped.
+//! **Batches** (Phase 8 S10): each registered sequencer's transaction is authenticated, charged,
+//! run and settled, and its batch's escrow is returned. The block's gas, which its batches'
+//! transactions used, sets the next block's base fee.
+//!
+//! **Not yet here:** proofs and emergency registrations (S11). Those blobs are dropped.
 //!
 //! [`init_chain`]: selendra_interface::stf::StateTransitionFunction::init_chain
 //! [`apply_slot`]: selendra_interface::stf::StateTransitionFunction::apply_slot
@@ -30,6 +33,7 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
+mod batch;
 mod genesis;
 mod slot;
 mod storage;

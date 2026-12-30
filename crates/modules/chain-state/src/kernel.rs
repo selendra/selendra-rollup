@@ -5,7 +5,8 @@ use selendra_fee_params::next_base_fee;
 use selendra_interface::common::{RollupHeight, SlotNumber, VisibleSlotNumber};
 use selendra_interface::da::{BlockHeaderTrait, DaSpec};
 use selendra_modules_api::{
-    BlockGasInfo, ChainState, Gas, GasArray, Kernel, KernelStateAccessor, RollupBlockInfo, Spec,
+    BlockGasInfo, ChainInfo, ChainState, Gas, GasArray, Kernel, KernelStateAccessor,
+    RollupBlockInfo, Spec,
 };
 use selendra_state::{BootstrapReader, CheckpointVersions, StateRoot, Storage};
 
@@ -87,6 +88,15 @@ impl<S: Spec> ChainState for ChainStateModule<S> {
             info.update_gas_used(*gas_used);
             let Ok(()) = self.block_gas.set(&info, state);
         }
+    }
+
+    fn chain_id(&self, state: &mut KernelStateAccessor<'_, S>) -> Option<u64> {
+        // The inherent method (it takes precedence over this one).
+        ChainStateModule::chain_id(self, state)
+    }
+
+    fn block_timestamp(&self, state: &mut KernelStateAccessor<'_, S>) -> Option<u64> {
+        ChainInfo::block_timestamp(self, state)
     }
 
     fn visible_hash(

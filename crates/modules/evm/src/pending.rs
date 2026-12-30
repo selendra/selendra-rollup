@@ -104,16 +104,21 @@ impl CacheSize for PendingBlock {
     }
 }
 
-/// The lengths of one transaction's two leaves.
+/// The lengths of one transaction's two leaves, and the gas price its call saw.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PendingTxEntry {
     /// The length of the encoded transaction.
     pub(crate) tx_len: u64,
     /// The length of the encoded receipt.
     pub(crate) receipt_len: u64,
+    /// The call's `GASPRICE`, for the record (an `Execute`'s leaf holds only the base fee). Not
+    /// part of the charged size (see [`CacheSize`] below).
+    pub(crate) gas_price: u128,
 }
 
-/// `16` bytes.
+/// `16` bytes: the two lengths. `gas_price` is left out on purpose: it serves only the native
+/// record, so it does not change what a transaction is charged (or what the reserve for the
+/// pending entries holds), and the memory it adds is 16 bytes per transaction of a bounded block.
 impl CacheSize for PendingTxEntry {
     fn cache_size(&self) -> u64 {
         PENDING_ENTRY_SIZE

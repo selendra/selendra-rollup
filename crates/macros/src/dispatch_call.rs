@@ -6,7 +6,8 @@
 //! message; serde: keyed by the module's `NAME`), its JSON schema, `ModuleMessage`, `Debug`,
 //! `Clone`, `PartialEq`, `Eq`; and `DispatchCall` for the runtime: `MODULES` (each module's
 //! `ModuleDescriptor`, in field order, which the layout check runs on), `dispatch_call` (the
-//! module's `call`, fully qualified, its error passed through) and `module_id`.
+//! module's `call`, fully qualified, its error passed through), `module_id` and `call_target`
+//! (the module's).
 //!
 //! For each field marked `#[runtime(call_from)]`, also `From<M::CallMessage>` for
 //! `{Runtime}Call`, wrapping the message in the field's variant. Opt-in: modules without calls
@@ -73,6 +74,13 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
     });
 
+    let target_arms = runtime.modules.iter().map(|module| {
+        let (variant, ty) = (&module.variant, module.ty);
+        quote! {
+            #call_ident::#variant(#message) => <#ty as #private::Module>::call_target(#message),
+        }
+    });
+
     let mut from_impls = Vec::new();
     for module in &runtime.modules {
         if !attrs::call_from(module.source)? {
@@ -128,6 +136,13 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
                     #layout_check
                     match #call_arg {
                         #(#id_arms)*
+                    }
+                }
+
+                fn call_target(#call_arg: &Self::Decodable) -> #private::CallTarget {
+                    #layout_check
+                    match #call_arg {
+                        #(#target_arms)*
                     }
                 }
             }

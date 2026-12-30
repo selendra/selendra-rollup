@@ -6,6 +6,7 @@ use selendra_interface::stf::ExecutionContext;
 
 use super::{Credential, Spec};
 use crate::SequencerType;
+use crate::transaction::PriorityFeeBips;
 use crate::transaction::UniquenessData;
 
 /// The context a transaction's call runs in: its sender (the account, and the credential that
@@ -37,6 +38,7 @@ pub struct Context<S: Spec> {
     uniqueness: Option<UniquenessData>,
     tx_hash: Option<TxHash>,
     block_timestamp: u64,
+    max_priority_fee_bips: PriorityFeeBips,
 }
 
 impl<S: Spec> Context<S> {
@@ -69,6 +71,7 @@ impl<S: Spec> Context<S> {
             uniqueness: None,
             tx_hash: None,
             block_timestamp,
+            max_priority_fee_bips: PriorityFeeBips::ZERO,
         }
     }
 
@@ -85,6 +88,20 @@ impl<S: Spec> Context<S> {
     /// [`new`](Self::new)).
     pub fn block_timestamp(&self) -> u64 {
         self.block_timestamp
+    }
+
+    /// This context with the transaction's tip. The state transition function always sets it
+    /// (from the transaction's details); it is zero in a context that was not given it.
+    #[must_use]
+    pub fn with_priority_fee_bips(mut self, max_priority_fee_bips: PriorityFeeBips) -> Self {
+        self.max_priority_fee_bips = max_priority_fee_bips;
+        self
+    }
+
+    /// The transaction's tip, in basis points of the base fee
+    /// ([`with_priority_fee_bips`](Self::with_priority_fee_bips)).
+    pub fn max_priority_fee_bips(&self) -> PriorityFeeBips {
+        self.max_priority_fee_bips
     }
 
     /// This context with the transaction's uniqueness data. The transaction authorizer always

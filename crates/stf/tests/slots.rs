@@ -118,13 +118,14 @@ fn an_oversized_unmetered_write_is_refused_and_counted() {
     assert_eq!(output.slot_number, SlotNumber::new(1));
 }
 
-/// S9's placeholder, which S10's batch execution replaces: a registered sequencer's batch is
-/// selected and dropped.
+/// A registered sequencer's batch has a receipt, with one for each of its transactions (the
+/// [`batches`](batches.rs) tests cover what they do).
 #[test]
-fn a_selected_batch_is_dropped() {
+fn a_selected_batch_runs() {
     let mut chain = Chain::genesis();
     let output = chain.next(Blobs::batches(vec![blob(1, 0, batch(2))]));
-    assert!(output.batch_receipts.is_empty());
+    assert_eq!(output.batch_receipts.len(), 1);
+    assert_eq!(output.batch_receipts[0].tx_receipts.len(), 2);
     assert!(output.proof_receipts.is_empty());
     assert!(output.discarded_blobs.is_empty());
     assert_eq!(output.rollup_height, RollupHeight::new(1));

@@ -40,6 +40,12 @@
 //! - (7) the signatures: `sig_verify[scheme] + sig_per_byte[scheme]·51` each, all charged before
 //!   any is verified.
 //!
+//! A signed `gas_limit` must cover all of these plus the settlement charge
+//! ([`native_authentication_gas`], computed from the transaction's bytes): checked between the
+//! payload's length (stage 5) and the encoding's charge, else `FatalError::Other`. A
+//! transaction without a gas limit is not checked. The same holds for EIP-712 ones
+//! ([`eip712_authentication_gas`], checked before E4).
+//!
 //! # EIP-712 (tag 2)
 //! An envelope with tag `2` holds an [`Eip712Transaction`]: a transaction signed with
 //! `eth_signTypedData_v4` over a fixed typed-data struct that holds any runtime call, its
@@ -101,7 +107,9 @@ pub use envelope::{
     EnvelopeError,
 };
 pub use ethereum::{EthereumAuthenticator, NoEthereumAuthenticator};
-pub use native::SelendraAuthenticator;
+pub use native::{
+    NativeShape, SelendraAuthenticator, eip712_authentication_gas, native_authentication_gas,
+};
 
 use crate::transaction::VersionTable;
 

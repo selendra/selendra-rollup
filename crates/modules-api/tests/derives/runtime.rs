@@ -573,6 +573,16 @@ fn runtime_schema_admits_no_message_of_a_module_without_messages() {
     }
 }
 
+/// Each variant's target is its module's; a module with no hook of its own gives itself.
+#[test]
+fn call_targets_are_the_modules() {
+    use selendra_modules_api::CallTarget;
+
+    assert_eq!(R::call_target(&Call::Primary(5)), CallTarget::Module(250));
+    assert_eq!(R::call_target(&Call::Second(12)), CallTarget::Module(248));
+    assert_eq!(R::call_target(&Call::Third(7)), CallTarget::Module(249));
+}
+
 /// A call runs on its module (fully qualified `Module::call`, through `TxState`), and its
 /// module's id is the one of the module the call goes to.
 #[test]
@@ -979,6 +989,10 @@ fn genesis_checks_the_layout_at_run_time() {
         fn module_id(&self, _call: &Self::Decodable) -> &ModuleId {
             self.second.id()
         }
+
+        fn call_target(_call: &Self::Decodable) -> CallTarget {
+            CallTarget::Module(Second::<S>::DISCRIMINANT)
+        }
     }
 
     let (result, storage) = genesis(
@@ -1078,6 +1092,10 @@ fn hand_written_cycles_fail_the_layout_check() {
 
         fn module_id(&self, _call: &Self::Decodable) -> &ModuleId {
             self.ping.id()
+        }
+
+        fn call_target(_call: &Self::Decodable) -> CallTarget {
+            CallTarget::Module(Ping::<S>::DISCRIMINANT)
         }
     }
 

@@ -76,6 +76,14 @@ impl<S: Spec> ChainState for BasicKernel<'_, S> {
         self.chain_state.end_rollup_block(gas_used, state);
     }
 
+    fn chain_id(&self, state: &mut KernelStateAccessor<'_, S>) -> Option<u64> {
+        ChainState::chain_id(self.chain_state, state)
+    }
+
+    fn block_timestamp(&self, state: &mut KernelStateAccessor<'_, S>) -> Option<u64> {
+        ChainState::block_timestamp(self.chain_state, state)
+    }
+
     fn visible_hash(
         &self,
         state: &mut KernelStateAccessor<'_, S>,

@@ -46,7 +46,7 @@ pub struct SelendraTransaction<'a> {
     /// How the rollup transaction is kept unique: its kind is the encoded kind (`0` nonce, `1`
     /// generation, `2` window) and its value the encoded value.
     pub uniqueness: UniquenessData,
-    /// The EVM gas price the transaction ran at (`GASPRICE`).
+    /// The block's EVM base fee. `GASPRICE` also holds the tip.
     pub gas_price: u128,
     /// The effective gas limit revm ran with.
     pub gas_limit: u64,
@@ -75,7 +75,7 @@ pub struct OwnedSelendraTransaction {
     pub from: EthereumAddress,
     /// How the rollup transaction is kept unique.
     pub uniqueness: UniquenessData,
-    /// The EVM gas price the transaction ran at (`GASPRICE`).
+    /// The block's EVM base fee. `GASPRICE` also holds the tip.
     pub gas_price: u128,
     /// The effective gas limit revm ran with.
     pub gas_limit: u64,

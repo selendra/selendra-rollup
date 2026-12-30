@@ -359,6 +359,12 @@ pub trait Module: ModuleInfo + Clone {
     /// [`ModuleError`], with its [`ErrorDetail`](crate::ErrorDetail) for clients.
     type Error: crate::ErrorDetail + Send + Sync + 'static;
 
+    /// What a transaction carrying `message` calls, which a fee sponsorship lists to pay for it:
+    /// the module, unless it says otherwise (the EVM's call to a contract).
+    fn call_target(_message: &Self::CallMessage) -> crate::CallTarget {
+        crate::CallTarget::Module(Self::DISCRIMINANT)
+    }
+
     /// Initializes the module's state, once, when the rollup starts. Expensive work is fine
     /// here, but it must be deterministic.
     ///

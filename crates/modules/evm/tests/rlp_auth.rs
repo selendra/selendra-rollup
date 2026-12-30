@@ -429,6 +429,13 @@ fn distinct_authentication_gas(n: u64, m: u64) -> [u64; 2] {
     ]
 }
 
+/// What R3 asks a gas limit to cover: the authentication's gas and the settlement charge
+/// (`DistinctCostSpec`'s `[211, 223]`, Phase 8 D7).
+fn distinct_needed_gas(n: u64, m: u64) -> [u64; 2] {
+    let [d0, d1] = distinct_authentication_gas(n, m);
+    [d0 + 211, d1 + 223]
+}
+
 // -------------------------------------------------------------------------------------------
 // 2. Independent recovery, and the round trip
 
@@ -910,7 +917,7 @@ fn selendra_bounds() {
             &built.raw,
             other(RlpTxError::GasLimitBelowAuthenticationGas {
                 gas_limit: MAX_EVM_TX_GAS,
-                needed: distinct_authentication_gas(n, m),
+                needed: distinct_needed_gas(n, m),
             }),
         );
         refuses(
@@ -1850,7 +1857,7 @@ fn a_gas_limit_below_the_authentication_gas_is_refused_at_r3() {
     for kind in [Kind::Legacy, Kind::Eip2930, Kind::Eip1559] {
         // Data makes the needed gas fall in the three-byte range of gas limits.
         let (_, n, m) = sized(kind, 500, 100_000);
-        let needed = distinct_authentication_gas(n, m);
+        let needed = distinct_needed_gas(n, m);
         assert!(needed[0] < needed[1]);
         assert!(
             needed[0] >= 65_536,
@@ -1959,7 +1966,7 @@ fn the_authentication_gas_check_is_the_last_of_r3() {
         &built.raw,
         other(RlpTxError::GasLimitBelowAuthenticationGas {
             gas_limit: 21_000,
-            needed: distinct_authentication_gas(n, m),
+            needed: distinct_needed_gas(n, m),
         }),
     );
 }
@@ -1970,7 +1977,7 @@ fn the_authentication_gas_check_is_the_last_of_r3() {
 fn decode_rlp_refuses_a_gas_limit_below_the_authentication_gas() {
     type Rlp = selendra_evm::RlpAuthenticator;
     let (built, n, m) = sized(Kind::Eip1559, 500, 10_000_000);
-    let needed = distinct_authentication_gas(n, m);
+    let needed = distinct_needed_gas(n, m);
     assert!(<Rlp as EthereumAuthenticator<S, TestCall>>::decode_rlp(&built.raw).is_ok());
     let (low, ..) = sized(Kind::Eip1559, 500, needed[1] - 1);
     assert_eq!(

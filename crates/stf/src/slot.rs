@@ -2,15 +2,17 @@
 
 use selendra_interface::da::{DaSpec, RelevantBlobIters};
 use selendra_interface::stf::{ApplySlotOutputInner, BatchReceipt, ExecutionContext, ProofReceipt};
+use selendra_modules_api::capabilities::{SequencerAuthorization, SequencerRemuneration};
 use selendra_modules_api::{
-    BatchSequencerReceipt, BlobSelector, BlockGasInfo, BlockState, ChainState, Gas, GasArray,
-    Kernel, KernelOperatingMode, KernelStateAccessor, OperatingMode, Runtime, SelectedBlob, Spec,
-    TxReceiptContents,
+    Amount, BatchSequencerReceipt, BlobDataWithId, BlobSelector, BlockGasInfo, BlockState,
+    ChainState, Gas, Kernel, KernelOperatingMode, KernelStateAccessor, OperatingMode, Runtime,
+    SelectedBlob, SequencerType, SlotGasMeter, Spec, TxReceiptContents,
 };
 #[cfg(feature = "native")]
 use selendra_state::StateUpdate;
 use selendra_state::{StateCheckpoint, Storage, Witness};
 
+use crate::batch::{BlockEnv, ChainFacts, Sequencer, apply_batch};
 use crate::{StfBlueprint, StfStorage};
 
 /// The receipts of a slot's batches.
@@ -35,25 +37,82 @@ struct BlockOutcome<S: Spec> {
     proof_receipts: ProofReceipts<S>,
 }
 
-/// Runs a rollup block's blobs, between its begin and end hooks. Batches run here (S10: the
-/// slot gas meter from `gas_info.gas_limit`, and the return of the escrow), as do proofs and
-/// emergency registrations (S11).
-///
-/// Until then nothing runs: the blobs are dropped, no gas is used and there are no receipts.
-/// The escrow blob selection took for them stays in the bank's module account until S10.
+/// Runs a rollup block's blobs, between its begin and end hooks: the batches (the
+/// [`batch`](crate::batch) module). Proofs and emergency registrations are dropped until S11,
+/// with no receipts (a proof's escrow stays in the bank's account).
 fn apply_block_blobs<S: Spec, R: Runtime<S>>(
-    _runtime: &mut R,
-    _blobs: Vec<SelectedBlob<S>>,
-    _gas_info: &BlockGasInfo<S::Gas>,
-    _mode: OperatingMode,
-    _execution_context: ExecutionContext,
-    _checkpoint: &mut StateCheckpoint<S::Storage>,
-) -> BlockOutcome<S> {
-    BlockOutcome {
-        gas_used: S::Gas::ZEROED,
-        batch_receipts: Vec::new(),
-        proof_receipts: Vec::new(),
+    runtime: &mut R,
+    blobs: Vec<SelectedBlob<S>>,
+    gas_info: &BlockGasInfo<S::Gas>,
+    mode: OperatingMode,
+    execution_context: ExecutionContext,
+    mut checkpoint: StateCheckpoint<S::Storage>,
+) -> (BlockOutcome<S>, StateCheckpoint<S::Storage>) {
+    // Read once per block, after the begin hooks.
+    let (chain_id, block_timestamp) = {
+        let kernel = runtime.kernel();
+        let mut state = KernelStateAccessor::<S>::new(&mut checkpoint);
+        (
+            kernel.chain_id(&mut state),
+            kernel.block_timestamp(&mut state),
+        )
+    };
+    let env = BlockEnv {
+        chain: chain_id
+            .zip(block_timestamp)
+            .map(|(chain_id, block_timestamp)| ChainFacts {
+                chain_id,
+                block_timestamp,
+            }),
+        price: *gas_info.base_fee_per_gas(),
+        mode,
+        execution_context,
+    };
+    let preferred = runtime
+        .sequencer_remuneration()
+        .preferred_sequencer(&mut KernelStateAccessor::<S>::new(&mut checkpoint));
+    // One per rollup block.
+    let mut slot_gas = SlotGasMeter::<S>::new(*gas_info.gas_limit(), preferred);
+
+    let mut batch_receipts = Vec::new();
+    for blob in blobs {
+        let BlobDataWithId::Batch(batch) = blob.blob_data else {
+            continue;
+        };
+        let is_preferred = runtime.sequencer_authorization().is_preferred_sequencer(
+            &blob.sender,
+            &mut KernelStateAccessor::<S>::new(&mut checkpoint),
+        );
+        let sequencer = Sequencer {
+            da_address: blob.sender,
+            rollup_address: batch.sequencer_address,
+            sequencer_type: if is_preferred {
+                SequencerType::Preferred
+            } else {
+                SequencerType::NonPreferred
+            },
+        };
+        // A batch always has an escrow.
+        let escrow = blob.reserved_gas_tokens.unwrap_or(Amount::ZERO);
+        let (receipt, next) = apply_batch(
+            runtime,
+            &env,
+            &sequencer,
+            batch,
+            escrow,
+            &mut slot_gas,
+            checkpoint,
+        );
+        checkpoint = next;
+        batch_receipts.push(receipt);
     }
+
+    let outcome = BlockOutcome {
+        gas_used: slot_gas.total_gas_used(),
+        batch_receipts,
+        proof_receipts: Vec::new(),
+    };
+    (outcome, checkpoint)
 }
 
 /// Runs one DA slot (see the [crate docs](crate)). It returns no error: it panics only if the
@@ -112,14 +171,15 @@ where
             .kernel()
             .operating_mode(&mut KernelStateAccessor::new(&mut checkpoint));
 
-        let outcome = apply_block_blobs(
+        let (outcome, next) = apply_block_blobs(
             &mut runtime,
             block.blobs,
             &gas_info,
             mode,
             execution_context,
-            &mut checkpoint,
+            checkpoint,
         );
+        checkpoint = next;
 
         runtime.end_rollup_block_hook(&mut BlockState::new(&mut checkpoint));
         runtime.kernel().end_rollup_block(

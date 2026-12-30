@@ -48,6 +48,7 @@ pub const DISTINCT_GAS_SCHEDULE: GasSchedule<GasUnit<GAS_DIMENSIONS>> = GasSched
     },
     event_base: gas([157, 163]),
     event_per_byte: gas([167, 173]),
+    settlement: gas([211, 223]),
 };
 
 /// [`TestSpec`] with [`DISTINCT_GAS_SCHEDULE`]: for known answers that pin which cost each

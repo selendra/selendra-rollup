@@ -3,7 +3,7 @@
 //!
 //! **It reads no User or Kernel state and puts nothing in the cache** (a read only the native
 //! build makes would change the witness, which the zk guest would not replay). Its inputs are
-//! the block's header and the leaves `pending_leaves` returned, and its only state access is an
+//! the block's header and what `pending_leaves` returned, and its only state access is an
 //! Accessory writer, so it cannot read state at all. Nothing here runs in the zk guest.
 
 use alloy_primitives::Address;
@@ -37,8 +37,9 @@ fn created_by(from: EthereumAddress, nonce: u64) -> EthereumAddress {
 /// The sender, the contract address and the effective gas price of the transaction leaf
 /// `tx_leaf` (M4, M5, M6): decoded by its first byte, as the authenticator does. A leaf that
 /// does not decode or recover (unreachable: the authenticator accepted it) has `from` zero, no
-/// contract address and the base fee as its price.
-fn tx_facts(tx_leaf: &[u8], base_fee: u64) -> TxFacts {
+/// contract address and the base fee as its price. `gas_price` is what the call saw: an
+/// `Execute`'s record takes it, as its leaf holds only the base fee (P8-64).
+fn tx_facts(tx_leaf: &[u8], base_fee: u64, gas_price: u128) -> TxFacts {
     let unknown = TxFacts {
         from: EthereumAddress::new([0; 20]),
         contract_address: None,
@@ -53,7 +54,7 @@ fn tx_facts(tx_leaf: &[u8], base_fee: u64) -> TxFacts {
                     (None, UniquenessData::Nonce(nonce)) => Some(created_by(tx.from, nonce)),
                     _ => None,
                 },
-                effective_gas_price: tx.gas_price,
+                effective_gas_price: gas_price,
             },
             Err(_) => unknown,
         },
@@ -84,10 +85,11 @@ fn tx_record(
     tx_leaf: &[u8],
     receipt_leaf: &[u8],
     base_fee: u64,
+    gas_price: u128,
     previous_cumulative: u64,
     logs_before: u64,
 ) -> (EvmTxRecord, u64, u64) {
-    let facts = tx_facts(tx_leaf, base_fee);
+    let facts = tx_facts(tx_leaf, base_fee, gas_price);
     // An unreadable receipt (unreachable) used no gas and has no logs.
     let (cumulative, log_count) =
         decode_receipt(receipt_leaf).map_or((previous_cumulative, 0), |r| {
@@ -141,7 +143,8 @@ impl<S: Spec, C: ChainInfo<S>> Evm<S, C> {
     /// transaction count). The finalize hook seals it.
     ///
     /// `tx_leaves` and `receipt_leaves` are the vectors the header's roots were computed from, in
-    /// order, so positions, log indexes and the roots agree. The writes are bounded by them.
+    /// order, so positions, log indexes and the roots agree; `gas_prices` are the calls', in the
+    /// same order. The writes are bounded by them.
     ///
     /// # Errors
     /// A write failed (never, on the end hook's infallible state).
@@ -150,16 +153,23 @@ impl<S: Spec, C: ChainInfo<S>> Evm<S, C> {
         header: &EvmHeader,
         tx_leaves: &[Vec<u8>],
         receipt_leaves: &[Vec<u8>],
+        gas_prices: &[u128],
         state: &mut W,
     ) -> Result<(), W::Error> {
         let block = header.number;
         let mut cumulative = 0u64;
         let mut logs = 0u64;
-        for (index, (tx_leaf, receipt_leaf)) in
-            (0u64..).zip(tx_leaves.iter().zip(receipt_leaves.iter()))
+        for (index, ((tx_leaf, receipt_leaf), &gas_price)) in
+            (0u64..).zip(tx_leaves.iter().zip(receipt_leaves).zip(gas_prices))
         {
-            let (record, next_cumulative, next_logs) =
-                tx_record(tx_leaf, receipt_leaf, header.base_fee, cumulative, logs);
+            let (record, next_cumulative, next_logs) = tx_record(
+                tx_leaf,
+                receipt_leaf,
+                header.base_fee,
+                gas_price,
+                cumulative,
+                logs,
+            );
             cumulative = next_cumulative;
             logs = next_logs;
             let position = TxPosition { block, index };

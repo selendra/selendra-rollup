@@ -390,7 +390,11 @@ where
     where
         R: HasGasEnforcer<S>,
     {
-        let context = &context.clone().with_block_timestamp(self.block_timestamp);
+        // As the state transition function: the block's time and the transaction's tip.
+        let context = &context
+            .clone()
+            .with_block_timestamp(self.block_timestamp)
+            .with_priority_fee_bips(details.max_priority_fee_bips);
         let tx = AuthenticatedTransactionData(details);
         let scratchpad = TxScratchpad::new(self.take_checkpoint());
         let meter = BasicGasMeter::<S>::new_with_gas(self.gas_limit, self.gas_price);

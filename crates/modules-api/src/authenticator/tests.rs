@@ -147,8 +147,8 @@ const V0_ED25519: Vector = Vector {
     tag: 0,
     tx: vectors::v0_ed25519::TX,
     signing_bytes: vectors::v0_ed25519::SIGNING_BYTES,
-    tx_hash: "d67e7afc5b95ae57826b909dfc87b28d949961525bb2e6e5ffcd3778bc8e54c0",
-    non_malleable_hash: "9fbb8c32b7e20b3195a00ae7fd8d8a1da87bc5be2101896c38003eeb1b03fff4",
+    tx_hash: "f78a1dc2c795fe5f8ae36f2eb0d8ec660dae1068f61be2f7a6217aa4b85fbcde",
+    non_malleable_hash: "ab1020a0a853c211a89964694b23d31077a42bb8a5b7111b07a04c424022dbf4",
     call: || VectorCall::Data(b"selendra".to_vec()),
 };
 
@@ -174,8 +174,8 @@ const V1_SECP256K1: Vector = Vector {
     tag: 1,
     tx: vectors::v1_secp256k1::TX,
     signing_bytes: vectors::v1_secp256k1::SIGNING_BYTES,
-    tx_hash: "e9c8e6867e41f3556445e277b826c39034ca133f49b72569eee9f84caec3c07e",
-    non_malleable_hash: "de96197a3644f9393d345b9438e59d2329596acffc4975f433100d3c5e85f9b4",
+    tx_hash: "23988ee79c43118efa794c42ae617d7ae6a2d8e9113212c86d339c32a947bbc0",
+    non_malleable_hash: "9fcdccc46ac64d933cb5e92c5ee60435b872aedf59618eb04f411e5e81d25af6",
     call: || VectorCall::Ping(7),
 };
 
@@ -1646,9 +1646,19 @@ fn gas_grows_linearly_with_the_call_size() {
     ] {
         let mut tx: Transaction<VectorRuntime, DistinctCostSpec, Ed25519CryptoSpec> =
             borsh::from_slice(&bytes(V0_ED25519.tx)).unwrap();
-        let Transaction::V0(Version0 { runtime_call, .. }) = &mut tx else {
+        let Transaction::V0(Version0 {
+            runtime_call,
+            details,
+            ..
+        }) = &mut tx
+        else {
             unreachable!()
         };
+        // The longer calls need a gas limit that covers them (the signature fails for them
+        // anyway); the same encoded length.
+        if n != 8 {
+            details.gas_limit = Some(GasUnit::from([1 << 40; 2]));
+        }
         // `n == 8`: the vector's own call, `b"selendra"`.
         let data = if n == 8 {
             b"selendra".to_vec()
@@ -2003,6 +2013,73 @@ mod native {
             user.address::<TestSpec>(),
             MultiAddressEvm::Standard(_)
         ));
+    }
+
+    /// P7-53: a signed gas limit must cover what the authentication uses and the settlement
+    /// charge, in every dimension, for native (tags 0 and 1, single-key and multisig) and EIP-712
+    /// (tag 2) transactions. Exactly that is accepted, one less is refused.
+    #[test]
+    fn the_gas_limit_covers_authentication_and_settlement() {
+        let ed25519 = ed25519_user();
+        let secp256k1 = secp256k1_user();
+        let users = [1u8, 2, 3]
+            .map(|i| TestUser::<Ed25519CryptoSpec>::new(Ed25519PrivateKey::from_bytes([i; 32])));
+        let multisig = crate::transaction::Multisig::<Ed25519CryptoSpec>::new(
+            2,
+            users.iter().map(TestUser::pub_key).collect(),
+        )
+        .unwrap();
+        let with_limit = |limit: [u64; 2]| {
+            let mut unsigned = unsigned(2);
+            unsigned.details.gas_limit = Some(GasUnit::from(limit));
+            unsigned
+        };
+        let envelopes: [&dyn Fn([u64; 2]) -> FullyBakedTx; 4] = [
+            &|limit| {
+                let tx = ed25519.sign(with_limit(limit), CHAIN_ID, &SCHEMA_2);
+                TestUser::bake(&tx.unwrap()).unwrap()
+            },
+            &|limit| {
+                let tx = secp256k1.sign(with_limit(limit), CHAIN_ID, &SCHEMA_2);
+                TestUser::bake(&tx.unwrap()).unwrap()
+            },
+            &|limit| {
+                let mut tx = with_limit(limit).to_multisig_tx(multisig.clone());
+                for user in &users[..2] {
+                    tx.sign(user.private_key(), CHAIN_ID, &SCHEMA_2).unwrap();
+                }
+                TestUser::bake(&Transaction::V1(tx)).unwrap()
+            },
+            &|limit| {
+                let unsigned = with_limit(limit);
+                let tx = secp256k1.sign_eip712::<VectorRuntime, TestSpec>(
+                    unsigned.runtime_call,
+                    unsigned.uniqueness,
+                    unsigned.details,
+                    CHAIN_ID,
+                    &SCHEMA_2,
+                );
+                TestUser::bake_eip712(&tx.unwrap()).unwrap()
+            },
+        ];
+        for (index, envelope) in envelopes.into_iter().enumerate() {
+            let mut meter = state(GRACE);
+            authenticate::<_, Versions>(&envelope([1 << 40; 2]), &mut meter).unwrap();
+            let used = gas_used(&meter);
+            let settlement: [u64; 2] = TestSpec::GAS_SCHEDULE.settlement.into();
+            let needed = [used[0] + settlement[0], used[1] + settlement[1]];
+            authenticate::<_, Versions>(&envelope(needed), &mut state(GRACE)).unwrap();
+            for short in [[needed[0] - 1, needed[1]], [needed[0], needed[1] - 1]] {
+                let error = fatal(authenticate::<_, Versions>(
+                    &envelope(short),
+                    &mut state(GRACE),
+                ));
+                assert!(
+                    matches!(&error, FatalError::Other(message) if message.contains("below the gas")),
+                    "{index}: {error:?}"
+                );
+            }
+        }
     }
 
     /// Multisig transactions signed by any sufficient subset of their keys authenticate, with

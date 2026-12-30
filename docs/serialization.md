@@ -1110,7 +1110,7 @@ and `0x02` their types; `0x03` and `0x04` are refused undecoded, any other byte 
 trailing byte is refused); R3 (no charge) the chain ID, then the bounds in this order: gas limit ≤ `MAX_EVM_TX_GAS`,
 value ≤ `u128::MAX`, data, access-list addresses and keys, nonce, priority fee ≤ max fee,
 `gas_limit × max_fee_per_gas` and the EVM gas charge not overflowing, and last (S6, P7-53) the gas
-limit covering the authentication's own gas: `gas_limit × EVM_GAS_RATIO[d]` at least `authentication_gas`
+limit covering the authentication's own gas and the settlement charge (Phase 8 D7): `gas_limit × EVM_GAS_RATIO[d]` at least `authentication_gas + settlement`
 in every dimension (stage 1 `hash_update + hash_per_byte·(n + 5)`, R2, R4 and R5, computed statically from `n`,
 `m` and the schedule, never from a meter), else `FatalError::Other("the gas limit {gas_limit} is below the
 gas the authentication needs, [{d0}, {d1}] per dimension at the EVM gas ratio")` (a static check, like
@@ -1164,6 +1164,14 @@ the order they run (numbered as in the Phase 5 plan, D17):
 | 5 | the signing payload's encoding and prehash (borrowed, not copied; the encoding stops at `n` bytes) | `encode_per_byte·n + hash_update + hash_per_byte·n`, `n` = the payload's length from the transaction's (below) |
 | 6 | the replay hash | `hash_per_byte·51 + hash_update` |
 | 7 | the signatures, all charged before any is verified | `sig_verify[scheme] + sig_per_byte[scheme]·51` each |
+
+**The signed gas limit** (Phase 8 D7, P7-53): a native or EIP-712 transaction with a
+`gas_limit` must cover, in every dimension, all these stages plus `GasSchedule::settlement`
+(computed from the transaction's bytes; EIP-712: stage 1, the decode, the digest and the
+recovery). It is checked before the signature work is charged (native: once the signing
+payload's length is known, before its encoding; EIP-712: before the digest), else
+`FatalError::Other("the gas limit {gas_limit} is below the gas the authentication needs,
+{needed}")`. With no `gas_limit` it is not checked.
 
 The keys are decoded inside stage 2 and their number is known only after it, so stage 4 is
 charged right after the work it pays for, before anything else can reject the transaction: a
@@ -1296,8 +1304,8 @@ account, which then fails for its own reasons (nonce, funds): Ethereum's semanti
 form).
 
 Example `eth_signTypedData_v4` document (chain 1961, version 1, `Generation(7)`, the fixture of the
-tests; the digest is `0x110e912a…02bcbb`, and the key `0x4c0883a6…362318` signs it with `r ‖ s ‖ v`
-= `0x0fdfd485…8e811c`):
+tests; the digest is `0x0875c244…ad9ef6`, and the key `0x4c0883a6…362318` signs it with `r ‖ s ‖ v`
+= `0xa91fff75…51e21b`):
 
 ```json
 {
@@ -1321,7 +1329,7 @@ tests; the digest is `0x110e912a…02bcbb`, and the key `0x4c0883a6…362318` si
     "call": "0x011000000073656c656e647261204549502d373132",
     "uniquenessKind": 1, "uniqueness": "7", "maxPriorityFeeBips": "250",
     "maxFee": "1267650600228229401496703205383",
-    "gasLimit": ["5000", "1099511627776"],
+    "gasLimit": ["500000", "1099511627776"],
     "feeToken": ["0x1111111111111111111111111111111111111111111111111111111111111111"],
     "feeSponsorship": ["0x2222222222222222222222222222222222222222222222222222222222222222"],
     "runtimeVersion": 1
@@ -2469,8 +2477,8 @@ gas_limit, to, value, input, access_list])`
 
 - Integers are canonical RLP (big-endian, no leading zeros, zero is `0x80`): `chain_id`,
   `uniqueness_kind` (`0` nonce, `1` generation, `2` window: a generation-based `Execute` never
-  looks like a nonce to Ethereum tooling), `uniqueness_value`, `gas_price` (`GASPRICE`),
-  `gas_limit` (the **effective** limit revm ran with) and `value` (wei = the SEL amount, D5). A
+  looks like a nonce to Ethereum tooling), `uniqueness_value`, `gas_price` (the base
+  fee; `GASPRICE` also holds the tip), `gas_limit` (the **effective** limit revm ran with) and `value` (wei = the SEL amount, D5). A
   context with no uniqueness data (built by hand) is kind `0`, value `0`.
 - `rollup_tx_hash` is a 32-byte string: `AuthorizationData::tx_hash()`, the hash of the envelope as
   received, carried by `Context::tx_hash`. It makes every Ethereum hash unique. `from` is a
@@ -2656,9 +2664,9 @@ fee per gas (`evm_base_fee`, a `u64`):
 **`GASPRICE`** (`TxEnv.gas_price`, the type stays a fixed price, EIP-2930's form) is
 `effective_gas_price(base, max_fee_per_gas, max_priority_fee_per_gas)` (Ethereum's, `base +
 min(prio, max − base)`)
-for an `Rlp` call (so it is at least `BASEFEE`, which revm checks) and the base fee for an
-`Execute`: its call cannot see the transaction's `max_priority_fee_bips` (Phase 8 passes it through
-the context). The `0x53` leaf's `gas_price` is the base fee. An `Rlp` call whose `max_fee_per_gas`
+for an `Rlp` call (so it is at least `BASEFEE`, which revm checks) and, for an `Execute`, the base
+fee plus the tip per gas of its transaction's `max_priority_fee_bips`, which the context carries
+(Phase 8 S10). The `0x53` leaf's `gas_price` is the base fee. An `Rlp` call whose `max_fee_per_gas`
 is below `base` is a validation failure, `EvmError::MaxFeePerGasBelowBaseFee` (unreachable after a
 reservation: the fee enforcer refuses it first; this is defence in depth), charged
 `min(effective, 21,000) × ratio` like the other validation failures.
@@ -2759,7 +2767,7 @@ and the user items 0-9 stay):
   whatever its status, else `None`; `gas_used` is the receipt's cumulative gas less the previous
   one's; `effective_gas_price` is `effective_gas_price(base, max_fee_per_gas,
   max_priority_fee_per_gas)` for an `Rlp` call (the base fee if the formula gives `None`) and the
-  Selendra transaction's `gas_price` for an `Execute` (M6: the SEL the settlement charged is not
+  call's `GASPRICE` (base fee plus tip, not the leaf's `gas_price`) for an `Execute` (M6: the SEL the settlement charged is not
   recorded); `log_index_start` is the block-wide index of the transaction's first log; `tx_len`
   and `receipt_len` are the lengths of the two leaves.
 - The chunks are the pending set's own: `tx_leaf ++ receipt_leaf` cut into pieces of at most

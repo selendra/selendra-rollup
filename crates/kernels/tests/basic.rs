@@ -127,6 +127,27 @@ fn chain_state_kernel_updates_basic_kernel() {
     }
 }
 
+#[test]
+fn chain_id_and_block_time_are_chain_states() {
+    let mut runner = runner();
+    run_slot(&mut runner, root(1), Vec::new(), Vec::new());
+    let (kernel, chain_state) = runner.with_kernel_state(|rt, state| {
+        let kernel = rt.kernel();
+        let facts = (kernel.chain_id(state), kernel.block_timestamp(state));
+        let chain_state = &rt.chain_state;
+        (
+            facts,
+            (
+                ChainState::chain_id(chain_state, state),
+                ChainState::block_timestamp(chain_state, state),
+            ),
+        )
+    });
+    assert_eq!(kernel, chain_state);
+    assert_eq!(kernel.0, Some(1961));
+    assert!(kernel.1.is_some());
+}
+
 /// Upstream `visible_hash_basic_kernel`: each block's visible hash is the previous slot's root,
 /// so it changes every slot.
 #[test]

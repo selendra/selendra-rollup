@@ -107,7 +107,7 @@ fn v0_ed25519_unsigned() -> UnsignedTransaction<VectorRuntime, S> {
     UnsignedTransaction::new(
         VectorCall::Data(b"selendra".to_vec()),
         UniquenessData::Nonce(5),
-        details(100, 1_000_000, Some([10_000, 20_000]), 1),
+        details(100, 1_000_000, Some([100_000, 200_000]), 1),
         None,
     )
 }
@@ -135,7 +135,7 @@ fn v1_secp256k1_unsigned() -> UnsignedTransaction<VectorRuntime, S> {
     UnsignedTransaction::new(
         VectorCall::Ping(7),
         UniquenessData::Nonce(0),
-        details_with_fees(1, 1, Some([1, 2]), 2),
+        details_with_fees(1, 1, Some([100_000, 200_000]), 2),
         None,
     )
 }

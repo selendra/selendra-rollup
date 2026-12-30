@@ -13,8 +13,8 @@ use selendra_state::metered::StateGas;
 use super::eip712::digest_with;
 use super::{
     AuthenticatorInput, AuthenticatorKind, EIP712_DIGEST_FIXED_BYTES, EIP712_DIGEST_HASHES,
-    Eip712Transaction, Envelope, EnvelopeError, EthereumAuthenticator, NoEthereumAuthenticator,
-    RuntimeVersions,
+    ENVELOPE_HEADER_LEN, Eip712Transaction, Envelope, EnvelopeError, EthereumAuthenticator,
+    NoEthereumAuthenticator, RuntimeVersions,
 };
 use crate::capabilities::authentication::AuthenticatorState;
 use crate::capabilities::{
@@ -22,7 +22,8 @@ use crate::capabilities::{
     TransactionAuthenticator, UnregisteredAuthenticationError, calculate_hash_metered,
 };
 use crate::transaction::{
-    AuthorizationData, Multisig, Transaction, TransactionCallable, TransactionError, TxCryptoSpec,
+    AuthorizationData, Multisig, SignatureScheme, Transaction, TransactionCallable,
+    TransactionError, TxCryptoSpec,
 };
 use crate::{
     AccountAddress, Credential, GasArray, MeteredBorshDeserialize, MeteredBorshDeserializeError,
@@ -73,6 +74,127 @@ impl<S, R, V, E> Clone for SelendraAuthenticator<S, R, V, E> {
 }
 
 impl<S, R, V, E> Copy for SelendraAuthenticator<S, R, V, E> {}
+
+/// The length of the signed bytes: the signing header and the payload's 32-byte prehash.
+const SIGNING_BYTES_LEN: usize = selendra_primitives::signing::HEADER_LEN + 32;
+
+/// What a native transaction's authentication gas depends on ([`native_authentication_gas`]):
+/// all of it read from the transaction's bytes, so a sequencer can compute it before including
+/// the transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NativeShape {
+    /// The signature scheme (the envelope's tag).
+    pub scheme: SignatureScheme,
+    /// The transaction's length, without the envelope's header.
+    pub raw_len: usize,
+    /// The public keys it carries (V0: one; V1: the signers' and the unused ones).
+    pub keys: usize,
+    /// The signatures it carries.
+    pub signatures: usize,
+    /// V1: the length of the multisig credential's preimage
+    /// (`Multisig::credential_preimage_len`); `None` for V0.
+    pub preimage_len: Option<usize>,
+    /// The length of the signing payload.
+    pub payload_len: usize,
+}
+
+/// The gas the authentication of a native transaction uses (stages 1 to 7 of the
+/// [module docs](super)), computed statically from the schedule. It equals what a fresh
+/// pre-execution meter used after a successful authentication. `None` on an overflow.
+pub fn native_authentication_gas<S: Spec>(shape: &NativeShape) -> Option<S::Gas> {
+    let schedule = &S::GAS_SCHEDULE;
+    let costs = &schedule.state;
+    let len = |len: usize| u64::try_from(len).ok();
+    let n = len(shape.raw_len)?;
+    let payload = len(shape.payload_len)?;
+    let keys = len(shape.keys)?;
+    let signatures = len(shape.signatures)?;
+    let signed = len(SIGNING_BYTES_LEN)?;
+    let hash = |len: u64| {
+        costs
+            .hash_update
+            .checked_combine(costs.hash_per_byte.checked_scalar_product(len)?)
+    };
+    let stage_1 = hash(n.checked_add(len(ENVELOPE_HEADER_LEN)?)?)?;
+    let decode = costs.decode_per_byte.checked_scalar_product(n)?;
+    let key_decode = shape
+        .scheme
+        .cost(&schedule.pubkey_decode)
+        .checked_scalar_product(keys)?;
+    let credential = match shape.preimage_len {
+        Some(preimage) => hash(len(preimage)?)?,
+        None => <S::Gas as GasArray>::ZEROED,
+    };
+    let encode = schedule.encode_per_byte.checked_scalar_product(payload)?;
+    let signature = shape.scheme.cost(&schedule.sig_verify).checked_combine(
+        shape
+            .scheme
+            .cost(&schedule.sig_per_byte)
+            .checked_scalar_product(signed)?,
+    )?;
+    stage_1
+        .checked_combine(decode)?
+        .checked_combine(key_decode)?
+        .checked_combine(credential)?
+        .checked_combine(encode)?
+        .checked_combine(hash(payload)?)?
+        .checked_combine(hash(signed)?)?
+        .checked_combine(signature.checked_scalar_product(signatures)?)
+}
+
+/// The gas the authentication of an EIP-712 transaction of `raw_len` bytes (without the
+/// envelope's header) holding a call of `call_len` bytes uses (stages 1 and E2 to E5),
+/// computed statically from the schedule. It equals what a fresh pre-execution meter used after
+/// a successful authentication. `None` on an overflow.
+pub fn eip712_authentication_gas<S: Spec>(raw_len: usize, call_len: usize) -> Option<S::Gas> {
+    let schedule = &S::GAS_SCHEDULE;
+    let costs = &schedule.state;
+    let n = u64::try_from(raw_len).ok()?;
+    let digested = u64::try_from(call_len)
+        .ok()?
+        .checked_add(EIP712_DIGEST_FIXED_BYTES)?;
+    let header = u64::try_from(ENVELOPE_HEADER_LEN).ok()?;
+    let stage_1 = costs.hash_update.checked_combine(
+        costs
+            .hash_per_byte
+            .checked_scalar_product(n.checked_add(header)?)?,
+    )?;
+    let decode = costs.decode_per_byte.checked_scalar_product(n)?;
+    let digest = costs
+        .hash_update
+        .checked_scalar_product(EIP712_DIGEST_HASHES)?
+        .checked_combine(costs.hash_per_byte.checked_scalar_product(digested)?)?;
+    let recovery = schedule
+        .sig_verify
+        .secp256k1
+        .checked_combine(schedule.pubkey_decode.secp256k1.checked_scalar_product(2)?)?;
+    stage_1
+        .checked_combine(decode)?
+        .checked_combine(digest)?
+        .checked_combine(recovery)
+}
+
+/// Refuses a signed gas limit below, in any dimension, the authentication's gas plus the
+/// settlement charge (Phase 8 D7, P7-53): the transaction could never pay for itself. A
+/// transaction with no gas limit is not checked (the state transition function handles its
+/// pre-execution charge).
+fn check_gas_limit<S: Spec>(
+    gas_limit: Option<S::Gas>,
+    authentication: Option<S::Gas>,
+) -> Result<(), FatalError> {
+    let Some(gas_limit) = gas_limit else {
+        return Ok(());
+    };
+    let needed = authentication
+        .and_then(|gas| gas.checked_combine(S::GAS_SCHEDULE.settlement))
+        .unwrap_or(<S::Gas as GasArray>::MAX);
+    if gas_limit.checked_sub(needed).is_none() {
+        return Err(FatalError::Other(format!(
+            "the gas limit {gas_limit} is below the gas the authentication needs, {needed}"
+        )));
+    }
+    Ok(())
+}
 
 /// Why the envelope stage failed: the transaction hash's charge, or the envelope.
 pub(super) enum EnvelopeFailure {
@@ -195,6 +317,13 @@ impl<S: Spec, R: TransactionCallable, V: RuntimeVersions, E: EthereumAuthenticat
                 tx_hash,
             )
         })?;
+        // The signed gas limit must cover the whole authentication and the settlement charge,
+        // checked before the signature work is charged.
+        check_gas_limit::<S>(
+            tx.details.gas_limit,
+            eip712_authentication_gas::<S>(raw_tx.len(), call.len()),
+        )
+        .map_err(|error| fatal(error, tx_hash))?;
         let units = u64::try_from(call.len())
             .unwrap_or(u64::MAX)
             .saturating_add(EIP712_DIGEST_FIXED_BYTES);
@@ -339,6 +468,29 @@ impl<S: Spec, R: TransactionCallable, V: RuntimeVersions, E: EthereumAuthenticat
         };
         let len = len.ok_or_else(|| encoding(TransactionError::NonCanonicalEncoding))?;
         let units = u64::try_from(len).unwrap_or(u64::MAX);
+        // The signed gas limit must cover the whole authentication and the settlement charge,
+        // checked before the signature work is charged.
+        let preimage_len = match &tx {
+            Transaction::V0(_) => None,
+            Transaction::V1(v1) => Some(Multisig::<C>::credential_preimage_len(
+                v1.signatures
+                    .iter()
+                    .map(|signature| &signature.pub_key)
+                    .chain(v1.unused_pub_keys.iter()),
+            )),
+        };
+        check_gas_limit::<S>(
+            tx.details().gas_limit,
+            native_authentication_gas::<S>(&NativeShape {
+                scheme: C::SCHEME,
+                raw_len: raw_tx.len(),
+                keys: tx.key_count(),
+                signatures: tx.signature_count(),
+                preimage_len,
+                payload_len: len,
+            }),
+        )
+        .map_err(|error| fatal(error, tx_hash))?;
         let schedule = &S::GAS_SCHEDULE;
         state
             .metered()

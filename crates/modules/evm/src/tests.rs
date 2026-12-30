@@ -707,7 +707,8 @@ mod block {
         assert_eq!(
             PendingTxEntry {
                 tx_len: 1,
-                receipt_len: 2
+                receipt_len: 2,
+                gas_price: 3
             }
             .cache_size(),
             PENDING_ENTRY_SIZE
@@ -988,6 +989,7 @@ mod block {
                         PendingTxEntry {
                             tx_len: entry.tx_len,
                             receipt_len: entry.receipt_len + CHUNK_BYTES,
+                            gas_price: entry.gas_price,
                         },
                     );
                 } else {
