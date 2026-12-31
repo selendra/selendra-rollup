@@ -348,8 +348,8 @@ fn a_blob_past_the_size_budget_is_out_of_capacity_and_costs_nothing() {
     );
     assert_eq!(funds(&mut runner), before);
 
-    let exact = proof(BUDGET - 4);
-    assert_eq!(exact.len(), BUDGET);
+    let exact = proof(REGISTERED_BUDGET - 4);
+    assert_eq!(exact.len(), REGISTERED_BUDGET);
     let (selected, discarded) = select(
         &mut runner,
         vec![],
@@ -367,7 +367,10 @@ fn a_discarded_blob_takes_no_size() {
     let (selected, discarded) = select(
         &mut runner,
         vec![],
-        vec![blob(1, 5, proof(BUDGET - 4)), blob(2, 0, proof(BUDGET - 4))],
+        vec![
+            blob(1, 5, proof(REGISTERED_BUDGET - 4)),
+            blob(2, 0, proof(REGISTERED_BUDGET - 4)),
+        ],
     );
     assert_eq!(reasons(&discarded), [(1, Reason::SenderInsufficientStake)]);
     assert_eq!(selected.len(), 1);

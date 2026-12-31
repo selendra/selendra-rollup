@@ -1,12 +1,12 @@
 //! The kernel's traits. Every method is infallible, never panics, and reads and writes a fixed
 //! number of items in a fixed order (the reads are part of the witness).
 
-use selendra_fee_params::next_base_fee;
+use selendra_fee_params::{FeeParams, next_base_fee};
 use selendra_interface::common::{RollupHeight, SlotNumber, VisibleSlotNumber};
 use selendra_interface::da::{BlockHeaderTrait, DaSpec};
 use selendra_modules_api::{
-    BlockGasInfo, ChainInfo, ChainState, Gas, GasArray, Kernel, KernelStateAccessor,
-    RollupBlockInfo, Spec,
+    Amount, BlockGasInfo, ChainInfo, ChainState, GAS_DIMENSIONS, Gas, GasArray, Kernel,
+    KernelStateAccessor, RollupBlockInfo, Spec,
 };
 use selendra_state::{BootstrapReader, CheckpointVersions, StateRoot, Storage};
 
@@ -134,6 +134,49 @@ impl<S: Spec> ChainStateModule<S> {
     ) -> <S::Gas as Gas>::Price {
         let height = self.next_height(state);
         *self.next_block_gas(height, state).base_fee_per_gas()
+    }
+
+    /// The most the base fee can be `blocks` rollup blocks after the next one begins: from
+    /// [`next_base_fee_per_gas`](Self::next_base_fee_per_gas), [`next_base_fee`] applied to a
+    /// parent that used its whole gas limit, once per block. Step `j` takes the parameters in
+    /// effect at the next block's height plus `j`; a change pending there may still be replaced
+    /// by a transaction before it applies, so the step is the greater of the scheduled rule's
+    /// and the current one's, per gas dimension. It is what that many full blocks give, at most,
+    /// and saturates at `u128::MAX` as they do. For blob selection, which escrows before the
+    /// blocks that come first have run.
+    pub fn max_base_fee_per_gas_after(
+        &self,
+        blocks: usize,
+        state: &mut KernelStateAccessor<'_, S>,
+    ) -> <S::Gas as Gas>::Price {
+        let mut fee = self.next_base_fee_per_gas(state);
+        let mut height = self.next_height(state);
+        let Ok(current) = self.fee_params.params_at(height, state) else {
+            return fee;
+        };
+        // A change scheduled from here on is further ahead than the slot's last block.
+        let pending = self.fee_params.pending_params(height, state).ok().flatten();
+        let mut parent_limit = current.block_gas_limit();
+        for _ in 0..blocks {
+            height = height.saturating_add(1);
+            let scheduled = match &pending {
+                Some(change) if change.at <= height => &change.value,
+                _ => &current,
+            };
+            let full = |limit, params: &FeeParams<S::Gas>| -> [Amount; GAS_DIMENSIONS] {
+                let mut parent = BlockGasInfo::new(limit, fee);
+                parent.update_gas_used(limit);
+                next_base_fee(&parent, params).into()
+            };
+            let mut raised = full(parent_limit, scheduled);
+            let unchanged = full(current.block_gas_limit(), &current);
+            for (raised, unchanged) in raised.iter_mut().zip(unchanged) {
+                *raised = (*raised).max(unchanged);
+            }
+            fee = <S::Gas as Gas>::Price::from(raised);
+            parent_limit = scheduled.block_gas_limit();
+        }
+        fee
     }
 
     /// The height of the next rollup block.

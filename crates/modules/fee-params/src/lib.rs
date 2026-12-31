@@ -56,13 +56,16 @@ use selendra_governance::{Activation, Governance, Scheduled};
 use selendra_interface::common::RollupHeight;
 use selendra_interface::da::DaSpec;
 use selendra_modules_api::{
-    Context, Gas, GenesisState, Module, ModuleId, ModuleInfo, Spec, TxState,
+    Context, Gas, GenesisState, MAX_ROLLUP_BLOCKS_PER_SLOT, Module, ModuleId, ModuleInfo, Spec,
+    TxState,
 };
 use selendra_state::{Kernel, KernelStateValue, StateReader};
 
-/// How many blocks ahead of the current one a change of the parameters must be scheduled: the
-/// next block at the earliest (`activate_at ≥ height + 1`).
-pub const MIN_ACTIVATION_LEAD: u64 = 1;
+/// How many blocks ahead of the current one a change of the parameters must be scheduled
+/// (`activate_at ≥ height + 66`): more than the blocks one DA slot makes
+/// ([`MAX_ROLLUP_BLOCKS_PER_SLOT`]), so a change scheduled by a transaction of a slot takes
+/// effect after the slot, and blob selection has seen every change its blocks run under.
+pub const MIN_ACTIVATION_LEAD: u64 = MAX_ROLLUP_BLOCKS_PER_SLOT + 1;
 
 /// The fee-parameters module: the parameters, and the initial base fee.
 #[derive(Clone, ModuleInfo)]

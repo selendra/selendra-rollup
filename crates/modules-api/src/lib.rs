@@ -147,7 +147,7 @@ pub use gas::{
 pub use hooks::{BlockHooks, FinalizeHook, TxHooks};
 pub use kernel::{
     BlobSelector, BlobSelectorOutput, ChainState, HasKernel, Kernel, KernelOperatingMode,
-    RollupBlockInfo, SelectedRollupBlock,
+    MAX_ROLLUP_BLOCKS_PER_SLOT, RollupBlockInfo, SelectedRollupBlock,
 };
 pub use layout::{LayoutError, check_layout, validate_layout};
 pub use module::{

@@ -9,11 +9,12 @@ mod common;
 use common::*;
 use proptest::prelude::*;
 use selendra_blob_storage::{
-    MAX_DEFERRED_BLOBS_PER_SLOT, MAX_PREFERRED_BATCHES_PER_SLOT, MAX_SAVED_PREFERRED_BLOBS,
-    MAX_STORED_BLOB_BYTES,
+    MAX_DEFERRED_BLOBS_PER_SENDER_PER_SLOT, MAX_DEFERRED_BLOBS_PER_SLOT,
+    MAX_PREFERRED_BLOBS_PER_SLOT, MAX_SAVED_PREFERRED_BLOBS, MAX_STORED_BLOB_BYTES,
 };
+use selendra_fee_params::FeeParams;
 use selendra_interface::stf::BlobDiscardReason as Reason;
-use selendra_modules_api::{Amount, BlobDataWithId};
+use selendra_modules_api::{Amount, BlobDataWithId, GasUnit, Percent};
 use selendra_sequencer_registry::DEFERRED_SLOTS_COUNT;
 
 /// A chain with `da(5)` registered, the non-preferred sequencer.
@@ -152,17 +153,21 @@ fn an_undecodable_preferred_blob_slashes() {
     }
 }
 
-/// §2.5: a slot runs at most 32 preferred batches; the next waits for the next slot.
+/// §2.5: a slot runs at most 32 preferred blobs; the next waits for the next slot.
 #[test]
 fn a_slot_runs_a_capped_number_of_batches() {
     let mut chain = chain();
-    let max = u64::try_from(MAX_PREFERRED_BATCHES_PER_SLOT).unwrap();
+    let max = u64::try_from(MAX_PREFERRED_BLOBS_PER_SLOT).unwrap();
+    // Empty batches: 32 escrows at rising prices are more than the bond.
     let blobs = (0..=max)
-        .map(|number| own(u8::try_from(number).unwrap(), number, 0))
+        .map(|number| {
+            let id = u8::try_from(number).unwrap();
+            blob(id, 0, preferred(number, 0, 0))
+        })
         .collect();
     let slot = chain.next(blobs, vec![]);
     assert!(slot.discarded.is_empty());
-    assert_eq!(slot.blocks.len(), MAX_PREFERRED_BATCHES_PER_SLOT);
+    assert_eq!(slot.blocks.len(), MAX_PREFERRED_BLOBS_PER_SLOT);
     assert_eq!(chain.next(vec![], vec![]).shape(), [(0, vec![32])]);
 }
 
@@ -212,15 +217,18 @@ fn a_non_preferred_batch_waits_for_its_slot() {
     idle(&mut chain, 1);
     let slot = chain.next(vec![own(2, 0, 0), own(3, 1, 1)], vec![]);
     assert_eq!(slot.shape(), [(0, vec![2]), (1, vec![3]), (0, vec![1])]);
-    assert_eq!(slot.blocks[2].info.timestamp, None);
+    assert_eq!(slot.blocks[2].info.timestamp, Some(1_001));
     assert_eq!(
         slot.blob(1).reserved_gas_tokens,
         Some(Amount::new(6 * CHECK))
     );
     assert_eq!(chain.reserved(1, 1, 0), None);
+    assert_eq!(chain.stored(1), (None, 0), "the entries are deleted");
     let released = funds(&mut chain.runner);
-    assert_eq!(released.registry, before.registry - 8 * CHECK);
-    assert_eq!(released.bank_account, before.bank_account + 8 * CHECK);
+    // The second block's check is escrowed at 11, not 10.
+    let escrowed = 6 * CHECK + CHECK + CHECK / 10 * 11;
+    assert_eq!(released.registry, before.registry - escrowed);
+    assert_eq!(released.bank_account, before.bank_account + escrowed);
     // Nothing runs twice.
     assert_eq!(chain.next(vec![own(4, 2, 5)], vec![]).ids(), [4]);
 }
@@ -232,7 +240,11 @@ fn the_current_slots_blobs_run_when_its_slot_is_reached() {
     chain.next(vec![blob(1, 5, batch(1))], vec![]);
     let slot = chain.next(vec![own(2, 0, 2), blob(3, 5, batch(1))], vec![]);
     assert_eq!(slot.shape(), [(2, vec![2]), (0, vec![1, 3])]);
-    assert_eq!(slot.blob(3).reserved_gas_tokens, Some(Amount::new(CHECK)));
+    assert_eq!(
+        slot.blob(3).reserved_gas_tokens,
+        Some(Amount::new(CHECK / 10 * 11)),
+        "its block is the second: the price may be 11"
+    );
     assert_eq!(chain.reserved(3, 2, 0), None);
 }
 
@@ -260,10 +272,11 @@ fn the_forced_catch_up_runs_deferred_blobs() {
 }
 
 /// §2.9: a reservation that no longer covers one check at the release price is refunded whole to
-/// its sender's rollup address, and the blob is dropped.
+/// its sender's rollup address, and the blob is dropped, if its stake does not cover the rest.
 #[test]
 fn an_underfunded_deferred_blob_is_refunded() {
-    let mut chain = chain();
+    let mut chain = Chain::new();
+    register(&mut chain.runner, 3 * CHECK);
     chain.next(vec![blob(1, 5, batch(1))], vec![]);
     // Full blocks raise the base fee past twice what it was.
     for number in 0..30 {
@@ -279,18 +292,36 @@ fn an_underfunded_deferred_blob_is_refunded() {
     );
     assert_eq!(slot.ids(), [3]);
     assert_eq!(chain.reserved(1, 1, 0), None);
+    assert_eq!(chain.stored(1), (None, 0), "the entries are deleted");
     assert_eq!(chain.balance_of_u(), held + 2 * CHECK);
     assert_eq!(funds(&mut chain.runner).u, before.u);
 }
 
-/// An empty batch needs no check: it is deferred and runs with nothing reserved.
+/// P8-83 (c): an empty batch is charged its decoding and not deferred.
 #[test]
-fn an_empty_deferred_batch_runs() {
+fn an_empty_batch_is_not_deferred() {
     let mut chain = chain();
-    chain.next(vec![blob(1, 5, batch(0))], vec![]);
-    let slot = chain.next(vec![own(2, 0, 1)], vec![]);
-    assert_eq!(slot.shape(), [(1, vec![2]), (0, vec![1])]);
-    assert_eq!(slot.blob(1).reserved_gas_tokens, Some(Amount::ZERO));
+    let data = batch(0);
+    let charge = u128::try_from(data.len()).unwrap() * PER_BYTE;
+    let slot = chain.next(vec![blob(1, 5, data)], vec![]);
+    assert_eq!(reasons(&slot.discarded), [(1, Reason::EmptyBatch)]);
+    assert_eq!(chain.reserved(1, 1, 0), None);
+    assert_eq!(chain.stored(1), (None, 0));
+    assert_eq!(funds(&mut chain.runner).u, Some(BOND - charge));
+}
+
+/// P8-83 (b): one sender takes at most 16 of a slot's places; the rest of its blobs pay nothing.
+#[test]
+fn a_sender_takes_a_capped_number_of_places() {
+    let mut chain = chain();
+    let max = u8::try_from(MAX_DEFERRED_BLOBS_PER_SENDER_PER_SLOT).unwrap();
+    let data = batch(1);
+    let charge = u128::try_from(data.len()).unwrap() * PER_BYTE;
+    let blobs = (0..=max).map(|id| blob(id, 5, data.clone())).collect();
+    let slot = chain.next(blobs, vec![]);
+    assert_eq!(reasons(&slot.discarded), [(16, Reason::TooManyDeferred)]);
+    let taken = u128::from(max) * (charge + 2 * CHECK);
+    assert_eq!(funds(&mut chain.runner).u, Some(BOND - taken));
 }
 
 /// A sequencer whose stake does not cover the reservation pays the decoding only.
@@ -378,47 +409,334 @@ fn recovery_catches_up_then_is_based() {
     });
 }
 
-/// §2.12: a preferred sequencer that withdraws leaves recovery the same way, and its saved blobs
-/// are gone: the number it waited for runs alone once it is back.
+/// §2.12, P8-88: a preferred sequencer that withdraws leaves recovery the same way: its saved
+/// blobs are deleted, and the next sequence number stays.
 #[test]
 fn recovery_drops_saved_preferred_blobs() {
-    use selendra_blob_storage::PreferredSequence;
-
     let mut chain = chain();
-    chain.next(vec![own(1, 1, 0)], vec![]);
-    chain.runner.with_kernel_state(|rt, state| {
-        rt.sequencer_registry
-            .slash_sequencer(&da(0), state)
-            .unwrap();
-    });
+    chain.next(vec![own(1, 0, 0)], vec![]);
+    chain.next(vec![own(2, 2, 0)], vec![]);
+    let saved = |chain: &mut Chain| {
+        chain.runner.with_kernel_state(|rt, state| {
+            (
+                rt.blob_storage.preferred_sequence(state).unwrap(),
+                rt.blob_storage.saved_preferred_blob(2, state),
+            )
+        })
+    };
+    let (sequence, blob) = saved(&mut chain);
+    assert!(sequence.saved.contains(&2) && blob.is_some());
+
+    withdraw_preferred(&mut chain.runner);
     chain.next(vec![], vec![]);
-    let sequence = chain
-        .runner
-        .with_kernel_state(|rt, state| rt.blob_storage.preferred_sequence(state));
-    assert_eq!(sequence, Some(PreferredSequence::default()));
+    let (sequence, blob) = saved(&mut chain);
+    assert_eq!((sequence.next, sequence.saved.len()), (1, 0));
+    assert_eq!(blob, None);
 }
 
-/// §2.13: the blob past the slot's deferral cap, and one too large to store, are discarded with
-/// no charge.
+/// P8-84: a blob that runs after full blocks is escrowed at the most its block's price can be.
 #[test]
-fn deferral_is_capped() {
+fn a_blob_behind_full_blocks_is_escrowed_at_its_blocks_price() {
+    let mut chain = chain();
+    let mut blobs: Vec<_> = (0..5_u8)
+        .map(|number| blob(number + 10, 0, preferred(number.into(), 0, 0)))
+        .collect();
+    blobs.push(blob(15, 0, preferred(5, 1, 0)));
+    blobs.push(blob(1, 5, batch(1)));
+    let slot = chain.next_using(blobs, vec![], 100_000_000_000);
+    assert_eq!(slot.prices, [10, 11, 12, 13, 14, 15, 16]);
+    assert_eq!(slot.shape().last(), Some(&(0, vec![1])));
+    assert_eq!(
+        slot.blob(1).reserved_gas_tokens,
+        Some(Amount::new(CHECK / 10 * 16))
+    );
+}
+
+/// P8-90: with a block gas limit the elasticity does not divide, full blocks raise the base fee
+/// by a little more than `(E − 1) / D`; the escrow is still exactly what its block's price asks.
+#[test]
+fn the_price_bound_is_exact_for_an_indivisible_gas_limit() {
+    // The target is 40 000 gas, so a full block is 254.006 targets above it, not 254.
+    const LIMIT: u64 = 255 * 40_000 + 254;
+    let gas = |value| GasUnit::<2>::from([value; 2]);
+    let params = FeeParams::new(
+        gas(LIMIT),
+        gas(LIMIT),
+        gas(500_000),
+        price(1),
+        1,
+        255,
+        Percent::new(10).unwrap(),
+    )
+    .unwrap();
+    let mut chain = Chain {
+        runner: runner_with(params, 10_000_000_000_000_000),
+        slot: 0,
+    };
+    let mut blobs: Vec<_> = (0..2_u8)
+        .map(|number| blob(number + 10, 0, preferred(number.into(), 0, 0)))
+        .collect();
+    blobs.push(own(1, 2, 0));
+    let slot = chain.next_using(blobs, vec![], LIMIT);
+    assert!(slot.discarded.is_empty());
+    assert_eq!(slot.prices, [10, 2_550, 650_266]);
+    assert_eq!(
+        slot.blob(1).reserved_gas_tokens,
+        Some(Amount::new(CHECK / 10 * 650_266))
+    );
+}
+
+/// P8-91: a change of the fee parameters that takes effect inside a slot, scheduled before it,
+/// is in the price bound: a blob released after it is escrowed in full.
+#[test]
+fn a_fee_change_inside_a_slot_is_in_the_price_bound() {
+    const ACTIVATE_AT: u64 = 100;
+    let mut chain = chain();
+    let gas = |value| GasUnit::<2>::from([value; 2]);
+    // A denominator of 1: a full block doubles the fee.
+    let faster = FeeParams::new(
+        gas(100_000_000_000),
+        gas(1_000_000_000),
+        gas(500_000),
+        price(1),
+        1,
+        2,
+        Percent::new(10).unwrap(),
+    )
+    .unwrap();
+    set_fee_params(&mut chain.runner, faster, ACTIVATE_AT);
+    // Blocks 1 to 96, three slots of 32 empty batches.
+    let empty = |number: u64| {
+        let id = u8::try_from(number % 200).unwrap();
+        blob(id, 0, preferred(number, 0, 0))
+    };
+    for slot in 0..3 {
+        let numbers = slot * 32..(slot + 1) * 32;
+        let slot = chain.next(numbers.map(empty).collect(), vec![]);
+        assert_eq!(slot.blocks.len(), 32);
+    }
+    // Slot 4 defers the blob that slot 5 releases.
+    chain.next(vec![blob(201, 5, batch(1))], vec![]);
+
+    let mut blobs: Vec<_> = (96..99).map(empty).collect();
+    blobs.push(own(202, 99, 4));
+    let slot = chain.next_using(blobs, vec![], 100_000_000_000);
+    assert!(slot.discarded.is_empty());
+    assert_eq!(slot.prices, [10, 11, 12, 24, 48]);
+    assert_eq!(slot.shape().last(), Some(&(0, vec![201])));
+    assert_eq!(
+        slot.blob(201).reserved_gas_tokens,
+        Some(Amount::new(CHECK / 10 * 48))
+    );
+}
+
+/// P8-92: registered senders' bytes leave room for the emergency registrations, whether the
+/// slot's blobs run or wait.
+#[test]
+fn registered_bytes_leave_room_for_registrations() {
+    let registration = borsh::to_vec(&tx(10)).unwrap();
+    // A registered batch blob of `len` bytes.
+    let sized = |id, len: usize| {
+        let overhead = borsh::to_vec(&vec![tx(len)]).unwrap().len() - len;
+        let data = borsh::to_vec(&vec![tx(len - overhead)]).unwrap();
+        assert_eq!(data.len(), len);
+        blob(id, 5, data)
+    };
+    for advance in [0, 2] {
+        let mut chain = chain();
+        chain.next(vec![], vec![]);
+        // Five blobs take what registered senders may; a sixth of 5 000 bytes, before the
+        // registration in DA order, would take what is kept for it.
+        let mut blobs = vec![own(1, 0, advance)];
+        blobs.extend((2..7).map(|id| sized(id, REGISTERED_BUDGET / 5)));
+        blobs.push(sized(7, 5_000));
+        blobs.push(blob(9, 9, registration.clone()));
+        let slot = chain.next(blobs, vec![]);
+        assert_eq!(reasons(&slot.discarded), [(7, Reason::OutOfCapacity)]);
+        if advance == 0 {
+            assert_eq!(chain.stored(2), (Some(6), 6));
+        } else {
+            assert_eq!(slot.ids(), [1, 2, 3, 4, 5, 6, 9]);
+        }
+    }
+}
+
+/// Defers `da(5)`'s one-transaction batch (id 1) in slot 1, then raises the base fee past twice
+/// what it was with 30 slots of full blocks.
+fn defer_then_raise_the_price(chain: &mut Chain) {
+    chain.next(vec![blob(1, 5, batch(1))], vec![]);
+    for number in 0..30 {
+        let empty = blob(2, 0, preferred(number, 0, 0));
+        chain.next_using(vec![empty], vec![], 100_000_000_000);
+    }
+}
+
+/// P8-84: a deferred blob whose price rose past its reservation takes the rest from its active
+/// sender's stake and runs.
+#[test]
+fn a_deferred_blob_is_topped_up_from_the_stake() {
+    let mut chain = chain();
+    defer_then_raise_the_price(&mut chain);
+    let before = funds(&mut chain.runner);
+    let slot = chain.next_using(
+        vec![blob(3, 0, preferred(30, 1, 0))],
+        vec![],
+        100_000_000_000,
+    );
+    assert!(slot.discarded.is_empty());
+    assert_eq!(slot.shape(), [(1, vec![3]), (0, vec![1])]);
+    // One check at the release block's price.
+    let needed = CHECK / 10 * slot.prices[1];
+    assert!(needed > 2 * CHECK);
+    assert_eq!(slot.blob(1).reserved_gas_tokens, Some(Amount::new(needed)));
+    let after = funds(&mut chain.runner);
+    assert_eq!(after.u, before.u.map(|stake| stake - (needed - 2 * CHECK)));
+    assert_eq!(after.bank_account, before.bank_account + needed);
+    assert_eq!(chain.reserved(1, 1, 0), None);
+}
+
+/// P8-84: a slashed sender has no stake to top up from: its blob is dropped and refunded.
+#[test]
+fn a_slashed_senders_underfunded_blob_is_refunded() {
+    let mut chain = chain();
+    defer_then_raise_the_price(&mut chain);
+    chain.runner.with_kernel_state(|rt, state| {
+        rt.sequencer_registry
+            .slash_sequencer(&da(5), state)
+            .unwrap();
+    });
+    let held = chain.balance_of_u();
+    let slot = chain.next(vec![blob(3, 0, preferred(30, 1, 0))], vec![]);
+    assert_eq!(
+        reasons(&slot.discarded),
+        [(1, Reason::InsufficientReservedGas)]
+    );
+    assert_eq!(slot.ids(), [3]);
+    assert_eq!(chain.balance_of_u(), held + 2 * CHECK);
+    assert_eq!(chain.stored(1), (None, 0));
+}
+
+/// P8-87: proofs count toward the slot's cap like batches.
+#[test]
+fn proofs_count_toward_the_slots_cap() {
+    let mut chain = chain();
+    // Twenty pairs of a proof and an empty batch.
+    let (mut batches, mut proofs) = (Vec::new(), Vec::new());
+    for pair in 0..20_u8 {
+        let number = u64::from(pair) * 2;
+        proofs.push(blob(pair, 0, preferred_proof(number, 1)));
+        batches.push(blob(100 + pair, 0, preferred(number + 1, 0, 0)));
+    }
+    let slot = chain.next(batches, proofs);
+    assert!(slot.discarded.is_empty());
+    assert_eq!(slot.ids().len(), MAX_PREFERRED_BLOBS_PER_SLOT);
+    assert_eq!(slot.blocks.len(), 16);
+    assert_eq!(chain.next(vec![], vec![]).ids().len(), 8);
+}
+
+/// P8-87: 32 proofs with no batch among them are dropped, so that the sequence goes on.
+#[test]
+fn a_cap_of_proofs_with_no_batch_is_dropped() {
+    let mut chain = chain();
+    let proofs = (0..33_u8)
+        .map(|number| blob(number, 0, preferred_proof(number.into(), 1)))
+        .collect();
+    let slot = chain.next(vec![blob(100, 0, preferred(33, 0, 0))], proofs);
+    assert!(slot.blocks.is_empty());
+    let dropped: Vec<_> = (0..32_u8).map(|id| (id, Reason::TooManyDeferred)).collect();
+    assert_eq!(reasons(&slot.discarded), dropped);
+    assert_eq!(chain.next(vec![], vec![]).shape(), [(0, vec![32, 100])]);
+}
+
+/// P8-88: a preferred sequencer short of stake loses its proof and its batch, but the batch's
+/// block is made with its increase, and what it made visible runs.
+#[test]
+fn a_preferred_sequencer_short_of_stake_still_makes_its_blocks() {
+    let mut chain = chain();
+    chain.next(vec![blob(1, 5, batch(1))], vec![]);
+    // 49 checks leave less than one of the bond's 50.
+    let slot = chain.next(
+        vec![
+            blob(2, 0, preferred(0, 0, 49)),
+            blob(4, 0, preferred(2, 1, 1)),
+        ],
+        vec![blob(3, 0, preferred_proof(1, 1))],
+    );
+    assert_eq!(
+        reasons(&slot.discarded),
+        [
+            (3, Reason::SenderInsufficientStake),
+            (4, Reason::SenderInsufficientStake),
+        ]
+    );
+    assert_eq!(slot.shape(), [(0, vec![2]), (1, vec![]), (0, vec![1])]);
+}
+
+/// P8-88: three slots' deferred blobs released by two blocks of one slot.
+#[test]
+fn releases_follow_the_batch_that_makes_them_visible() {
+    let mut chain = chain();
+    for id in 1..=3 {
+        chain.next(vec![blob(id, 5, batch(1))], vec![]);
+    }
+    let slot = chain.next(vec![own(10, 0, 2), own(11, 1, 1)], vec![]);
+    assert!(slot.discarded.is_empty());
+    assert_eq!(
+        slot.shape(),
+        [(2, vec![10]), (0, vec![1, 2]), (1, vec![11]), (0, vec![3]),]
+    );
+    for stored_at in 1..=3 {
+        assert_eq!(chain.stored(stored_at), (None, 0));
+    }
+}
+
+/// §2.13: a blob too large to store is discarded with no charge.
+#[test]
+fn a_blob_too_large_to_store_is_not_deferred() {
     let mut chain = chain();
     let before = funds(&mut chain.runner);
     let large = blob(1, 5, vec![0; MAX_STORED_BLOB_BYTES + 1]);
     let slot = chain.next(vec![large], vec![]);
     assert_eq!(reasons(&slot.discarded), [(1, Reason::TooLargeToDefer)]);
     assert_eq!(funds(&mut chain.runner), before);
+}
 
-    let max = u8::try_from(MAX_DEFERRED_BLOBS_PER_SLOT).unwrap();
-    let blobs = (0..=max).map(|id| blob(id, 5, batch(0))).collect();
+/// P8-83 (a) and §2.13: the blob past the slot's 128 places is discarded with no charge, and
+/// emergency registrations keep their own 5 places beside them.
+#[test]
+fn registrations_keep_their_places_in_a_full_slot() {
+    let mut chain = Chain::new();
+    // Nine sequencers: eight fill the slot.
+    for byte in 20..29 {
+        register_at(&mut chain.runner, byte, 40 * CHECK);
+    }
+    let per_sender = u8::try_from(MAX_DEFERRED_BLOBS_PER_SENDER_PER_SLOT).unwrap();
+    let data = batch(1);
+    let mut blobs: Vec<_> = (0..128_u8)
+        .map(|id| blob(id, 20 + id / per_sender, data.clone()))
+        .collect();
+    assert_eq!(blobs.len(), MAX_DEFERRED_BLOBS_PER_SLOT as usize);
+    blobs.push(blob(128, 28, data.clone()));
+    let registration = borsh::to_vec(&tx(10)).unwrap();
+    blobs.extend((130..136).map(|id| blob(id, 9, registration.clone())));
+
     let slot = chain.next(blobs, vec![]);
-    assert_eq!(reasons(&slot.discarded), [(128, Reason::TooManyDeferred)]);
-    let charge = 128 * u128::try_from(batch(0).len()).unwrap() * PER_BYTE;
-    assert_eq!(funds(&mut chain.runner).u, Some(BOND - charge));
     assert_eq!(
-        chain.next(vec![own(200, 0, 2)], vec![]).ids().len(),
-        1 + usize::from(max)
+        reasons(&slot.discarded),
+        [
+            (128, Reason::TooManyDeferred),
+            (135, Reason::MaxAllowedUnregisteredBlobs),
+        ]
     );
+    assert_eq!(chain.stored(1), (Some(133), 133));
+    let stake = chain.runner.query(|rt, state| {
+        rt.sequencer_registry
+            .sender_balance(&da(28), state)
+            .unwrap()
+    });
+    assert_eq!(stake, Some(Amount::new(40 * CHECK)), "no charge");
+    assert_eq!(chain.next(vec![own(200, 0, 2)], vec![]).ids().len(), 134);
+    assert_eq!(chain.stored(1), (None, 0));
 }
 
 /// The largest blob that may be stored fits one state value with what is stored beside it.
@@ -461,7 +779,9 @@ proptest! {
         idle_slots in (DEFERRED_SLOTS_COUNT - 5)..(DEFERRED_SLOTS_COUNT + 5),
         steps in proptest::collection::vec(step(), 1..30),
     ) {
-        let mut chain = chain();
+        let mut chain = Chain::new();
+        // Enough for every reservation the steps can make.
+        register(&mut chain.runner, 200 * CHECK);
         idle(&mut chain, idle_slots);
         let mut next = 0;
         let mut id = 0_u8;
@@ -484,7 +804,10 @@ proptest! {
                 }
             }
             for dropped in &slot.discarded {
-                waiting.remove(&dropped.hash.0[0]);
+                prop_assert!(
+                    !waiting.contains_key(&dropped.hash.0[0]),
+                    "a waiting blob was discarded: {dropped:?}"
+                );
             }
             next = chain
                 .runner

@@ -14,14 +14,23 @@
 //!
 //! The rules:
 //! - **Order**: the batch namespace's blobs, then the proof namespace's, each in DA order.
-//! - **Size**: 48 MiB a slot, 9/10 the preferred sequencer's and the rest everyone else's.
+//! - **Size**: 48 MiB of arriving blobs a slot, 9/10 the preferred sequencer's and the rest
+//!   everyone else's. Deferred releases and saved preferred blobs come on top. 5,000 of the
+//!   others' bytes are kept for unregistered senders.
+//! - **Limit of forced registration**: nothing is charged for an emergency registration, so junk
+//!   blobs from fresh DA addresses can take a slot's 5 places for free (as upstream).
 //! - **Senders**: a batch or a proof of an active, registered sequencer; a batch from anyone else
 //!   may be one forced (emergency) registration.
 //! - **Paid for first**: a registered sender's blob is charged its decoding, then decoded. A blob
 //!   that runs escrows the pre-execution checks of its transactions, at the base fee of the next
-//!   block (chain-state's `next_base_fee_per_gas`; selection runs before the block begins); a
-//!   deferred one reserves twice that in the registry's escrow, and moves all of it when it is
-//!   released. An undecodable blob of a registered sender is slashed (and its DA address banned).
+//!   block (chain-state's `next_base_fee_per_gas`; selection runs before the block begins),
+//!   raised to the most it can be after the slot's earlier blocks
+//!   (`max_base_fee_per_gas_after`); a deferred one reserves twice the next block's cost in the
+//!   registry's escrow, and moves all of it when it is released, topped up from the stake of a
+//!   still active sender if it no longer covers one check. An undecodable blob of a registered sender is slashed (and its DA address banned).
+//! - **Forced inclusion's limit**: a blob above [`MAX_STORED_BLOB_BYTES`] can't be deferred, so a
+//!   transaction of about that size or more (below `MAX_FULLY_BAKED_TX_SIZE`) can be forced only
+//!   if it runs in the slot it arrives in.
 //! - **User state**: selection writes only the escrow transfers (to the bank's module account) of
 //!   the blobs that run in this slot, and the refund of a deferred blob it drops. The penalties
 //!   and the reservations are kernel records
@@ -71,8 +80,8 @@ use selendra_chain_state::ChainStateModule;
 use selendra_interface::common::SlotNumber;
 use selendra_interface::da::DaSpec;
 use selendra_modules_api::{
-    Context, GenesisState, KernelStateAccessor, Module, ModuleId, ModuleInfo, NotInstantiable,
-    Spec, TxState,
+    Context, GenesisState, KernelStateAccessor, MAX_ROLLUP_BLOCKS_PER_SLOT, Module, ModuleId,
+    ModuleInfo, NotInstantiable, Spec, TxState,
 };
 use selendra_sequencer_registry::SequencerRegistry;
 use selendra_state::metered::MAX_STATE_VALUE_SIZE;
@@ -82,14 +91,24 @@ use selendra_state::{KernelStateMap, KernelStateValue};
 /// (upstream's).
 pub const MAX_VISIBLE_HEIGHT_INCREASE_PER_SLOT: u64 = 10;
 
-/// The most preferred batches, so rollup blocks, one DA slot runs. The rest wait.
-pub const MAX_PREFERRED_BATCHES_PER_SLOT: usize = 32;
+/// The most preferred blobs, batches and proofs together, one DA slot runs, so also the most
+/// preferred blocks. The rest wait. Proofs with no batch among that many are dropped, since no
+/// slot could run the batch after them.
+pub const MAX_PREFERRED_BLOBS_PER_SLOT: usize = 32;
 
 /// The most preferred blobs kept for a later slot.
 pub const MAX_SAVED_PREFERRED_BLOBS: usize = 64;
 
-/// The most blobs deferred under one DA slot.
+/// The most blobs of registered senders deferred under one DA slot. Emergency registrations have
+/// their own places beside these.
 pub const MAX_DEFERRED_BLOBS_PER_SLOT: u32 = 128;
+
+// A slot's blocks: one per preferred batch, one of releases after each, and the forced one. The
+// fee parameters' activation lead relies on it.
+const _: () = assert!(2 * (MAX_PREFERRED_BLOBS_PER_SLOT as u64) < MAX_ROLLUP_BLOCKS_PER_SLOT);
+
+/// The most blobs of one DA sender deferred under one DA slot.
+pub const MAX_DEFERRED_BLOBS_PER_SENDER_PER_SLOT: u32 = 16;
 
 /// The most bytes a DA blob may have to be stored: what it decodes to, with the little stored
 /// beside it, fits one state value.
@@ -136,6 +155,34 @@ impl<S: Spec> BlobStorage<S> {
     ) -> Option<PreferredSequence> {
         let Ok(sequence) = self.preferred_sequence.get(state);
         sequence
+    }
+
+    /// The count and the entries stored under the true slot `slot`, at any index.
+    #[cfg(feature = "test-utils")]
+    pub fn stored_deferred(
+        &self,
+        slot: SlotNumber,
+        state: &mut KernelStateAccessor<'_, S>,
+    ) -> (Option<u32>, usize) {
+        let Ok(count) = self.deferred_count.get(&slot, state);
+        let entries = (0..256)
+            .filter(|&index| {
+                let key = DeferredKey { slot, index };
+                matches!(self.deferred_blobs.get(&key, state), Ok(Some(_)))
+            })
+            .count();
+        (count, entries)
+    }
+
+    /// The saved preferred blob with the sequence number `number`.
+    #[cfg(feature = "test-utils")]
+    pub fn saved_preferred_blob(
+        &self,
+        number: u64,
+        state: &mut KernelStateAccessor<'_, S>,
+    ) -> Option<SavedPreferredBlob> {
+        let Ok(blob) = self.saved_preferred_blobs.get(&number, state);
+        blob
     }
 }
 

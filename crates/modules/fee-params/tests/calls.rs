@@ -10,12 +10,15 @@ use selendra_fee_params::{
 };
 use selendra_governance::{Activation, ScheduleError};
 use selendra_interface::common::RollupHeight;
-use selendra_modules_api::{Amount, Percent};
+use selendra_modules_api::{Amount, MAX_ROLLUP_BLOCKS_PER_SLOT, Percent};
 use selendra_state::metered::{PhaseOutcome, RevertReason};
 
 fn at(height: u64) -> RollupHeight {
     RollupHeight::new(height)
 }
+
+/// The earliest activation of a change scheduled at genesis's height, 1.
+const EARLIEST: u64 = 1 + MIN_ACTIVATION_LEAD;
 
 /// Before `activate_at` the old parameters are in effect, from it on the new ones, read through
 /// `params_at` at any height (nothing ran at the activation block: reading is enough), and the
@@ -24,35 +27,35 @@ fn at(height: u64) -> RollupHeight {
 fn params_apply_at_activation_height() {
     let mut runner = runner();
     assert_eq!(runner.height(), at(1));
-    call(&mut runner, A, set(other_params(), 5)).expect_committed();
+    call(&mut runner, A, set(other_params(), EARLIEST)).expect_committed();
 
-    for height in [0, 1, 4] {
+    for height in [0, 1, EARLIEST - 1] {
         assert_eq!(params_at(&mut runner, height), devnet_params(), "{height}");
     }
-    for height in [5, 6, 1_000] {
+    for height in [EARLIEST, EARLIEST + 1, 1_000] {
         assert_eq!(params_at(&mut runner, height), other_params(), "{height}");
     }
     let pending = Some(Activation {
-        at: at(5),
+        at: at(EARLIEST),
         value: other_params(),
     });
     assert_eq!(pending_at(&mut runner, 1), pending);
-    assert_eq!(pending_at(&mut runner, 4), pending);
-    assert_eq!(pending_at(&mut runner, 5), None);
+    assert_eq!(pending_at(&mut runner, EARLIEST - 1), pending);
+    assert_eq!(pending_at(&mut runner, EARLIEST), None);
 
     // The blocks go by, nothing writes: the same answers.
-    runner.advance_blocks(5);
-    assert_eq!(runner.height(), at(6));
-    assert_eq!(params_at(&mut runner, 4), devnet_params());
-    assert_eq!(params_at(&mut runner, 5), other_params());
-    assert_eq!(pending_at(&mut runner, 6), None);
+    runner.advance_blocks(MIN_ACTIVATION_LEAD);
+    assert_eq!(runner.height(), at(EARLIEST));
+    assert_eq!(params_at(&mut runner, EARLIEST - 1), devnet_params());
+    assert_eq!(params_at(&mut runner, EARLIEST), other_params());
+    assert_eq!(pending_at(&mut runner, EARLIEST), None);
 }
 
 /// The initial base fee is kept as genesis wrote it; a call does not touch it.
 #[test]
 fn initial_base_fee_is_unchanged_by_calls() {
     let mut runner = runner();
-    call(&mut runner, A, set(other_params(), 5)).expect_committed();
+    call(&mut runner, A, set(other_params(), EARLIEST)).expect_committed();
     assert_eq!(
         runner
             .query(|rt, state| rt.fee_params.initial_base_fee_per_gas(state))
@@ -61,44 +64,45 @@ fn initial_base_fee_is_unchanged_by_calls() {
     );
 }
 
-/// The activation height must be ahead of the current block (`MIN_ACTIVATION_LEAD`, 1): the
-/// current height, and any earlier one, is `too_early`; the next block is allowed. A rejected
+/// The activation height must be ahead of the current block (`MIN_ACTIVATION_LEAD`,
+/// P8-91): anything nearer is `too_early`; that far is allowed. A rejected
 /// call changes nothing.
 #[test]
 fn activation_must_be_ahead() {
-    assert_eq!(MIN_ACTIVATION_LEAD, 1);
+    assert_eq!(MIN_ACTIVATION_LEAD, MAX_ROLLUP_BLOCKS_PER_SLOT + 1);
     let mut runner = runner();
     runner.advance_blocks(3);
     assert_eq!(runner.height(), at(4));
-    for height in [4, 3, 0] {
+    let earliest = 4 + MIN_ACTIVATION_LEAD;
+    for height in [earliest - 1, 5, 4, 3, 0] {
         let result = call(&mut runner, A, set(other_params(), height));
         assert_rejected(
             &result,
             FeeParamsError::Schedule(ScheduleError::TooEarly {
                 at: height,
-                earliest: 5,
+                earliest,
             }),
         );
         assert_eq!(
             rejected(&result),
-            serde_json::json!({"error_code": "too_early", "at": height, "earliest": 5})
+            serde_json::json!({"error_code": "too_early", "at": height, "earliest": earliest})
                 .as_object()
                 .unwrap()
                 .clone()
         );
         assert_eq!(pending_at(&mut runner, 4), None, "nothing written");
-        assert_eq!(params_at(&mut runner, 100), devnet_params());
+        assert_eq!(params_at(&mut runner, earliest - 1), devnet_params());
     }
-    call(&mut runner, A, set(other_params(), 5)).expect_committed();
-    assert_eq!(params_at(&mut runner, 4), devnet_params());
-    assert_eq!(params_at(&mut runner, 5), other_params());
+    call(&mut runner, A, set(other_params(), earliest)).expect_committed();
+    assert_eq!(params_at(&mut runner, earliest - 1), devnet_params());
+    assert_eq!(params_at(&mut runner, earliest), other_params());
 }
 
 /// Only the governance admin schedules: another sender is `not_admin`, and nothing is written.
 #[test]
 fn non_admin_rejected() {
     let mut runner = runner();
-    let result = call(&mut runner, B, set(other_params(), 5));
+    let result = call(&mut runner, B, set(other_params(), EARLIEST));
     assert_rejected(
         &result,
         FeeParamsError::NotAdmin {
@@ -115,7 +119,7 @@ fn non_admin_rejected() {
 fn out_of_gas_writes_nothing() {
     let mut runner = runner();
     runner.set_gas(gas(1), price(1));
-    let result = call(&mut runner, A, set(other_params(), 5));
+    let result = call(&mut runner, A, set(other_params(), EARLIEST));
     assert!(matches!(
         result.outcome,
         PhaseOutcome::Reverted(RevertReason::Poisoned(_))
@@ -130,7 +134,8 @@ fn out_of_gas_writes_nothing() {
 #[cfg_attr(not(feature = "native"), allow(unused_variables))]
 fn a_new_call_replaces_the_pending_one() {
     let mut runner = runner();
-    let first = call(&mut runner, A, set(other_params(), 10)).expect_committed();
+    let (ten, twenty, thirty) = (EARLIEST + 10, EARLIEST + 20, EARLIEST + 30);
+    let first = call(&mut runner, A, set(other_params(), ten)).expect_committed();
     // Valid parameters that differ from both: the devnet's with another burn share.
     let again = devnet_params();
     let again = selendra_fee_params::FeeParams::new(
@@ -143,32 +148,32 @@ fn a_new_call_replaces_the_pending_one() {
         burn(99),
     )
     .unwrap();
-    let second = call(&mut runner, A, set(again.clone(), 20)).expect_committed();
+    let second = call(&mut runner, A, set(again.clone(), twenty)).expect_committed();
 
-    assert_eq!(params_at(&mut runner, 10), devnet_params());
-    assert_eq!(params_at(&mut runner, 19), devnet_params());
-    assert_eq!(params_at(&mut runner, 20), again);
+    assert_eq!(params_at(&mut runner, ten), devnet_params());
+    assert_eq!(params_at(&mut runner, twenty - 1), devnet_params());
+    assert_eq!(params_at(&mut runner, twenty), again);
     assert_eq!(
         pending_at(&mut runner, 1),
         Some(Activation {
-            at: at(20),
+            at: at(twenty),
             value: again.clone()
         })
     );
 
-    // Block 3's call replaces a change that is still pending (the one for height 20).
+    // Block 3's call replaces a change that is still pending (the one for height `twenty`).
     runner.advance_blocks(2);
-    let third = call(&mut runner, A, set(other_params(), 30)).expect_committed();
+    let third = call(&mut runner, A, set(other_params(), thirty)).expect_committed();
     assert_eq!(
-        params_at(&mut runner, 29),
+        params_at(&mut runner, thirty - 1),
         devnet_params(),
         "the change at 20 was replaced"
     );
-    assert_eq!(params_at(&mut runner, 30), other_params());
+    assert_eq!(params_at(&mut runner, thirty), other_params());
     assert_eq!(
         pending_at(&mut runner, 3),
         Some(Activation {
-            at: at(30),
+            at: at(thirty),
             value: other_params()
         })
     );
@@ -180,7 +185,7 @@ fn a_new_call_replaces_the_pending_one() {
             first.events_of::<Event<S>>(),
             [&Event::FeeParamsScheduled {
                 params: other_params(),
-                activate_at: at(10),
+                activate_at: at(ten),
                 replaced: None
             }]
         );
@@ -189,16 +194,16 @@ fn a_new_call_replaces_the_pending_one() {
             second.events_of::<Event<S>>(),
             [&Event::FeeParamsScheduled {
                 params: again.clone(),
-                activate_at: at(20),
-                replaced: Some(at(10))
+                activate_at: at(twenty),
+                replaced: Some(at(ten))
             }]
         );
         assert_eq!(
             third.events_of::<Event<S>>(),
             [&Event::FeeParamsScheduled {
                 params: other_params(),
-                activate_at: at(30),
-                replaced: Some(at(20))
+                activate_at: at(thirty),
+                replaced: Some(at(twenty))
             }]
         );
     }
@@ -210,12 +215,13 @@ fn a_new_call_replaces_the_pending_one() {
 #[cfg_attr(not(feature = "native"), allow(unused_variables))]
 fn an_activated_change_is_not_replaced() {
     let mut runner = runner();
-    call(&mut runner, A, set(other_params(), 3)).expect_committed();
-    runner.advance_blocks(3);
-    assert_eq!(runner.height(), at(4));
-    let result = call(&mut runner, A, set(devnet_params(), 9)).expect_committed();
-    assert_eq!(params_at(&mut runner, 8), other_params());
-    assert_eq!(params_at(&mut runner, 9), devnet_params());
+    call(&mut runner, A, set(other_params(), EARLIEST)).expect_committed();
+    runner.advance_blocks(MIN_ACTIVATION_LEAD);
+    assert_eq!(runner.height(), at(EARLIEST));
+    let later = 2 * EARLIEST;
+    let result = call(&mut runner, A, set(devnet_params(), later)).expect_committed();
+    assert_eq!(params_at(&mut runner, later - 1), other_params());
+    assert_eq!(params_at(&mut runner, later), devnet_params());
     // The activated value is current now: a read is for the current height or a later one.
     #[cfg(feature = "native")]
     {
@@ -224,7 +230,7 @@ fn an_activated_change_is_not_replaced() {
             result.events_of::<Event<S>>(),
             [&Event::FeeParamsScheduled {
                 params: devnet_params(),
-                activate_at: at(9),
+                activate_at: at(later),
                 replaced: None
             }]
         );

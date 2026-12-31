@@ -1334,8 +1334,8 @@ fn burn_percentages_zero_and_one_hundred() {
 #[test]
 fn a_fee_parameter_change_takes_effect_at_its_height() {
     let mut runner = runner();
-    let activate_at = runner.height().saturating_add(2);
-    assert_eq!(activate_at.get(), runner.height().get() + 2);
+    let lead = selendra_fee_params::MIN_ACTIVATION_LEAD;
+    let activate_at = runner.height().saturating_add(lead + 1);
     let params = fee_params(50);
     admin_call(
         &mut runner,
@@ -1355,7 +1355,9 @@ fn a_fee_parameter_change_takes_effect_at_its_height() {
     };
     // The change is scheduled, not in effect: 10% of 200 is burned.
     assert_eq!(paid(&mut runner), (180, 20));
-    runner.next_block();
+    while runner.height().get() + 1 < activate_at.get() {
+        runner.next_block();
+    }
     assert_eq!(runner.height().get() + 1, activate_at.get());
     assert_eq!(paid(&mut runner), (180, 20));
     runner.next_block();

@@ -19,7 +19,7 @@ use selendra_sequencer_registry::{DEFERRED_SLOTS_COUNT, DaAddress};
 use crate::selection::{Namespace, Price, da_order};
 use crate::size::SizeBudget;
 use crate::{
-    BlobStorage, MAX_PREFERRED_BATCHES_PER_SLOT, MAX_SAVED_PREFERRED_BLOBS, MAX_STORED_BLOB_BYTES,
+    BlobStorage, MAX_PREFERRED_BLOBS_PER_SLOT, MAX_SAVED_PREFERRED_BLOBS, MAX_STORED_BLOB_BYTES,
     MAX_VISIBLE_HEIGHT_INCREASE_PER_SLOT, PreferredBatchData, PreferredData, PreferredProofData,
     SavedPreferredBlob,
 };
@@ -63,8 +63,10 @@ impl<S: Spec> BlobStorage<S> {
     /// ([`BlobSelector`](selendra_modules_api::BlobSelector)'s contract).
     ///
     /// With a preferred sequencer (read once, here): each of its batches that is next in sequence
-    /// makes a block; the others' blobs run once their slot is visible. Without one: recovery,
-    /// two slots per DA slot, then based sequencing.
+    /// makes a block, at most [`MAX_PREFERRED_BLOBS_PER_SLOT`] batches and proofs a slot; the
+    /// others' blobs run once their slot is visible. What runs is escrowed at the most its
+    /// block's base fee can be. Without one: recovery, two slots per DA slot, then based
+    /// sequencing.
     pub fn select_blobs_for_soft_confirmations(
         &mut self,
         blobs: RelevantBlobIters<&mut [<S::Da as DaSpec>::BlobTransaction]>,
@@ -136,7 +138,7 @@ impl<S: Spec> BlobStorage<S> {
         for (namespace, blob) in blobs {
             let id: [u8; 32] = blob.hash().into();
             let len = blob.total_len();
-            if !budget.fits(len) {
+            if !budget.fits(len, true) {
                 discard(id, BlobDiscardReason::OutOfCapacity);
                 continue;
             }
@@ -157,7 +159,7 @@ impl<S: Spec> BlobStorage<S> {
                 discard(id, BlobDiscardReason::SequenceNumberTooLow);
             } else if sequence.saved.contains(&number) || arrived.contains_key(&number) {
                 discard(id, BlobDiscardReason::DuplicateSequenceNumber);
-            } else if budget.take(len) {
+            } else if budget.take(len, true) {
                 // It was checked to fit.
                 let blob = SavedPreferredBlob { id, data };
                 arrived.insert(number, Arrival { blob, len });
@@ -169,8 +171,9 @@ impl<S: Spec> BlobStorage<S> {
         let mut proofs = Vec::new();
         let mut number = sequence.next;
         let mut next = sequence.next;
-        // Bounded: each turn takes an arrived or a saved blob.
-        while run.len() < MAX_PREFERRED_BATCHES_PER_SLOT {
+        let mut taken = 0_usize;
+        // Bounded: each turn takes an arrived or a saved blob, batches and proofs alike.
+        while taken < MAX_PREFERRED_BLOBS_PER_SLOT {
             let (blob, len) = if let Some(arrival) = arrived.remove(&number) {
                 (arrival.blob, Some(arrival.len))
             } else if sequence.saved.contains(&number) {
@@ -184,6 +187,7 @@ impl<S: Spec> BlobStorage<S> {
             } else {
                 break;
             };
+            taken = taken.saturating_add(1);
             match blob.data {
                 PreferredData::Proof(proof) => proofs.push((number, blob.id, proof, len)),
                 PreferredData::Batch(batch) => {
@@ -208,6 +212,17 @@ impl<S: Spec> BlobStorage<S> {
                 break;
             };
             number = following;
+        }
+        // A whole slot's blobs and no batch: no slot could reach the batch after these proofs,
+        // and the sequence would stop for good. They are dropped, and their numbers used up.
+        if run.is_empty() && taken == MAX_PREFERRED_BLOBS_PER_SLOT {
+            for (used, id, ..) in proofs.drain(..) {
+                if sequence.saved.remove(&used) {
+                    let Ok(()) = self.saved_preferred_blobs.delete(&used, state);
+                }
+                next = used.saturating_add(1);
+                discard(id, BlobDiscardReason::TooManyDeferred);
+            }
         }
         sequence.next = next;
 
@@ -270,19 +285,24 @@ impl<S: Spec> BlobStorage<S> {
         }
 
         let run_now = reached > visible && reached == true_slot;
+        // Selected once their block's place, so its price, is known.
         let mut current = if run_now {
-            self.select_in_da_order(others.into_iter(), price, state, discarded)
+            Some(others)
         } else {
             self.defer_blobs(others.into_iter(), price, true_slot, state, discarded);
-            Vec::new()
+            None
         };
 
         let mut blocks = Vec::new();
         let mut visible = visible;
         for (run, increase) in run.into_iter().zip(increases) {
             let mut blobs = Vec::new();
+            let timestamp = run.batch.timestamp;
+            let escrow_price = self
+                .chain_state
+                .max_base_fee_per_gas_after(blocks.len(), state);
             for (id, proof) in run.proofs {
-                match self.escrow(&da_address, 1, price, state) {
+                match self.escrow(&da_address, 1, escrow_price, state) {
                     Some(funds) => blobs.push(SelectedBlob {
                         blob_data: BlobDataWithId::Proof {
                             proof: proof.proof.into(),
@@ -297,7 +317,7 @@ impl<S: Spec> BlobStorage<S> {
             }
             let funds = u32::try_from(run.batch.txs.len())
                 .ok()
-                .and_then(|checks| self.escrow(&da_address, checks, price, state));
+                .and_then(|checks| self.escrow(&da_address, checks, escrow_price, state));
             match funds {
                 Some(funds) => blobs.push(SelectedBlob {
                     blob_data: BlobDataWithId::Batch(BatchWithId {
@@ -311,25 +331,49 @@ impl<S: Spec> BlobStorage<S> {
                 // The block is made all the same: the increase was decided with it.
                 None => discarded.push(short_of_stake(run.id)),
             }
-            blocks.push(block(increase, Some(run.batch.timestamp), blobs));
+            blocks.push(block(increase, Some(timestamp), blobs));
 
+            let escrow_price = self
+                .chain_state
+                .max_base_fee_per_gas_after(blocks.len(), state);
             let mut released = Vec::new();
             for _ in 0..increase {
                 visible = visible.saturating_add(1);
-                self.release_deferred(visible, price, state, &mut released, discarded);
+                self.release_deferred(visible, escrow_price, state, &mut released, discarded);
             }
-            if increase > 0 && visible == true_slot {
-                released.append(&mut current);
+            if increase > 0
+                && visible == true_slot
+                && let Some(others) = current.take()
+            {
+                released.append(&mut self.select_in_da_order(
+                    others.into_iter(),
+                    price,
+                    escrow_price,
+                    state,
+                    discarded,
+                ));
             }
             if !released.is_empty() {
-                blocks.push(block(0, None, released));
+                // The batch's time: the DA time would pin every later block of the slot to it.
+                blocks.push(block(0, Some(timestamp), released));
             }
         }
         if forced {
             let slot = visible.saturating_add(1);
+            let escrow_price = self
+                .chain_state
+                .max_base_fee_per_gas_after(blocks.len(), state);
             let mut released = Vec::new();
-            self.release_deferred(slot, price, state, &mut released, discarded);
-            released.append(&mut current);
+            self.release_deferred(slot, escrow_price, state, &mut released, discarded);
+            if let Some(others) = current.take() {
+                released.append(&mut self.select_in_da_order(
+                    others.into_iter(),
+                    price,
+                    escrow_price,
+                    state,
+                    discarded,
+                ));
+            }
             blocks.push(block(1, None, released));
         }
         blocks
@@ -352,8 +396,8 @@ impl<S: Spec> BlobStorage<S> {
             // Left over only if the lag was 2 a moment ago.
             let previous = SlotNumber::new(true_slot.get().saturating_sub(1));
             self.release_deferred(previous, price, state, &mut released, discarded);
-            let mut current =
-                self.select_in_da_order(da_order::<S>(blobs), price, state, discarded);
+            let blobs = da_order::<S>(blobs);
+            let mut current = self.select_in_da_order(blobs, price, price, state, discarded);
             released.append(&mut current);
             return block(lag, None, released);
         }

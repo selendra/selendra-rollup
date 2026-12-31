@@ -302,21 +302,24 @@ fn the_base_fee_and_gas_limit_come_from_the_chain_info_and_fee_params() {
         selendra_modules_api::Percent::new(10).unwrap(),
     )
     .unwrap();
+    let activate_at = runner
+        .height()
+        .saturating_add(selendra_fee_params::MIN_ACTIVATION_LEAD);
     runner
         .call_module::<selendra_fee_params::FeeParamsModule<S>>(
             FeeCall::SetFeeParams {
                 params,
-                activate_at: at(5),
+                activate_at,
             },
             &context(addr(A)),
         )
         .expect_committed();
-    while runner.height() < at(4) {
+    while runner.height().saturating_add(1) < activate_at {
         runner.next_block();
         assert_eq!(env(&mut runner).gas_limit, 100_000_000_000);
     }
     runner.next_block();
-    assert_eq!(runner.height(), at(5));
+    assert_eq!(runner.height(), activate_at);
     assert_eq!(env(&mut runner).gas_limit, 150_000_000_000);
     runner.next_block();
     assert_eq!(head(&mut runner).gas_limit, 150_000_000_000);
@@ -422,7 +425,7 @@ fn the_per_transaction_gas_cap_is_the_smaller_of_the_eip_and_the_fee_parameters(
     // The genesis `max_tx_gas` (1e9) is above the EIP's cap.
     let mut runner = runner();
     assert_eq!(env(&mut runner).tx_gas_cap, selendra_evm::MAX_EVM_TX_GAS);
-    // From height 3, a `max_tx_gas` of [10,000,000, 12,000,000] (the smaller dimension, through
+    // From its activation on, a `max_tx_gas` of [10,000,000, 12,000,000] (the smaller dimension, through
     // the ratio, is below 2^24).
     let params = selendra_fee_params::FeeParams::new(
         selendra_modules_api::GasUnit::from([100_000_000_000; 2]),
@@ -434,20 +437,26 @@ fn the_per_transaction_gas_cap_is_the_smaller_of_the_eip_and_the_fee_parameters(
         selendra_modules_api::Percent::new(10).unwrap(),
     )
     .unwrap();
+    let activate_at = runner
+        .height()
+        .saturating_add(selendra_fee_params::MIN_ACTIVATION_LEAD);
     runner
         .call_module::<selendra_fee_params::FeeParamsModule<S>>(
             FeeCall::SetFeeParams {
                 params,
-                activate_at: at(3),
+                activate_at,
             },
             &context(addr(A)),
         )
         .expect_committed();
+    while runner.height().saturating_add(2) < activate_at {
+        runner.next_block();
+    }
     runner.next_block();
     assert_eq!(env(&mut runner).tx_gas_cap, selendra_evm::MAX_EVM_TX_GAS);
     runner.next_block();
     let capped = env(&mut runner);
-    assert_eq!(capped.number, 3);
+    assert_eq!(capped.number, activate_at.get());
     assert_eq!(
         capped.tx_gas_cap,
         evm_gas_limit([10_000_000, 12_000_000], EVM_GAS_RATIO)

@@ -264,7 +264,7 @@ pub enum BlobDiscardReason {
     /// The blob is too large to be processed with the remaining capacity to accept blobs this slot
     OutOfCapacity,
     /// The blob has insufficient reserved gas to cover the pre-execution checks. This happens when the gas price more
-    /// than doubles while a blob is in storage.
+    /// than doubles while a blob is in storage, and its sender's stake can't cover the rest.
     InsufficientReservedGas,
     /// The blob was not serialized correctly
     InvalidSerialization,
@@ -276,6 +276,8 @@ pub enum BlobDiscardReason {
     TooLargeToDefer,
     /// The blob would have to be stored, and as many as may be are already.
     TooManyDeferred,
+    /// The batch would have to be stored, and holds no transaction.
+    EmptyBatch,
 }
 
 /// The discarded blob.

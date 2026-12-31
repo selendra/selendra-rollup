@@ -148,6 +148,11 @@ pub trait ChainState {
     ) -> <<Self::Spec as Spec>::Storage as Storage>::Root;
 }
 
+/// The most rollup blocks one DA slot makes: 32 preferred batches' blocks, a release block after
+/// each and the forced catch-up's. A change of the fee parameters is scheduled further ahead than
+/// this, so that blob selection knows the parameters of every block of its slot.
+pub const MAX_ROLLUP_BLOCKS_PER_SLOT: u64 = 2 * 32 + 1;
+
 /// What the blob selector decides about a rollup block, which [`ChainState::begin_rollup_block`]
 /// applies. It stays in the process: it has no encoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

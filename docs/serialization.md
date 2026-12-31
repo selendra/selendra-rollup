@@ -1646,7 +1646,9 @@ applies from its activation height: `next = max(computed, floor)`).
 | 0 | `SetFeeParams { params, activate_at }` | `{"set_fee_params": {"params": {…}, "activate_at": 7}}` |
 
 `SetFeeParams`: the sender must be the governance admin (`not_admin`), and `activate_at` at least
-`MIN_ACTIVATION_LEAD = 1` block after the current height (`too_early`, or `no_height_left`). It
+`MIN_ACTIVATION_LEAD = MAX_ROLLUP_BLOCKS_PER_SLOT + 1 = 66` blocks after the current height
+(`too_early`, or `no_height_left`): further than the blocks of one DA slot, so a change that
+applies to a slot's block was scheduled before blob selection ran (P8-91). It
 replaces a change still pending (how a mistake is undone before it activates; there is no cancel
 call). Event `FeeParamsScheduled { params, activate_at, replaced }` (tag 0; `replaced`: the
 activation height of the pending change it replaced, an `Option`). Errors: `{"error_code":
@@ -2322,9 +2324,10 @@ Every item is **kernel** state, borsh; genesis writes none.
 | Constant | Value | |
 |---|---|---|
 | `MAX_VISIBLE_HEIGHT_INCREASE_PER_SLOT` | 10 | over all of a slot's preferred batches |
-| `MAX_PREFERRED_BATCHES_PER_SLOT` | 32 | the rest wait |
+| `MAX_PREFERRED_BLOBS_PER_SLOT` | 32 | batches and proofs together; the rest wait |
 | `MAX_SAVED_PREFERRED_BLOBS` | 64 | |
-| `MAX_DEFERRED_BLOBS_PER_SLOT` | 128 | |
+| `MAX_DEFERRED_BLOBS_PER_SLOT` | 128 | registered senders' blobs; emergency registrations have 5 places beside them |
+| `MAX_DEFERRED_BLOBS_PER_SENDER_PER_SLOT` | 16 | per DA sender |
 | `MAX_STORED_BLOB_BYTES` | 1 MiB − 4 KiB | the DA blob's length, saved or deferred |
 | `DEFERRAL_PRICE_FACTOR` | 2 | |
 
@@ -2335,7 +2338,10 @@ It takes the batch namespace's blobs, then the proof namespace's, each in DA ord
 1. **Size:** the blob's length must fit what is left of the slot's non-preferred bytes, else
    `OutOfCapacity` (the blob is not read). `MAX_ALLOWED_DATA_SIZE_RETURNED_BY_BLOB_STORAGE` =
    48 MiB (50_331_648); the preferred share is 9/10 (`PREFERRED_DATA_FRACTION`) and the rest,
-   5_033_172 bytes, is the others'. Only a selected blob takes its length from it.
+   5_033_172 bytes, is the others'. Of those, `5 × 1_000` = 5_000 are kept for unregistered
+   senders (emergency registrations): registered senders' blobs, run or deferred, have
+   5_028_172. Only a selected blob takes its length from it. The 48 MiB
+   bounds the blobs arriving in a slot; deferred releases and saved preferred blobs come on top.
 2. **A batch blob of a sender that may not sequence** (unknown, or withdrawing) is an emergency
    registration: after `UNREGISTERED_BLOBS_PER_SLOT` = 5 of them,
    `MaxAllowedUnregisteredBlobs`; above 1_000 bytes, `EmergencyRegistrationTooLarge` (it does not
@@ -2357,8 +2363,14 @@ sequencer: the charge and the slash are kernel records.
 
 #### Soft confirmations
 
-The preferred sequencer is read once per slot. The price is the next block's base fee for
-everything the slot does.
+The preferred sequencer is read once per slot. Decoding charges and reservations use the next
+block's base fee `p_0`. Escrows of what runs use the most the base fee of its block can be: for a
+block with `k` blocks before it in the slot, `p_k` is the fee rule (`next_base_fee`) applied `k`
+times from `p_0` to a parent that used its whole gas limit: what `k` full blocks give, saturating
+at `u128::MAX` (the blob is then short of stake). Step `j` takes the fee parameters in effect at
+the next block's height plus `j`. A change pending then can still be replaced by a transaction
+before it applies, so each step is the greater of the scheduled rule's and the current one's,
+per gas dimension. Chain-state's `max_base_fee_per_gas_after`.
 
 **With one**, its blobs (batch namespace, then proof) share 9/10 of the 48 MiB
 (45_298_476 bytes), everyone else's the rest. Each is charged and decoded as above; then by its
@@ -2367,14 +2379,17 @@ sequence number:
 - below `next`: `SequenceNumberTooLow`; already saved or seen in this slot:
   `DuplicateSequenceNumber`;
 - the run is `next, next+1, …` from this slot's blobs and the saved ones, up to its last batch and
-  at most 32 batches; `next` moves past it;
+  at most 32 blobs, batches and proofs together; `next` moves past it. If 32 blobs in a row are
+  all proofs, no slot could reach the batch after them: they are dropped (`TooManyDeferred`) and
+  `next` moves past them;
 - the others are saved: `TooManyDeferred` if 64 are, `TooLargeToDefer` if above the stored cap.
   None of these slashes.
 
 Each batch of the run makes a rollup block with `timestamp` the batch's and `increase =
 min(requested, true − visible, 10 − the slot's increases so far)`, holding the proofs before it
-and the batch, each escrowed as above (`SenderInsufficientStake` discards one; its block is made
-all the same). After a block with an increase, a block with `increase = 0` and no timestamp holds
+and the batch, each escrowed at its block's `p_k` (`SenderInsufficientStake` discards one; its
+block is made all the same). After a block with an increase, a block with `increase = 0` and that
+batch's timestamp holds
 the blobs deferred under the slots it made visible, in slot then stored order, followed, if it
 reached the true slot, by this slot's blobs of the others (selected as in based sequencing). It is
 omitted if empty. If the slot's increase is 0 and `visible + DEFERRED_SLOTS_COUNT ≤ true`, one
@@ -2382,17 +2397,29 @@ block with `increase = 1` runs the next slot's deferred blobs (the forced catch-
 
 **Deferral.** The others' blobs that do not run in their slot are deferred under it. In this
 order: they must fit the non-preferred bytes (`OutOfCapacity`), be at most 1 MiB − 4 KiB
-(`TooLargeToDefer`) and be among the slot's first 128 (`TooManyDeferred`), all before any charge.
+(`TooLargeToDefer`) and, for a registered sender, be among the slot's first 128 and the sender's
+first 16 (`TooManyDeferred`), all before any charge. A registered sender's empty batch is charged
+its decoding and discarded (`EmptyBatch`). Emergency registrations take none of the 128 places.
 A registered sender is charged the decoding, then `checks · MAX_SEQUENCER_EXEC_GAS_PER_TX · price
 · 2` is reserved from its stake in the registry's `escrow` map, under
 `DerivedHolder = SHA-256(blob id ‖ index u32 LE ‖ true slot u64 LE)`. No user state changes. An
 emergency registration (same limits as above) reserves nothing.
 
-**Release.** If the reservation covers one check at the release block's price (an empty batch
-needs none), all of it moves to the bank's module account as the blob's escrow; else it is
-refunded to the sender's rollup address and the blob is dropped (`InsufficientReservedGas`). A
-released blob of a sequencer slashed or gone since still runs; its escrow is returned as any
-unregistered sender's. Size is not checked again.
+**Release.** What is needed is one check at the release block's `p_k`. If the reservation is
+short of it, the rest is taken from the sender's stake, if the sender is still active and has it.
+The reservation, or what is needed if more, moves to the bank's module account as the blob's
+escrow; else the reservation is refunded to the sender's rollup address and the blob is dropped
+(`InsufficientReservedGas`). A released blob of a sequencer slashed or gone since still runs if
+its reservation covers the check; its escrow is returned as any unregistered sender's. Size is
+not checked again.
+
+**Limit of forced registration.** Nothing is charged for an emergency registration, so junk
+blobs of at most 1_000 bytes from fresh DA addresses can take a slot's 5 places for free (as
+upstream).
+
+**Limit of forced inclusion.** A blob above `MAX_STORED_BLOB_BYTES` (1 MiB − 4 KiB) can't be
+deferred, and that is below `MAX_FULLY_BAKED_TX_SIZE`: a transaction of about that size or more
+can be forced into the chain only if its blob runs in the slot it arrives in.
 
 **Without a preferred sequencer (recovery).** The saved preferred blobs are deleted. While `true
 − visible ≥ 2`, the slot's blobs are deferred and one block advances by 2, running those two

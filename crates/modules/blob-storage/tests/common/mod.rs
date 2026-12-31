@@ -11,6 +11,7 @@ use selendra_blob_storage::{BlobStorage, PreferredBatchData, PreferredProofData}
 use selendra_chain_state::{ChainStateConfig, ChainStateModule};
 use selendra_fee_params::{FeeParams, FeeParamsConfig, FeeParamsModule};
 use selendra_governance::{Governance, GovernanceConfig};
+use selendra_interface::common::{RollupHeight, SlotNumber};
 use selendra_interface::crypto::CredentialId;
 use selendra_interface::da::{RelevantBlobIters, Time};
 use selendra_interface::stf::{BlobDiscardReason, DiscardedBlob, ExecutionContext, FullyBakedTx};
@@ -56,6 +57,8 @@ pub const PER_BYTE: u128 = 2 * PRICE;
 pub const CHECK: u128 = 2 * 1_000_000_000 * PRICE;
 /// The non-preferred senders' bytes of a slot.
 pub const BUDGET: usize = 5_033_172;
+/// What registered ones among them may take: 5 000 are kept for emergency registrations.
+pub const REGISTERED_BUDGET: usize = BUDGET - 5_000;
 
 pub fn addr(byte: u8) -> <S as Spec>::Address {
     standard_address::<S>(byte)
@@ -72,33 +75,39 @@ pub fn price(value: u128) -> GasPrice<2> {
 
 pub fn runner() -> Runner {
     let gas = |value| GasUnit::<2>::from([value; 2]);
+    let params = FeeParams::new(
+        gas(100_000_000_000),
+        gas(1_000_000_000),
+        gas(500_000),
+        price(1),
+        48,
+        2,
+        Percent::new(10).unwrap(),
+    )
+    .unwrap();
+    runner_with(params, BOND)
+}
+
+/// [`runner`] with these fee parameters and this bond of the genesis sequencer.
+pub fn runner_with(params: FeeParams<<S as Spec>::Gas>, seq_bond: u128) -> Runner {
     let config = RtGenesisConfig {
         governance: GovernanceConfig { admin: addr(A) },
         bank: BankConfig {
             gas_token_balances: vec![
                 (addr(U), Amount::new(FUNDS)),
-                (addr(SEQ), Amount::new(FUNDS)),
+                (addr(SEQ), Amount::new(FUNDS.max(seq_bond))),
             ],
             tokens: Vec::new(),
         },
         sequencer_registry: SequencerRegistryConfig {
             seq_rollup_address: addr(SEQ),
             seq_da_address: da(0),
-            seq_bond: Amount::new(BOND),
+            seq_bond: Amount::new(seq_bond),
             minimum_bond: Amount::new(MINIMUM_BOND),
             is_preferred_sequencer: true,
         },
         fee_params: FeeParamsConfig {
-            params: FeeParams::new(
-                gas(100_000_000_000),
-                gas(1_000_000_000),
-                gas(500_000),
-                price(1),
-                48,
-                2,
-                Percent::new(10).unwrap(),
-            )
-            .unwrap(),
+            params,
             initial_base_fee_per_gas: price(PRICE),
         },
         chain_state: ChainStateConfig {
@@ -137,6 +146,32 @@ pub fn register(runner: &mut Runner, bond: u128) {
         amount: Amount::new(bond),
     };
     call(runner, U, 5, message);
+}
+
+/// `U` registers `da(byte)` with `bond`.
+pub fn register_at(runner: &mut Runner, byte: u8, bond: u128) {
+    let message = CallMessage::Register {
+        da_address: da(byte),
+        amount: Amount::new(bond),
+    };
+    call(runner, U, byte, message);
+}
+
+/// The preferred sequencer's owner starts its withdrawal.
+pub fn withdraw_preferred(runner: &mut Runner) {
+    let message = CallMessage::InitiateWithdrawal { da_address: da(0) };
+    call(runner, SEQ, 7, message);
+}
+
+/// The admin schedules `params` from the rollup height `at`.
+pub fn set_fee_params(runner: &mut Runner, params: FeeParams<<S as Spec>::Gas>, at: u64) {
+    let message = selendra_fee_params::CallMessage::SetFeeParams {
+        params,
+        activate_at: RollupHeight::new(at),
+    };
+    runner
+        .call_module::<FeeParamsModule<S>>(message, &context(A, 7))
+        .expect_committed();
 }
 
 /// `da(5)`'s owner adds `amount` to its stake.
@@ -209,6 +244,8 @@ pub fn header(number: u64) -> MockBlockHeader {
 pub struct Slot {
     pub blocks: Vec<SelectedRollupBlock<SelectedBlob<S>>>,
     pub discarded: Vec<DiscardedBlob>,
+    /// Each block's base fee, in the first dimension.
+    pub prices: Vec<u128>,
     /// The versions after the slot.
     pub true_slot: u64,
     pub visible: u64,
@@ -295,8 +332,11 @@ impl Chain {
             let (output, discarded) = rt
                 .blob_storage
                 .select_blobs_for_soft_confirmations(blobs, state);
+            let mut prices = Vec::new();
             for block in &output.blocks {
-                rt.chain_state.begin_rollup_block(&block.info, state);
+                let info = rt.chain_state.begin_rollup_block(&block.info, state);
+                let fees: [Amount; 2] = (*info.base_fee_per_gas()).into();
+                prices.push(fees[0].get());
                 state.refresh_versions(|reader| rt.chain_state.read_versions(reader));
                 let used = GasUnit::<2>::from([gas_used; 2]);
                 rt.chain_state.end_rollup_block(&used, state);
@@ -304,6 +344,7 @@ impl Chain {
             Slot {
                 blocks: output.blocks,
                 discarded,
+                prices,
                 true_slot: state.true_slot_number().get(),
                 visible: state.current_visible_slot_number().get(),
             }
@@ -322,6 +363,14 @@ impl Chain {
                 .escrowed(&holder, state)
                 .unwrap()
                 .map(Amount::get)
+        })
+    }
+
+    /// The count and the number of entries stored under true slot `slot`.
+    pub fn stored(&mut self, slot: u64) -> (Option<u32>, usize) {
+        self.runner.with_kernel_state(|rt, state| {
+            rt.blob_storage
+                .stored_deferred(SlotNumber::new(slot), state)
         })
     }
 

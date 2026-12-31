@@ -19,11 +19,11 @@ use crate::size::SizeBudget;
 
 /// The most bytes an emergency registration blob may have (upstream's): a larger one is not
 /// decoded.
-const MAX_EMERGENCY_REGISTRATION_BLOB_SIZE: usize = 1000;
+pub(crate) const MAX_EMERGENCY_REGISTRATION_BLOB_SIZE: u32 = 1000;
 
 /// How many emergency registrations are decoded per DA slot (upstream's). Nobody pays for their
 /// decoding, and their sender has no stake to slash.
-const UNREGISTERED_BLOBS_PER_SLOT: u32 = 5;
+pub(crate) const UNREGISTERED_BLOBS_PER_SLOT: u32 = 5;
 
 /// The namespace a blob came from.
 #[derive(Clone, Copy)]
@@ -69,15 +69,18 @@ impl<S: Spec> BlobStorage<S> {
     ) -> (Vec<SelectedBlob<S>>, Vec<DiscardedBlob>) {
         let price = self.chain_state.next_base_fee_per_gas(state);
         let mut discarded = Vec::new();
-        let selected = self.select_in_da_order(da_order::<S>(blobs), price, state, &mut discarded);
+        let blobs = da_order::<S>(blobs);
+        let selected = self.select_in_da_order(blobs, price, price, state, &mut discarded);
         (selected, discarded)
     }
 
-    /// Selects `blobs`, in their order, within the non-preferred bytes, and escrows at `price`.
+    /// Selects `blobs`, in their order, within the non-preferred bytes; charges their decoding at
+    /// `price` and escrows at `escrow_price`.
     pub(crate) fn select_in_da_order<'a>(
         &mut self,
         blobs: impl Iterator<Item = (Namespace, &'a mut <S::Da as DaSpec>::BlobTransaction)>,
         price: Price<S>,
+        escrow_price: Price<S>,
         state: &mut KernelStateAccessor<'_, S>,
         discarded: &mut Vec<DiscardedBlob>,
     ) -> Vec<SelectedBlob<S>> {
@@ -90,21 +93,23 @@ impl<S: Spec> BlobStorage<S> {
             let sender = blob.sender();
             let len = blob.total_len();
             // The size comes first: a blob that does not fit is neither read nor charged.
-            let outcome = if !budget.fits(len) {
+            let registered = self.allowed_address(&sender, state).is_some();
+            let outcome = if !budget.fits(len, registered) {
                 Err(BlobDiscardReason::OutOfCapacity)
             } else {
                 match namespace {
                     Namespace::Batch => {
-                        self.select_batch(blob, id, price, &mut unregistered, state)
+                        let prices = (price, escrow_price);
+                        self.select_batch(blob, id, prices, &mut unregistered, state)
                     }
-                    Namespace::Proof => self.select_proof(blob, id, price, state),
+                    Namespace::Proof => self.select_proof(blob, id, (price, escrow_price), state),
                 }
             };
             // Only a blob that runs takes from the budget. It takes what was checked above, so it
             // cannot be refused here after its escrow was taken.
             let outcome = outcome.and_then(|blob| {
                 budget
-                    .take(len)
+                    .take(len, registered)
                     .then_some(blob)
                     .ok_or(BlobDiscardReason::OutOfCapacity)
             });
@@ -129,7 +134,7 @@ impl<S: Spec> BlobStorage<S> {
         &mut self,
         blob: &mut <S::Da as DaSpec>::BlobTransaction,
         id: [u8; 32],
-        price: Price<S>,
+        (price, escrow_price): (Price<S>, Price<S>),
         unregistered: &mut u32,
         state: &mut KernelStateAccessor<'_, S>,
     ) -> Outcome<S> {
@@ -146,7 +151,7 @@ impl<S: Spec> BlobStorage<S> {
             .ok_or_else(refused)?;
         let checks = u32::try_from(batch.len()).map_err(|_| refused())?;
         let funds = self
-            .escrow(&sender, checks, price, state)
+            .escrow(&sender, checks, escrow_price, state)
             .ok_or_else(refused)?;
         let batch = BatchWithId {
             batch: Arc::new(batch),
@@ -166,7 +171,9 @@ impl<S: Spec> BlobStorage<S> {
         if *unregistered >= UNREGISTERED_BLOBS_PER_SLOT {
             return Err(BlobDiscardReason::MaxAllowedUnregisteredBlobs);
         }
-        if blob.total_len() > MAX_EMERGENCY_REGISTRATION_BLOB_SIZE {
+        if u32::try_from(blob.total_len())
+            .map_or(true, |len| len > MAX_EMERGENCY_REGISTRATION_BLOB_SIZE)
+        {
             return Err(BlobDiscardReason::EmergencyRegistrationTooLarge);
         }
         // Counted before decoding: an invalid one costs the node the same.
@@ -179,7 +186,7 @@ impl<S: Spec> BlobStorage<S> {
         &mut self,
         blob: &mut <S::Da as DaSpec>::BlobTransaction,
         id: [u8; 32],
-        price: Price<S>,
+        (price, escrow_price): (Price<S>, Price<S>),
         state: &mut KernelStateAccessor<'_, S>,
     ) -> Outcome<S> {
         // Upstream's reason for every refused proof, a sender that is not allowed included.
@@ -189,7 +196,9 @@ impl<S: Spec> BlobStorage<S> {
         let proof = self
             .charge_and_decode::<Vec<u8>>(blob, price, state)
             .ok_or_else(refused)?;
-        let funds = self.escrow(&sender, 1, price, state).ok_or_else(refused)?;
+        let funds = self
+            .escrow(&sender, 1, escrow_price, state)
+            .ok_or_else(refused)?;
         let proof = BlobDataWithId::Proof {
             proof: proof.into(),
             id,

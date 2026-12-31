@@ -94,6 +94,21 @@ fn a_deferred_batch_runs_and_its_escrow_is_settled() {
     assert_eq!(stake, OTHER_BOND - 2 * price * len);
 }
 
+/// P8-86: a release block takes its batch's time, so the next batch's claimed time stands.
+#[test]
+fn a_release_block_keeps_the_claimed_time() {
+    let mut chain = chain();
+    register_non_preferred(&mut chain);
+    chain.next(Blobs::batches(vec![non_preferred_blob(2, 0)]));
+    // The slot's DA time is 60 s after genesis; visible slot 2's is 40.
+    let output = chain.next(Blobs::batches(vec![
+        preferred_blob_at(3, 1, 1, GENESIS_SECS + 45, Vec::new()),
+        preferred_blob_at(4, 2, 0, GENESIS_SECS + 50, Vec::new()),
+    ]));
+    assert_eq!(batches(&output), [(3, true), (2, true), (4, true)]);
+    assert_eq!(block_time(&chain.storage), GENESIS_SECS + 50);
+}
+
 /// §2.10: a sequencer slashed after its blob was deferred: the blob still runs, and what was
 /// reserved for it is burned like the rest of its stake.
 #[test]

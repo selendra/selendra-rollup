@@ -3,7 +3,7 @@
 mod common;
 
 use common::*;
-use selendra_fee_params::{CallMessage, FeeParamsModule, next_base_fee};
+use selendra_fee_params::{CallMessage, FeeParamsModule, MIN_ACTIVATION_LEAD, next_base_fee};
 use selendra_interface::common::{RollupHeight, SlotNumber, VisibleSlotNumber};
 use selendra_interface::da::BlockHeaderTrait;
 use selendra_modules_api::test_utils::context;
@@ -12,6 +12,23 @@ use selendra_modules_api::{
     PrivilegedKernelAccessor,
 };
 use selendra_state::CheckpointVersions;
+
+/// The earliest activation of a change scheduled by the runner's first call.
+const EARLIEST: u64 = 1 + MIN_ACTIVATION_LEAD;
+
+/// Begins blocks that use the gas target, which leaves the base fee as it is, until the next
+/// block to begin is at `height`.
+fn advance_to(runner: &mut Runner, height: u64) {
+    let current = |runner: &mut Runner| {
+        runner
+            .query(|rt, state| rt.chain_state.rollup_height(state))
+            .map_or(0, |height| height.get())
+    };
+    while current(runner) + 1 < height {
+        begin(runner, block(0, None));
+        end(runner, 50_000_000_000);
+    }
+}
 
 fn read_versions(runner: &mut Runner) -> CheckpointVersions {
     runner.with_kernel_state(|rt, state| {
@@ -180,16 +197,17 @@ fn a_zero_claim_follows_the_visible_slots_da_time() {
 #[test]
 fn base_fee_follows_the_parents_usage_and_the_params_at_the_height() {
     let mut runner = runner();
-    // Scheduled for chain-state's third block.
+    // Scheduled for chain-state's third block of those below.
     runner
         .call_module::<FeeParamsModule<S>>(
             CallMessage::SetFeeParams {
                 params: other_params(),
-                activate_at: RollupHeight::new(3),
+                activate_at: RollupHeight::new(EARLIEST),
             },
             &context(addr(A)),
         )
         .expect_committed();
+    advance_to(&mut runner, EARLIEST - 2);
 
     let first = begin(&mut runner, block(0, None));
     assert_eq!(
@@ -198,7 +216,7 @@ fn base_fee_follows_the_parents_usage_and_the_params_at_the_height() {
     );
 
     let mut parent = first;
-    for (height, (used, params)) in (2..).zip([
+    for (height, (used, params)) in (EARLIEST - 1..).zip([
         (80_000_000_000, devnet_params()),
         (100_000_000_000, other_params()),
         (200_000_000_000, other_params()),
@@ -209,7 +227,7 @@ fn base_fee_follows_the_parents_usage_and_the_params_at_the_height() {
         let next = begin(&mut runner, block(0, None));
         let expected = next_base_fee(&parent, &params);
         // P8-33: at the activation height, the old parameters would give another fee.
-        if height == 3 {
+        if height == EARLIEST {
             assert_ne!(expected, next_base_fee(&parent, &devnet_params()));
         }
         assert_ne!(expected, *parent.base_fee_per_gas());
@@ -230,12 +248,12 @@ fn next_base_fee_is_the_fee_of_the_block_that_begins() {
         next
     };
     let mut runner = runner();
-    // A higher floor from the fourth block.
+    // A higher floor from `EARLIEST` on.
     runner
         .call_module::<FeeParamsModule<S>>(
             CallMessage::SetFeeParams {
                 params: other_params(),
-                activate_at: RollupHeight::new(4),
+                activate_at: RollupHeight::new(EARLIEST),
             },
             &context(addr(A)),
         )
@@ -254,6 +272,7 @@ fn next_base_fee_is_the_fee_of_the_block_that_begins() {
     assert_ne!(third, second);
     // At the activation height.
     end(&mut runner, 50_000_000_000);
+    advance_to(&mut runner, EARLIEST);
     let fourth = next_then_begin(&mut runner);
     assert_eq!(fourth, other_params().min_base_fee_per_gas());
 }
@@ -433,4 +452,46 @@ fn slot_hashes_are_recorded_and_read_up_to_the_visible_slot() {
             Ok(None)
         );
     });
+}
+
+/// P8-91: a pending change that would slow the fee's rise can still be replaced before it
+/// applies, so the bound keeps to the current rule where that gives more.
+#[test]
+fn the_fee_bound_holds_when_a_pending_change_is_replaced() {
+    let mut runner = runner();
+    let current = devnet_params();
+    // An elasticity of 1: full blocks would not raise the fee.
+    let slower = selendra_fee_params::FeeParams::new(
+        current.block_gas_limit(),
+        current.max_tx_gas(),
+        current.max_forced_tx_gas(),
+        current.min_base_fee_per_gas(),
+        current.base_fee_max_change_denominator(),
+        1,
+        current.percent_base_fee_to_burn(),
+    )
+    .unwrap();
+    let schedule = |runner: &mut Runner, params, at| {
+        runner
+            .call_module::<FeeParamsModule<S>>(
+                CallMessage::SetFeeParams {
+                    params,
+                    activate_at: RollupHeight::new(at),
+                },
+                &context(addr(A)),
+            )
+            .expect_committed();
+    };
+    schedule(&mut runner, slower, EARLIEST);
+    advance_to(&mut runner, EARLIEST - 1);
+    let bound =
+        runner.with_kernel_state(|rt, state| rt.chain_state.max_base_fee_per_gas_after(3, state));
+
+    schedule(&mut runner, devnet_params(), 2 * EARLIEST);
+    let mut fee = price(0);
+    for _ in 0..4 {
+        fee = *begin(&mut runner, block(0, None)).base_fee_per_gas();
+        end(&mut runner, 100_000_000_000);
+    }
+    assert_eq!(fee, bound);
 }

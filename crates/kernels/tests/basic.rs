@@ -69,7 +69,10 @@ fn check_blob_selection2() {
         &mut runner,
         root(3),
         Vec::new(),
-        vec![blob(7, 0, proof(BUDGET - 4)), blob(8, 0, proof(50))],
+        vec![
+            blob(7, 0, proof(REGISTERED_BUDGET - 4)),
+            blob(8, 0, proof(50)),
+        ],
     );
     assert_eq!(third.ids(), [7]);
     assert_eq!(third.reasons(), [(8, Reason::OutOfCapacity)]);

@@ -75,6 +75,8 @@ pub const FUNDS: u128 = 10_000_000_000_000;
 pub const PRICE: u128 = 10;
 /// The non-preferred senders' bytes of a slot.
 pub const BUDGET: usize = 5_033_172;
+/// What registered senders among them may take: 5 000 are kept for emergency registrations.
+pub const REGISTERED_BUDGET: usize = BUDGET - 5_000;
 
 pub fn addr(byte: u8) -> <S as Spec>::Address {
     standard_address::<S>(byte)

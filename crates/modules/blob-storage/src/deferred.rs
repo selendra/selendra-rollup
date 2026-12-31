@@ -1,6 +1,7 @@
 //! Deferral: a blob that may not run yet is paid for and stored under its true slot, and released
 //! when that slot becomes visible. Nothing here may panic on any blob or stored value.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use selendra_bank::{DerivedHolder, TokenHolder};
@@ -11,13 +12,15 @@ use selendra_interface::zk::CryptoSpec;
 use selendra_modules_api::{
     Amount, BatchWithId, BlobDataWithId, KernelStateAccessor, SelectedBlob, Spec,
 };
+use selendra_sequencer_registry::DaAddress;
 use sha2::Digest;
 
-use crate::selection::{Namespace, Price, check_cost};
+use crate::selection::{Namespace, Price, UNREGISTERED_BLOBS_PER_SLOT, check_cost};
 use crate::size::SizeBudget;
 use crate::{
     BlobStorage, DEFERRAL_PRICE_FACTOR, DeferredBlob, DeferredKey, DeferredPayload,
-    DeferredSequencer, MAX_DEFERRED_BLOBS_PER_SLOT, MAX_STORED_BLOB_BYTES,
+    DeferredSequencer, MAX_DEFERRED_BLOBS_PER_SENDER_PER_SLOT, MAX_DEFERRED_BLOBS_PER_SLOT,
+    MAX_STORED_BLOB_BYTES,
 };
 
 impl<S: Spec> BlobStorage<S> {
@@ -36,26 +39,52 @@ impl<S: Spec> BlobStorage<S> {
         let Ok(stored) = self.deferred_count.get(&slot, state);
         let stored = stored.unwrap_or(0);
         let mut count = stored;
+        // The places registered senders have taken: emergency registrations take none of them.
+        let mut registered = stored;
+        let mut by_sender = BTreeMap::<_, u32>::new();
         for (namespace, blob) in blobs {
             let id: [u8; 32] = blob.hash().into();
             let len = blob.total_len();
+            let sender = blob.sender();
+            let address = self.allowed_address(&sender, state);
+            let places_taken = address.is_some()
+                && (registered >= MAX_DEFERRED_BLOBS_PER_SLOT
+                    || by_sender
+                        .get(&sender)
+                        .is_some_and(|taken| *taken >= MAX_DEFERRED_BLOBS_PER_SENDER_PER_SLOT));
             // Every refusal that needs no decoding comes before any charge.
-            let outcome = if !budget.fits(len) {
+            let outcome = if !budget.fits(len, address.is_some()) {
                 Err(BlobDiscardReason::OutOfCapacity)
             } else if len > MAX_STORED_BLOB_BYTES {
                 Err(BlobDiscardReason::TooLargeToDefer)
-            } else if count >= MAX_DEFERRED_BLOBS_PER_SLOT {
+            } else if places_taken {
                 Err(BlobDiscardReason::TooManyDeferred)
             } else {
                 let key = DeferredKey { slot, index: count };
-                self.deferred_blob(namespace, blob, key, price, &mut unregistered, state)
-                    .map(|deferred| {
-                        let Ok(()) = self.deferred_blobs.set(&key, &deferred, state);
-                    })
+                let sender = (sender, address);
+                self.deferred_blob(
+                    namespace,
+                    blob,
+                    sender,
+                    key,
+                    price,
+                    &mut unregistered,
+                    state,
+                )
+                .map(|deferred| {
+                    let Ok(()) = self.deferred_blobs.set(&key, &deferred, state);
+                })
             };
             match outcome {
                 // It was checked to fit.
-                Ok(()) if budget.take(len) => count = count.saturating_add(1),
+                Ok(()) if budget.take(len, address.is_some()) => {
+                    count = count.saturating_add(1);
+                    if address.is_some() {
+                        registered = registered.saturating_add(1);
+                        let taken = by_sender.entry(sender).or_default();
+                        *taken = taken.saturating_add(1);
+                    }
+                }
                 Ok(()) => {}
                 Err(reason) => discarded.push(DiscardedBlob {
                     hash: HexHash::new(id),
@@ -68,21 +97,22 @@ impl<S: Spec> BlobStorage<S> {
         }
     }
 
-    /// Decodes a blob to store under `key`; a registered sender pays the decoding and reserves
-    /// its checks' cost.
+    /// Decodes a blob to store under `key`; a registered sender (one with an `address`) pays the
+    /// decoding and reserves its checks' cost. Its empty batch is not stored.
+    #[allow(clippy::too_many_arguments)]
     fn deferred_blob(
         &mut self,
         namespace: Namespace,
         blob: &mut <S::Da as DaSpec>::BlobTransaction,
+        (sender, address): (DaAddress<S>, Option<S::Address>),
         key: DeferredKey,
         price: Price<S>,
         unregistered: &mut u32,
         state: &mut KernelStateAccessor<'_, S>,
     ) -> Result<DeferredBlob<S>, BlobDiscardReason> {
         let id: [u8; 32] = blob.hash().into();
-        let sender = blob.sender();
         let refused = || BlobDiscardReason::SenderInsufficientStake;
-        let Some(address) = self.allowed_address(&sender, state) else {
+        let Some(address) = address else {
             return match namespace {
                 Namespace::Batch => Ok(DeferredBlob {
                     id,
@@ -100,6 +130,9 @@ impl<S: Spec> BlobStorage<S> {
                 let txs = self
                     .charge_and_decode::<Vec<FullyBakedTx>>(blob, price, state)
                     .ok_or_else(refused)?;
+                if txs.is_empty() {
+                    return Err(BlobDiscardReason::EmptyBatch);
+                }
                 let checks = u32::try_from(txs.len()).map_err(|_| refused())?;
                 (DeferredPayload::Batch(txs), checks)
             }
@@ -133,6 +166,7 @@ impl<S: Spec> BlobStorage<S> {
 
     /// Takes the blobs deferred at `slot` out of state, in the order they were stored, and
     /// appends those that run to `selected`, their escrow moved to the bank's module account.
+    /// `price` is the most the base fee of their block can be.
     pub(crate) fn release_deferred(
         &mut self,
         slot: SlotNumber,
@@ -145,7 +179,8 @@ impl<S: Spec> BlobStorage<S> {
         let Some(count) = count else {
             return;
         };
-        for index in 0..count.min(MAX_DEFERRED_BLOBS_PER_SLOT) {
+        let most = MAX_DEFERRED_BLOBS_PER_SLOT.saturating_add(UNREGISTERED_BLOBS_PER_SLOT);
+        for index in 0..count.min(most) {
             let key = DeferredKey { slot, index };
             let Ok(blob) = self.deferred_blobs.remove(&key, state);
             // Missing only on corrupt state.
@@ -165,8 +200,9 @@ impl<S: Spec> BlobStorage<S> {
 
     /// Moves all that was reserved for a registered sender's deferred blob to the bank's module
     /// account and returns it; the state transition function returns what it does not use. If it
-    /// no longer covers one check at `price`, it is refunded to the sender's rollup address and
-    /// the blob is dropped. An empty batch needs no check.
+    /// no longer covers one check at `price`, the rest comes from the stake of the sender, if it
+    /// is still active; else all is refunded to the sender's rollup address and the blob is
+    /// dropped.
     fn release_escrow(
         &mut self,
         blob: &DeferredBlob<S>,
@@ -176,32 +212,41 @@ impl<S: Spec> BlobStorage<S> {
         let Some(sequencer) = &blob.sequencer else {
             return Ok(None);
         };
-        let checks = match &blob.payload {
-            DeferredPayload::Batch(txs) => u32::from(!txs.is_empty()),
-            DeferredPayload::Proof(_) | DeferredPayload::EmergencyRegistration(_) => 1,
-        };
         // A kernel accessor's reads do not fail.
         let reserved = self
             .sequencer_registry
             .escrowed(&sequencer.escrow, state)
             .ok()
             .flatten();
-        let covered = check_cost::<S>(checks, price)
-            .zip(reserved)
-            .and_then(|(needed, reserved)| (reserved >= needed).then_some(reserved));
+        let needed = check_cost::<S>(1, price);
         let recipient = TokenHolder::User(sequencer.address);
         let bank_account = self.bank.module_account();
         let mut user_state = state.user_state_for_blob_escrow();
-        if let Some(reserved) = covered {
-            let moved = self.sequencer_registry.retrieve_funds_from_escrow(
-                &sequencer.escrow,
-                reserved,
-                recipient,
-                bank_account,
-                &mut user_state,
-            );
-            if moved.is_ok() {
-                return Ok(Some(reserved));
+        if let Some((needed, reserved)) = needed.zip(reserved) {
+            let shortfall = needed.checked_sub(reserved).unwrap_or(Amount::ZERO);
+            // The registry refuses a sender that is no longer active, or short of the rest.
+            let covered = shortfall == Amount::ZERO
+                || self
+                    .sequencer_registry
+                    .remove_part_of_the_stake(
+                        &blob.sender,
+                        shortfall,
+                        bank_account,
+                        &mut user_state,
+                    )
+                    .is_ok();
+            // A failure below (corrupt state, D8) would leave the shortfall in the bank's account.
+            let moved = covered.then(|| {
+                self.sequencer_registry.retrieve_funds_from_escrow(
+                    &sequencer.escrow,
+                    reserved,
+                    recipient,
+                    bank_account,
+                    &mut user_state,
+                )
+            });
+            if matches!(moved, Some(Ok(()))) {
+                return Ok(Some(reserved.max(needed)));
             }
         }
         // A failure (corrupt state, D8) leaves the entry and its SEL in the registry's account.
