@@ -23,17 +23,14 @@
 //!
 //! Exception: Ethereum transactions (EIP-155 legacy/typed and EIP-712 typed data) keep their
 //! Ethereum signing rules, because browser and hardware Ethereum wallets cannot sign
-//! `0xB5…` bytes. Their domain separation comes from Ethereum's own rules: EIP-155 chain ID
-//! `SELENDRA_CHAIN_ID`, or the EIP-712 domain (chain ID, name, version, and a salt carrying
-//! the runtime commitment). So native secp256k1 transactions and `OffchainMessage` are for
+//! `0xB5…` bytes. Their domain separation comes from Ethereum's own rules: the EIP-155 chain ID,
+//! or the EIP-712 domain (chain ID, name, version, and a salt carrying the runtime commitment).
+//! The chain ID is chain-state's genesis value (1961 on every network today), read from state. So native secp256k1 transactions and `OffchainMessage` are for
 //! software keys only; wallet users sign transactions through EIP-712 and log in via
 //! EIP-4361 / `personal_sign`. Wallets and SDKs that show a native message to the user
 //! (clear signing) must show or prepend this header, not just the payload.
 
 use selendra_interface::crypto::{SigVerificationError, Signature};
-
-/// The Selendra EVM / network chain id (registered as "Selendra Network Mainnet").
-pub const SELENDRA_CHAIN_ID: u64 = 1961;
 
 /// Magic prefix of every signed message.
 pub const MAGIC: &[u8; 9] = b"\xb5SELENDRA";
@@ -75,8 +72,8 @@ pub enum SigningDomain {
 /// ```
 ///
 /// ```
-/// use selendra_primitives::signing::{SELENDRA_CHAIN_ID, SigningDomain, signing_bytes};
-/// let bytes = signing_bytes(SigningDomain::Transaction, SELENDRA_CHAIN_ID, b"payload");
+/// use selendra_primitives::signing::{SigningDomain, signing_bytes};
+/// let bytes = signing_bytes(SigningDomain::Transaction, 1961, b"payload");
 /// assert!(bytes.as_bytes().ends_with(b"payload"));
 /// ```
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -173,9 +170,12 @@ mod tests {
     use super::*;
     use crate::crypto::{Ed25519PrivateKey, EthereumPrivateKey};
 
+    /// The devnet genesis' chain ID.
+    const CHAIN_ID: u64 = 1961;
+
     #[test]
     fn header_layout_is_fixed() {
-        let bytes = signing_bytes(SigningDomain::Transaction, SELENDRA_CHAIN_ID, b"abc");
+        let bytes = signing_bytes(SigningDomain::Transaction, CHAIN_ID, b"abc");
         let bytes = bytes.as_bytes();
         let mut expected = b"\xb5SELENDRA".to_vec();
         expected.push(1); // version
@@ -199,51 +199,21 @@ mod tests {
 
     fn check_separation<K: PrivateKey>(key: K) {
         let pk = key.pub_key();
-        let sig = sign(
-            &key,
-            SigningDomain::Transaction,
-            SELENDRA_CHAIN_ID,
-            b"payload",
-        );
+        let sig = sign(&key, SigningDomain::Transaction, CHAIN_ID, b"payload");
 
-        verify(
-            &sig,
-            &pk,
-            SigningDomain::Transaction,
-            SELENDRA_CHAIN_ID,
-            b"payload",
-        )
-        .unwrap();
+        verify(&sig, &pk, SigningDomain::Transaction, CHAIN_ID, b"payload").unwrap();
         // Wrong purpose, wrong network, wrong payload, or a bare signature: all rejected.
         for domain in [SigningDomain::SequencerBlob, SigningDomain::OffchainMessage] {
-            assert!(verify(&sig, &pk, domain, SELENDRA_CHAIN_ID, b"payload").is_err());
+            assert!(verify(&sig, &pk, domain, CHAIN_ID, b"payload").is_err());
         }
         for chain_id in [0, 1, 1953, 2027, u64::MAX] {
             assert!(verify(&sig, &pk, SigningDomain::Transaction, chain_id, b"payload").is_err());
         }
-        assert!(
-            verify(
-                &sig,
-                &pk,
-                SigningDomain::Transaction,
-                SELENDRA_CHAIN_ID,
-                b"other"
-            )
-            .is_err()
-        );
+        assert!(verify(&sig, &pk, SigningDomain::Transaction, CHAIN_ID, b"other").is_err());
         assert!(sig.verify(&pk, b"payload").is_err());
         // A signature over a bare payload is not valid in any domain.
         let bare = key.sign(b"payload");
-        assert!(
-            verify(
-                &bare,
-                &pk,
-                SigningDomain::Transaction,
-                SELENDRA_CHAIN_ID,
-                b"payload"
-            )
-            .is_err()
-        );
+        assert!(verify(&bare, &pk, SigningDomain::Transaction, CHAIN_ID, b"payload").is_err());
     }
 
     fn check_signing_bytes_api<K: PrivateKey>(key: K) {

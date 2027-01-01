@@ -86,6 +86,8 @@ extern crate self as selendra_modules_api;
 
 pub mod authenticator;
 pub mod batch;
+#[cfg(feature = "borsh-schema")]
+mod borsh_schema;
 pub mod capabilities;
 mod chain_info;
 pub mod common;

@@ -415,5 +415,5 @@ fn genesis_gas_is_the_same_in_every_build() {
     use selendra_modules_api::GasUnit;
 
     let runner = runner_with(config_with_accounts());
-    assert_eq!(runner.genesis_gas_used(), GasUnit::from([18_145, 18_145]));
+    assert_eq!(runner.genesis_gas_used(), GasUnit::from([18_493, 18_493]));
 }

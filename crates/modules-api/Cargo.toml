@@ -76,6 +76,13 @@ arbitrary = [
 # distinct, a mock kernel, capabilities over in-memory maps, and with `native` test users that
 # sign transactions). Never in a node or guest build.
 test-utils = ["selendra-state/test-utils", "dep:selendra-mock-da", "dep:selendra-mock-zkvm"]
+# `BorshSchema` for this crate's transaction types, for the runtime's schema hash. Only the
+# runtime crate's tests enable it.
+borsh-schema = [
+    "borsh/unstable__schema",
+    "selendra-interface/borsh-schema",
+    "selendra-primitives/borsh-schema",
+]
 
 [lints]
 workspace = true

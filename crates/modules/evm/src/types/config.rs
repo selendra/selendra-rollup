@@ -30,6 +30,7 @@ use super::PrecompileSet;
 #[borsh(use_discriminant = true)]
 #[serde(rename_all = "lowercase")]
 #[repr(u8)]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub enum CreationPolicy {
     /// Any account may deploy a contract.
     Everyone = 0,

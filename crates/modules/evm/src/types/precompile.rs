@@ -62,6 +62,7 @@ pub const BANK_BALANCE_INPUT_BYTES: usize = 52;
 #[borsh(use_discriminant = true)]
 #[serde(rename_all = "snake_case")]
 #[repr(u8)]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub enum SelendraPrecompile {
     /// The bank balance of an account in a non-SEL token, read only
     /// ([`BANK_BALANCE_PRECOMPILE`]).

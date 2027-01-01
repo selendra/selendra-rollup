@@ -55,6 +55,7 @@ fn any_address() -> impl proptest::strategy::Strategy<Value = EthereumAddress> {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 #[borsh(use_discriminant = true)]
 #[repr(u8)]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub enum CallTarget {
     /// A call to a module, by the module's discriminant in the runtime's call enum.
     Module(u8) = 0,

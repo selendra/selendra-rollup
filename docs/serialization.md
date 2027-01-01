@@ -650,7 +650,8 @@ big-endian (`u64`: 8 bytes, `u32`: 4 bytes), so byte order is number order.
 
 Never sign or verify a bare payload. Use `selendra_primitives::signing`, which signs
 `0xB5 "SELENDRA" | version | domain | chain_id (u64 LE) | payload`, so a signature is bound to
-its purpose (`SigningDomain`) and its network (`SELENDRA_CHAIN_ID` = 1961) and can never be a
+its purpose (`SigningDomain`) and its network (the chain ID: chain-state's genesis value,
+1961 on every network today, read from state per block) and can never be a
 valid Ethereum transaction or EIP-191/712 message.
 
 The signed bytes are a `SigningBytes`, a newtype with a private field that only
@@ -983,7 +984,7 @@ fork), derived strum discriminant enums and names, and named every generated typ
   breaks it fails to compile (E0080, naming the rule) in every build that generates code
   (`cargo build`, `cargo test`, the node and guest binaries; not `cargo check`/clippy, which do
   not evaluate constants of generic code: a concrete runtime adds a free
-  `const _: () = Runtime::<…>::__CHECK_LAYOUT;`, Phase 8). Genesis checks it again at run time,
+  `const _: () = Runtime::<…>::__CHECK_LAYOUT;`, as `selendra-runtime` does). Genesis checks it again at run time,
   with the types, and so does `DispatchCall::validate_layout` (the node at startup, Phase 8/10:
   an upgrade does not rerun genesis). Upstream checked only that the runtime's own modules had distinct
   discriminants, and only at genesis.
@@ -1414,6 +1415,30 @@ length).
   `std`, so native nodes and the guest run the same precompile code. `crates/modules/evm/tests/revm_smoke.rs`
   checks a contract and every Prague precompile (including the KZG point
   evaluation and BLS12-381) against known vectors in both builds.
+
+### `SelendraRuntime` (Phase 8 S12)
+
+`selendra-runtime`'s modules, in field order, which is the order their hooks run (each after the
+modules it holds; `evm` is `Evm<S, ChainStateModule<S>>`):
+
+`governance` (1), `bank` (2), `accounts` (3), `uniqueness` (4), `fee_params` (5),
+`sequencer_registry` (6), `prover_incentives` (8), `operating_mode` (9), `operator_incentives`
+(7), `price_oracle` (10), `fee_tokens` (11), `fee_sponsor` (12), `chain_state` (13),
+`blob_storage` (14), `evm` (15). 16 (`sequencing_params`) and 17 (`timelock`) stay reserved.
+
+The kernel is `SoftConfirmationsKernel`, the capabilities `SelendraCapabilities`, the
+authenticator `SelendraAuthenticator` with `RlpAuthenticator`. The genesis is documented in
+`docs/genesis.md`, the Kernel-state review in `docs/kernel-access.md`.
+
+**Schema hash.** Spec version 1's `schema_hash` (`selendra_runtime::SCHEMA_HASH`, one open
+window from height 0) is `SHA-256(borsh(BorshSchemaContainer::for_type::<Root>()))`, where
+`Root` is the tuple of the signing payload (`TransactionSigningPayload`) and the envelope
+(`Transaction`) of ed25519 and of secp256k1; they hold the runtime call and `TxDetails`. A
+golden test computes it (`crates/runtime/tests/schema.rs`). borsh's `unstable__schema` is turned
+on by the runtime crate's dev-dependencies only, through a `borsh-schema` feature on each crate
+that owns one of the types. In the call's schema each module's message declarations are prefixed
+with the module's name (every module calls its enum `CallMessage`). The DA layer's address type
+is part of the hash: the constant is the mock DA's, and Phase 9's Avail runtime needs its own.
 
 ## Runtime modules
 
@@ -2553,7 +2578,8 @@ errors `duplicate_holder` and `changes_mint` mean the EVM's result did not add u
 
 **Genesis** (`EvmGenesisConfig`, strict JSON, not a consensus type: genesis writes what it
 describes). Everything is validated in memory before the first write (upstream wrote the admin
-first, U17); then the values block 0's header needs are read (an unavailable one is a genesis
+first, U17); then the values block 0's header needs are read and the `chain_id` is compared with
+the chain info's (Phase 8, D9: `chain_id_mismatch`; an unavailable one is a genesis
 error); then the writes, in a fixed order: `chain_id`, `forks`, `config`, `creators` (address
 order), the accounts in address order (`accounts`, `code` once per distinct hash, `storage` in
 slot order), `head`. Rules (each error names the rule and the entry):
@@ -2581,7 +2607,8 @@ slot order), `head`. Rules (each error names the rule and the entry):
   precompile at `0x…010000`). No balance
   field: SEL comes from the bank's genesis.
 - Genesis runs after its dependencies', and reads Kernel state through the genesis accessor
-  (`GenesisState` reads and writes Kernel state): the chain info's time and base fee and the fee
+  (`GenesisState` reads and writes Kernel state): the chain info's time, base fee and chain ID and
+  the fee
   parameters' block gas limit at height 0.
 
 Block 0's header: number 0, parent hash zero, state root zero (the begin hook of block 1 fills
@@ -2623,7 +2650,9 @@ ratio (`0` if none).
   per-block cache, S4b: see "EVM block"; an empty block has the empty trie root twice, a zero
   bloom and gas used 0).
 
-**`ChainInfo<S>`** (`selendra-modules-api`): `base_fee_per_gas<A: StateReader<Kernel>>(&self, state:
+**`ChainInfo<S>`** (`selendra-modules-api`): `chain_id<A: StateReader<Kernel>>(&self, state: &mut
+A) -> Option<u64>` (the chain's ID, which the EVM's genesis compares its own with),
+`base_fee_per_gas<A: StateReader<Kernel>>(&self, state:
 &mut A) -> Option<Price>` and `block_timestamp<A: StateReader<Kernel>>(&self, state: &mut A) ->
 Option<u64>`, with supertraits
 `ModuleInfo<Spec = S> + Clone + Default`. `selendra_chain_state::ChainStateModule`
@@ -2636,8 +2665,8 @@ is listed before the EVM (the runtime derive runs geneses and hooks in field ord
 check refuses a holder listed before its dependency, `DependencyAfterHolder`), which matters for
 genesis order and for a test implementer. The reads run from unmetered hooks: each is O(1) and must not panic. Kernel
 state only, so it works from hooks and transactions. `selendra_evm::test_utils::TestChainInfo` (feature `test-utils`, discriminant
-230, name `test_chain_info`) implements it over two Kernel items (`0` `base_fee`, `1`
-`timestamp`), with genesis `{base_fee, timestamp}` and the test-only calls `0` `Set { base_fee:
+230, name `test_chain_info`) implements it over three Kernel items (`0` `base_fee`, `1`
+`timestamp`, `2` `chain_id`), with genesis `{base_fee, timestamp, chain_id}` and the test-only calls `0` `Set { base_fee:
 Option, timestamp: Option }` (each `null` leaves the value) and `1` `Clear` (deletes both: the
 reads return `None`).
 

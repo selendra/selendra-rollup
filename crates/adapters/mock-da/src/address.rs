@@ -29,6 +29,7 @@ pub const MOCK_SEQUENCER_DA_ADDRESS: [u8; 32] = [0; 32];
 )]
 #[cfg_attr(feature = "arbitrary", derive(proptest_derive::Arbitrary))]
 #[serde(transparent)]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub struct MockAddress {
     #[serde(with = "hex_string_serde")]
     addr: [u8; 32],

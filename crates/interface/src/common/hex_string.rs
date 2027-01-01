@@ -24,6 +24,7 @@ pub type HexHash = HexString<[u8; 32]>;
     feature = "arbitrary",
     derive(arbitrary::Arbitrary, proptest_derive::Arbitrary)
 )]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub struct HexString<T = Vec<u8>>(pub T)
 where
     T: AsRef<[u8]>;

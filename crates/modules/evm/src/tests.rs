@@ -84,6 +84,7 @@ fn rt_config(evm: EvmGenesisConfig) -> RtGenesisConfig<S> {
         test_chain_info: TestChainInfoConfig {
             base_fee: price(3, 5),
             timestamp: 1000,
+            chain_id: evm.chain_id,
         },
         evm,
     }
@@ -1137,4 +1138,18 @@ fn the_initial_gas_is_the_gas_limit_revms_validation_accepts() {
             );
         }
     }
+}
+
+/// The EVM's chain ID must be the chain info's (D9): a mismatch fails genesis and writes nothing.
+#[test]
+fn genesis_refuses_a_chain_id_other_than_the_chains() {
+    let mut config = rt_config(evm_genesis());
+    config.test_chain_info.chain_id = 1962;
+    let error = TestRunner::<S, Rt<S>>::new(Rt::default(), &config)
+        .err()
+        .expect("genesis fails");
+    assert!(
+        format!("{error:?}").contains("the EVM chain ID 1961 is not the chain's chain ID 1962"),
+        "{error:?}"
+    );
 }

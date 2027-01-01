@@ -51,6 +51,7 @@ use crate::{AccountOwnerKey, Accounts, AccountsError, Event};
 #[schemars(bound = "S: Spec", rename = "AccountsCallMessage")]
 #[borsh(use_discriminant = true)]
 #[repr(u8)]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub enum CallMessage<S: Spec> {
     /// Lets `credential_id` act as the sender. Fails ([`AccountsError::AlreadyAuthorized`]) if it
     /// may already.
@@ -62,7 +63,11 @@ pub enum CallMessage<S: Spec> {
     /// ([`AccountsError::NotOwner`]). Fails if it may already.
     AddCredentialToAddress {
         /// The address whose credentials grow: the sender.
-        address: S::Address,
+        #[cfg_attr(
+            feature = "borsh-schema",
+            borsh(schema(params = "S => <S as Spec>::Address"))
+        )]
+        address: <S as Spec>::Address,
         /// The credential to authorize.
         credential_id: CredentialId,
     } = 1,
@@ -75,7 +80,11 @@ pub enum CallMessage<S: Spec> {
     /// unusable (upstream's behaviour).
     RemoveCredentialFromAddress {
         /// The address whose credentials shrink: the sender.
-        address: S::Address,
+        #[cfg_attr(
+            feature = "borsh-schema",
+            borsh(schema(params = "S => <S as Spec>::Address"))
+        )]
+        address: <S as Spec>::Address,
         /// The credential to revoke.
         credential_id: CredentialId,
     } = 2,
@@ -85,7 +94,11 @@ pub enum CallMessage<S: Spec> {
     /// one may act already; then nothing changes.
     RotateCredentialOnAddress {
         /// The address whose credentials change: the sender.
-        address: S::Address,
+        #[cfg_attr(
+            feature = "borsh-schema",
+            borsh(schema(params = "S => <S as Spec>::Address"))
+        )]
+        address: <S as Spec>::Address,
         /// The credential to revoke.
         old_credential_id: CredentialId,
         /// The credential to authorize.

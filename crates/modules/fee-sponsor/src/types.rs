@@ -44,6 +44,7 @@ pub const MAX_SPONSORED_TIP_BIPS: u64 = 10_000;
 #[serde(rename_all = "snake_case")]
 #[borsh(use_discriminant = true)]
 #[repr(u8)]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub enum PayeeRule {
     /// Any account (the budget is then the only real bound: an attacker can use many accounts).
     All = 0,
@@ -99,6 +100,7 @@ impl<'de> Deserialize<'de> for PayeeRule {
 )]
 #[serde(bound = "", deny_unknown_fields)]
 #[schemars(bound = "S: Spec", rename = "FeeSponsorTxPolicy")]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub struct TxPolicy<S: Spec> {
     /// The most a transaction's `max_fee` may be, in the sponsorship's token (at least 1).
     pub max_fee: Amount,
@@ -108,10 +110,18 @@ pub struct TxPolicy<S: Spec> {
     pub max_priority_fee_bips: PriorityFeeBips,
     /// The most the gas price may be, per dimension (`null`: no cap).
     #[serde(deserialize_with = "required_option")]
+    #[cfg_attr(
+        feature = "borsh-schema",
+        borsh(schema(params = "S => <<S as Spec>::Gas as selendra_modules_api::Gas>::Price"))
+    )]
     pub max_gas_price: Option<<S::Gas as Gas>::Price>,
     /// The most gas a transaction may declare, per dimension (`null`: no cap). With a limit, a
     /// transaction without a gas limit is refused.
     #[serde(deserialize_with = "required_option")]
+    #[cfg_attr(
+        feature = "borsh-schema",
+        borsh(schema(params = "S => <S as Spec>::Gas"))
+    )]
     pub gas_limit: Option<S::Gas>,
 }
 
@@ -151,6 +161,7 @@ impl<S: Spec> TxPolicy<S> {
 )]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub struct AccountLimits {
     /// The most transactions in a period (at least 1).
     pub max_txs: u32,
@@ -199,10 +210,17 @@ impl AccountLimits {
 )]
 #[serde(bound = "", deny_unknown_fields)]
 #[schemars(bound = "S: Spec", rename = "FeeSponsorTerms")]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub struct Terms<S: Spec> {
     /// Who is paid for.
     pub payees: PayeeRule,
     /// What one transaction may cost.
+    #[cfg_attr(
+        feature = "borsh-schema",
+        borsh(schema(
+            params = "S => <S as Spec>::Gas, S => <<S as Spec>::Gas as selendra_modules_api::Gas>::Price"
+        ))
+    )]
     pub policy: TxPolicy<S>,
     /// What one account may use per period (`null`: no limit).
     #[serde(deserialize_with = "required_option")]

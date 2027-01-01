@@ -1,0 +1,97 @@
+{
+  "governance": {
+    "admin": "sel1fs6stajfuu65eavsgujjx2slhydhk7xakzlqum35cs72ydqpl45"
+  },
+  "bank": {
+    "gas_token_balances": [
+      [
+        "sel1fs6stajfuu65eavsgujjx2slhydhk7xakzlqum35cs72ydqpl45",
+        "150000000000000000000000000"
+      ],
+      [
+        "0x02f9647E14d07ac4c76295ed34eBa30a47b626A3",
+        "150000000000000000000000000"
+      ]
+    ],
+    "tokens": []
+  },
+  "accounts": {
+    "accounts": [],
+    "enable_custom_account_mappings": true
+  },
+  "uniqueness": null,
+  "fee_params": {
+    "params": {
+      "block_gas_limit": [
+        100000000000,
+        100000000000
+      ],
+      "max_tx_gas": [
+        1000000000,
+        1000000000
+      ],
+      "max_forced_tx_gas": [
+        500000,
+        500000
+      ],
+      "min_base_fee_per_gas": [
+        "100000000",
+        "100000000"
+      ],
+      "base_fee_max_change_denominator": 48,
+      "elasticity_multiplier": 2,
+      "percent_base_fee_to_burn": 10
+    },
+    "initial_base_fee_per_gas": [
+      "1000000000",
+      "1000000000"
+    ]
+  },
+  "sequencer_registry": {
+    "seq_rollup_address": "sel1fs6stajfuu65eavsgujjx2slhydhk7xakzlqum35cs72ydqpl45",
+    "seq_da_address": "0x0000000000000000000000000000000000000000000000000000000000000000",
+    "seq_bond": "1000000000000000000000",
+    "minimum_bond": "1000000000000000000000",
+    "is_preferred_sequencer": true
+  },
+  "prover_incentives": {
+    "minimum_bond": "1000000000000000000000",
+    "initial_provers": [
+      [
+        "sel1fs6stajfuu65eavsgujjx2slhydhk7xakzlqum35cs72ydqpl45",
+        "1000000000000000000000"
+      ]
+    ],
+    "proving_penalty": "100000000000000000000"
+  },
+  "operating_mode": null,
+  "operator_incentives": {
+    "reward_address": "sel1fs6stajfuu65eavsgujjx2slhydhk7xakzlqum35cs72ydqpl45"
+  },
+  "price_oracle": {
+    "feeds": []
+  },
+  "fee_tokens": {
+    "tokens": [],
+    "treasury": "sel1fs6stajfuu65eavsgujjx2slhydhk7xakzlqum35cs72ydqpl45"
+  },
+  "fee_sponsor": null,
+  "chain_state": {
+    "chain_id": 1961,
+    "inner_code_commitment": "0x0000000000000000000000000000000000000000000000000000000000000000",
+    "outer_code_commitment": "0x0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "blob_storage": null,
+  "evm": {
+    "chain_id": 1961,
+    "fork": "prague",
+    "coinbase": "0x0000000000000000000000000000000000000000",
+    "max_code_size": 24576,
+    "creation_policy": "everyone",
+    "precompiles": [
+      "bank_balance"
+    ],
+    "creators": [],
+    "accounts": []
+  }
+}

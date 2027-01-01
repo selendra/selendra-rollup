@@ -63,6 +63,16 @@ test-utils = [
     "selendra-governance/test-utils",
     "selendra-price-oracle/test-utils",
 ]
+# `BorshSchema` for this crate's transaction types, for the runtime's schema hash. Only the
+# runtime crate's tests enable it.
+borsh-schema = [
+    "borsh/unstable__schema",
+    "selendra-modules-api/borsh-schema",
+    "selendra-governance/borsh-schema",
+    "selendra-bank/borsh-schema",
+    "selendra-price-oracle/borsh-schema",
+    "selendra-interface/borsh-schema",
+]
 
 [lints]
 workspace = true

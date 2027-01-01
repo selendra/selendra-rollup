@@ -61,6 +61,7 @@ selendra_modules_api::hash32_id! {
 )]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub struct Price {
     /// The price, in units of `10^expo` USD per whole token.
     pub price: u64,
@@ -107,6 +108,7 @@ impl Price {
 )]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub struct PriceBand {
     /// The lowest usable price, in units of `10^expo` USD: above zero, at most `max`.
     pub min: u64,
@@ -212,13 +214,18 @@ pub struct PriceRecord {
 #[schemars(bound = "S: Spec", rename = "PriceOracleFeedSource")]
 #[borsh(use_discriminant = true)]
 #[repr(u8)]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub enum FeedSource<S: Spec> {
     /// The governance admin sets the price.
     Admin = 0,
     /// Only `address` sets the price (not the admin, who changes the source to override it).
     Updater {
         /// The one address that may set the price.
-        address: S::Address,
+        #[cfg_attr(
+            feature = "borsh-schema",
+            borsh(schema(params = "S => <S as Spec>::Address"))
+        )]
+        address: <S as Spec>::Address,
     } = 1,
 }
 
@@ -245,8 +252,13 @@ pub enum FeedSource<S: Spec> {
 )]
 #[serde(bound = "", deny_unknown_fields)]
 #[schemars(bound = "S: Spec", rename = "PriceOracleFeedConfig")]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub struct FeedConfig<S: Spec> {
     /// Who sets the price.
+    #[cfg_attr(
+        feature = "borsh-schema",
+        borsh(schema(params = "S => <S as Spec>::Address"))
+    )]
     pub source: FeedSource<S>,
     /// The prices that are usable: a price outside the band is stored but unusable.
     pub band: PriceBand,
@@ -281,5 +293,29 @@ impl<S: Spec> FeedConfig<S> {
             });
         }
         self.band.validate()
+    }
+}
+
+/// The borsh encoding is the 32 bytes.
+#[cfg(feature = "borsh-schema")]
+impl borsh::BorshSchema for FeedId {
+    fn declaration() -> borsh::schema::Declaration {
+        "FeedId".into()
+    }
+
+    fn add_definitions_recursively(
+        definitions: &mut std::collections::BTreeMap<
+            borsh::schema::Declaration,
+            borsh::schema::Definition,
+        >,
+    ) {
+        <[u8; 32]>::add_definitions_recursively(definitions);
+        borsh::schema::add_definition(
+            Self::declaration(),
+            borsh::schema::Definition::Struct {
+                fields: borsh::schema::Fields::UnnamedFields(vec![<[u8; 32]>::declaration()]),
+            },
+            definitions,
+        );
     }
 }

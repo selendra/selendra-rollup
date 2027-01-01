@@ -31,6 +31,7 @@ use super::impl_hex32;
 )]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[serde(transparent)]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub struct Word(#[serde(with = "hex_string_serde")] [u8; 32]);
 
 impl Word {

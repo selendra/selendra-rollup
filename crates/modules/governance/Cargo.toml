@@ -35,6 +35,13 @@ native = ["selendra-modules-api/native"]
 arbitrary = ["dep:arbitrary", "selendra-modules-api/arbitrary"]
 # Test support. Never in a node or guest build.
 test-utils = ["selendra-modules-api/test-utils"]
+# `BorshSchema` for this crate's transaction types, for the runtime's schema hash. Only the
+# runtime crate's tests enable it.
+borsh-schema = [
+    "borsh/unstable__schema",
+    "selendra-modules-api/borsh-schema",
+    "selendra-interface/borsh-schema",
+]
 
 [lints]
 workspace = true

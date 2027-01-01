@@ -34,6 +34,7 @@ use crate::{
 #[schemars(bound = "S: Spec", rename = "PriceOracleCallMessage")]
 #[borsh(use_discriminant = true)]
 #[repr(u8)]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub enum CallMessage<S: Spec> {
     /// Registers a feed (the governance admin only). The feed must not exist, and the
     /// configuration must be valid.
@@ -41,6 +42,10 @@ pub enum CallMessage<S: Spec> {
         /// The new feed's id.
         feed_id: FeedId,
         /// Its configuration.
+        #[cfg_attr(
+            feature = "borsh-schema",
+            borsh(schema(params = "S => <S as Spec>::Address"))
+        )]
         config: FeedConfig<S>,
     } = 0,
     /// Replaces a feed's configuration (the governance admin only). The price and the breaker
@@ -49,6 +54,10 @@ pub enum CallMessage<S: Spec> {
         /// The feed.
         feed_id: FeedId,
         /// Its new configuration.
+        #[cfg_attr(
+            feature = "borsh-schema",
+            borsh(schema(params = "S => <S as Spec>::Address"))
+        )]
         config: FeedConfig<S>,
     } = 1,
     /// Sets a feed's price (its source only: the governance admin for `Admin`, the address for

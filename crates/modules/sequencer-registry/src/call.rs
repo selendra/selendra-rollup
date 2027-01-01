@@ -33,6 +33,7 @@ use crate::{
 #[schemars(bound = "S: Spec", rename = "SequencerRegistryCallMessage")]
 #[borsh(use_discriminant = true)]
 #[repr(u8)]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub enum CallMessage<S: Spec> {
     /// Registers a sequencer: bonds `amount` SEL of the sender's, who becomes the sequencer's
     /// rollup address. `da_address` must be the DA address of the blob that carries this call
@@ -40,6 +41,12 @@ pub enum CallMessage<S: Spec> {
     /// never slashed.
     Register {
         /// The DA address of the sequencer.
+        #[cfg_attr(
+            feature = "borsh-schema",
+            borsh(schema(
+                params = "S => <<S as Spec>::Da as selendra_interface::da::DaSpec>::Address"
+            ))
+        )]
         da_address: DaAddress<S>,
         /// The bond.
         amount: Amount,
@@ -49,6 +56,12 @@ pub enum CallMessage<S: Spec> {
     /// not check the minimum bond (upstream's).
     Deposit {
         /// The DA address of the sequencer.
+        #[cfg_attr(
+            feature = "borsh-schema",
+            borsh(schema(
+                params = "S => <<S as Spec>::Da as selendra_interface::da::DaSpec>::Address"
+            ))
+        )]
         da_address: DaAddress<S>,
         /// The amount to add.
         amount: Amount,
@@ -62,6 +75,12 @@ pub enum CallMessage<S: Spec> {
     /// registrations may: their blobs' charges are escrowed at selection (Phase 8).
     InitiateWithdrawal {
         /// The DA address of the sequencer.
+        #[cfg_attr(
+            feature = "borsh-schema",
+            borsh(schema(
+                params = "S => <<S as Spec>::Da as selendra_interface::da::DaSpec>::Address"
+            ))
+        )]
         da_address: DaAddress<S>,
     } = 2,
     /// Pays the stake out to the sender (the rollup address) once the withdrawal is ready, and
@@ -69,6 +88,12 @@ pub enum CallMessage<S: Spec> {
     /// only a slash clears it): registering the same DA address again makes it preferred again.
     Withdraw {
         /// The DA address of the sequencer.
+        #[cfg_attr(
+            feature = "borsh-schema",
+            borsh(schema(
+                params = "S => <<S as Spec>::Da as selendra_interface::da::DaSpec>::Address"
+            ))
+        )]
         da_address: DaAddress<S>,
     } = 3,
 }

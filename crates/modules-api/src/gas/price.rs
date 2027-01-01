@@ -17,6 +17,7 @@ use crate::Amount;
 ///   numbers, while the JSON holds strings);
 /// - `Display`/`Debug`: `GasPrice[10, 10]`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub struct GasPrice<const N: usize> {
     value: [Amount; N],
 }

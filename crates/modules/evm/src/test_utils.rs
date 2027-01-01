@@ -1,5 +1,5 @@
 //! Test support (the `test-utils` feature; never in a node or guest build): [`TestChainInfo`],
-//! a module that implements [`ChainInfo`] until Phase 8's chain-state does, and
+//! a module that implements [`ChainInfo`] for the unit tests (a runtime uses chain-state), and
 //! [`run_precompile`], which runs one call through the EVM's precompile provider, and what the
 //! Ethereum state-test runner (Phase 7 S10a) drives: [`check_rlp_transaction`] (the RLP
 //! authenticator's own checks on raw bytes) and [`run_in_memory`] (one transaction through
@@ -54,6 +54,9 @@ pub struct TestChainInfo<S: Spec> {
     /// The block's time in seconds.
     #[state(item = 1)]
     timestamp: KernelStateValue<u64>,
+    /// The chain ID.
+    #[state(item = 2)]
+    chain_id: KernelStateValue<u64>,
 }
 
 /// The genesis configuration of [`TestChainInfo`].
@@ -65,6 +68,8 @@ pub struct TestChainInfoConfig<S: Spec> {
     pub base_fee: <S::Gas as Gas>::Price,
     /// The time in seconds.
     pub timestamp: u64,
+    /// The chain ID, which the EVM's genesis must repeat.
+    pub chain_id: u64,
 }
 
 /// The calls of [`TestChainInfo`]. No authorization (test only). Tags: `0` `Set`, `1` `Clear`.
@@ -155,6 +160,7 @@ impl<S: Spec> Module for TestChainInfo<S> {
     ) -> anyhow::Result<()> {
         self.base_fee.set(&config.base_fee, state)?;
         self.timestamp.set(&config.timestamp, state)?;
+        self.chain_id.set(&config.chain_id, state)?;
         Ok(())
     }
 
@@ -194,6 +200,10 @@ impl<S: Spec> Module for TestChainInfo<S> {
 }
 
 impl<S: Spec> ChainInfo<S> for TestChainInfo<S> {
+    fn chain_id<A: StateReader<Kernel>>(&self, state: &mut A) -> Option<u64> {
+        self.chain_id.get(state).ok().flatten()
+    }
+
     fn base_fee_per_gas<A: StateReader<Kernel>>(
         &self,
         state: &mut A,

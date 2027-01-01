@@ -46,6 +46,7 @@ pub type SchemaHash = [u8; 32];
     ConsensusType,
 )]
 #[serde(transparent)]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub struct RuntimeCommitment(HexHash);
 
 impl RuntimeCommitment {

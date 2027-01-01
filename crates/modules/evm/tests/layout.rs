@@ -71,7 +71,7 @@ fn the_pending_cache_item_is_no_state_item() {
     }
 }
 
-/// The test chain info: discriminant 230, two Kernel state items, no dependencies.
+/// The test chain info: discriminant 230, three Kernel state items, no dependencies.
 #[test]
 fn test_chain_info_layout_known_answer() {
     assert_module_layout::<Chain>(
@@ -80,6 +80,7 @@ fn test_chain_info_layout_known_answer() {
         &[
             StateItem::new(0, "base_fee"),
             StateItem::new(1, "timestamp"),
+            StateItem::new(2, "chain_id"),
         ],
         &[],
     );

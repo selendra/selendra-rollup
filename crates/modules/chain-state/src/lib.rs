@@ -224,6 +224,10 @@ impl<S: Spec> ChainStateModule<S> {
 }
 
 impl<S: Spec> ChainInfo<S> for ChainStateModule<S> {
+    fn chain_id<A: StateReader<Kernel>>(&self, state: &mut A) -> Option<u64> {
+        self.chain_id.get(state).ok().flatten()
+    }
+
     /// The current rollup block's base fee; before the first block (a module's genesis, for
     /// one), `fee_params`' initial base fee. `None` if neither is set, or a read failed.
     fn base_fee_per_gas<A: StateReader<Kernel>>(

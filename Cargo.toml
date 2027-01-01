@@ -28,6 +28,7 @@ members = [
     "crates/modules/uniqueness",
     "crates/primitives",
     "crates/rockbound",
+    "crates/runtime",
     "crates/state",
     "crates/stf",
 ]
@@ -85,6 +86,7 @@ selendra-operator-incentives = { path = "crates/modules/operator-incentives", de
 selendra-price-oracle = { path = "crates/modules/price-oracle", default-features = false }
 selendra-primitives = { path = "crates/primitives", default-features = false }
 selendra-prover-incentives = { path = "crates/modules/prover-incentives", default-features = false }
+selendra-runtime = { path = "crates/runtime", default-features = false }
 selendra-sequencer-registry = { path = "crates/modules/sequencer-registry", default-features = false }
 selendra-state = { path = "crates/state", default-features = false }
 selendra-stf = { path = "crates/stf", default-features = false }

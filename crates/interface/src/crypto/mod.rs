@@ -29,6 +29,7 @@ use crate::common::HexHash;
     feature = "arbitrary",
     derive(arbitrary::Arbitrary, proptest_derive::Arbitrary)
 )]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub struct CredentialId(pub HexHash);
 
 impl CredentialId {

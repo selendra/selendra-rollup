@@ -54,7 +54,7 @@
 //!   window) and writes the block's environment; the end hook writes the head header. See
 //!   [`hooks`] for the fallbacks: corrupt state stops the EVM, never the chain.
 //! - **[`ChainInfo`]** (D2): the module is generic over where the block's base fee and time come
-//!   from (`Evm<S, C>`): chain-state in Phase 8, `test_utils::TestChainInfo` until then.
+//!   from (`Evm<S, C>`): chain-state in a runtime, `test_utils::TestChainInfo` in unit tests.
 //!
 //! # The EVM block (S4b)
 //! Every `Execute` that runs (a success, a revert or a halt) is one transaction of the EVM block:

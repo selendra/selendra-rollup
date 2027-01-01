@@ -19,6 +19,7 @@ use crate::Amount;
 /// The field is private: build one with [`GasUnit::from_dimensions`] (a `const fn`) or
 /// `From<[u64; N]>`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub struct GasUnit<const N: usize> {
     value: [u64; N],
 }

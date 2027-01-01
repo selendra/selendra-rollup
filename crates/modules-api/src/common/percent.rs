@@ -28,6 +28,7 @@ use crate::{Amount, ConsensusType};
     ConsensusType,
 )]
 #[serde(try_from = "u8", into = "u8")]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub struct Percent(u8);
 
 /// A number that is not a percentage (above 100).

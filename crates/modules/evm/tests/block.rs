@@ -900,6 +900,7 @@ fn distinct_runner(
         test_chain_info: TestChainInfoConfig {
             base_fee: price(3, 5),
             timestamp: 1000,
+            chain_id: config.chain_id,
         },
         evm: config,
     };

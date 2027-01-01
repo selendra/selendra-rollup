@@ -567,5 +567,31 @@ impl<'de, T: Deserialize<'de>, const N: usize> Deserialize<'de> for SafeVec<T, N
     }
 }
 
+/// The borsh encoding is a `Vec`'s: a `u32` length, at most `N`, then the elements.
+#[cfg(feature = "borsh-schema")]
+impl<T: borsh::BorshSchema, const N: usize> borsh::BorshSchema for SafeVec<T, N> {
+    fn declaration() -> borsh::schema::Declaration {
+        format!("SafeVec<{}, {N}>", T::declaration())
+    }
+
+    fn add_definitions_recursively(
+        definitions: &mut std::collections::BTreeMap<
+            borsh::schema::Declaration,
+            borsh::schema::Definition,
+        >,
+    ) {
+        T::add_definitions_recursively(definitions);
+        borsh::schema::add_definition(
+            Self::declaration(),
+            borsh::schema::Definition::Sequence {
+                length_width: borsh::schema::Definition::DEFAULT_LENGTH_WIDTH,
+                length_range: 0..=u64::try_from(N).unwrap_or(u64::MAX),
+                elements: T::declaration(),
+            },
+            definitions,
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests;

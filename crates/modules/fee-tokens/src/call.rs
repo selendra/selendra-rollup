@@ -34,6 +34,7 @@ use selendra_state::{StateReader, User};
 #[schemars(bound = "S: Spec", rename = "FeeTokensCallMessage")]
 #[borsh(use_discriminant = true)]
 #[repr(u8)]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub enum CallMessage<S: Spec> {
     /// Lists a bank token, enabled. Refused for SEL, a token the bank does not have, a token
     /// already listed, an unregistered feed, a margin above `MAX_FEE_MARGIN_BPS`, and when
@@ -75,7 +76,11 @@ pub enum CallMessage<S: Spec> {
     /// instance, is the admin's responsibility.
     SetTreasury {
         /// The treasury from now on.
-        treasury: S::Address,
+        #[cfg_attr(
+            feature = "borsh-schema",
+            borsh(schema(params = "S => <S as Spec>::Address"))
+        )]
+        treasury: <S as Spec>::Address,
     } = 5,
 }
 

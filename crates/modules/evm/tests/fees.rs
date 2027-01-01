@@ -256,6 +256,7 @@ fn genesis(evm: EvmGenesisConfig, gas_price: GasPrice<2>) -> RtGenesisConfig<S> 
         test_chain_info: TestChainInfoConfig {
             base_fee: gas_price,
             timestamp: 1000,
+            chain_id: evm.chain_id,
         },
         evm,
     }

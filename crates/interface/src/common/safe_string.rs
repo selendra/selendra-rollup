@@ -283,6 +283,32 @@ impl<const MAX_LEN: usize> Display for SizedSafeString<MAX_LEN> {
     }
 }
 
+/// The borsh encoding is a `String`'s: a `u32` length, at most `N`, then the bytes.
+#[cfg(feature = "borsh-schema")]
+impl<const N: usize> borsh::BorshSchema for SizedSafeString<N> {
+    fn declaration() -> borsh::schema::Declaration {
+        format!("SizedSafeString<{N}>")
+    }
+
+    fn add_definitions_recursively(
+        definitions: &mut std::collections::BTreeMap<
+            borsh::schema::Declaration,
+            borsh::schema::Definition,
+        >,
+    ) {
+        u8::add_definitions_recursively(definitions);
+        borsh::schema::add_definition(
+            Self::declaration(),
+            borsh::schema::Definition::Sequence {
+                length_width: borsh::schema::Definition::DEFAULT_LENGTH_WIDTH,
+                length_range: 0..=u64::try_from(N).unwrap_or(u64::MAX),
+                elements: u8::declaration(),
+            },
+            definitions,
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;

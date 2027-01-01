@@ -39,6 +39,7 @@ use crate::{
 #[schemars(bound = "S: Spec", rename = "BankCallMessage")]
 #[borsh(use_discriminant = true)]
 #[repr(u8)]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub enum CallMessage<S: Spec> {
     /// Creates a token: its id is derived from the sender, the name, the symbol and the decimals
     /// ([`token_id`](crate::token_id)). `initial_balance` goes to `mint_to_address`; `admins` (none:
@@ -54,9 +55,17 @@ pub enum CallMessage<S: Spec> {
         /// The initial supply.
         initial_balance: Amount,
         /// Who gets the initial supply.
-        mint_to_address: S::Address,
+        #[cfg_attr(
+            feature = "borsh-schema",
+            borsh(schema(params = "S => <S as Spec>::Address"))
+        )]
+        mint_to_address: <S as Spec>::Address,
         /// Who may mint (no duplicates).
-        admins: SafeVec<S::Address, MAX_ADMINS>,
+        #[cfg_attr(
+            feature = "borsh-schema",
+            borsh(schema(params = "S => <S as Spec>::Address"))
+        )]
+        admins: SafeVec<<S as Spec>::Address, MAX_ADMINS>,
         /// The supply cap (`null`: none).
         #[serde(deserialize_with = "required_option")]
         supply_cap: Option<Amount>,
@@ -64,7 +73,11 @@ pub enum CallMessage<S: Spec> {
     /// Transfers `coins` from the sender to `to`.
     Transfer {
         /// The recipient.
-        to: S::Address,
+        #[cfg_attr(
+            feature = "borsh-schema",
+            borsh(schema(params = "S => <S as Spec>::Address"))
+        )]
+        to: <S as Spec>::Address,
         /// What.
         coins: Coins,
     } = 1,
@@ -78,7 +91,11 @@ pub enum CallMessage<S: Spec> {
         /// What.
         coins: Coins,
         /// Who gets them.
-        mint_to_address: S::Address,
+        #[cfg_attr(
+            feature = "borsh-schema",
+            borsh(schema(params = "S => <S as Spec>::Address"))
+        )]
+        mint_to_address: <S as Spec>::Address,
     } = 3,
     /// Freezes a token (an admin): its admins are removed, so nobody mints it any more.
     Freeze {
@@ -92,14 +109,22 @@ pub enum CallMessage<S: Spec> {
     UpdateAdmin {
         /// The new admin (`null`: none).
         #[serde(deserialize_with = "required_option")]
-        new_admin: Option<S::Address>,
+        #[cfg_attr(
+            feature = "borsh-schema",
+            borsh(schema(params = "S => <S as Spec>::Address"))
+        )]
+        new_admin: Option<<S as Spec>::Address>,
         /// The token.
         token_id: TokenId,
     } = 5,
     /// [`Transfer`](Self::Transfer) with a memo, which the event carries.
     TransferWithMemo {
         /// The recipient.
-        to: S::Address,
+        #[cfg_attr(
+            feature = "borsh-schema",
+            borsh(schema(params = "S => <S as Spec>::Address"))
+        )]
+        to: <S as Spec>::Address,
         /// What.
         coins: Coins,
         /// The memo.

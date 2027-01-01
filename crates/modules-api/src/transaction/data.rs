@@ -32,6 +32,7 @@ use crate::{Amount, BasicGasMeter, ConsensusType, GasArray, Spec, SponsorshipId,
     feature = "arbitrary",
     derive(arbitrary::Arbitrary, proptest_derive::Arbitrary)
 )]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub struct PriorityFeeBips(pub u64);
 
 /// Applying the priority fee overflows `u128`.
@@ -111,6 +112,7 @@ fn div_rem(numerator: u128, denominator: u128) -> (u128, u128) {
 /// other fields: the fee token and the payer cannot be changed after signing.
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize, Serialize, Deserialize)]
 #[serde(bound = "S: Spec", deny_unknown_fields)]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub struct TxDetails<S: Spec> {
     /// The most the sequencer may be tipped, in basis points of the gas value
     /// ([`PriorityFeeBips`]: `100` is 1%).
@@ -122,6 +124,10 @@ pub struct TxDetails<S: Spec> {
     /// the gas price it must not cost more than `max_fee` (converted to SEL at the fee token's
     /// rate). `None`: the block's limit.
     #[serde(deserialize_with = "required_option")]
+    #[cfg_attr(
+        feature = "borsh-schema",
+        borsh(schema(params = "S => <S as Spec>::Gas"))
+    )]
     pub gas_limit: Option<S::Gas>,
     /// The token the fees are paid in. `None`: SEL. `Some` of SEL's own id is refused when the
     /// gas is reserved (the bank's id is not known here), so SEL has one encoding.

@@ -53,6 +53,7 @@ use crate::{
 #[schemars(bound = "S: Spec", rename = "FeeSponsorCallMessage")]
 #[borsh(use_discriminant = true)]
 #[repr(u8)]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub enum CallMessage<S: Spec> {
     /// Creates a sponsorship owned by the sender, with the budget `deposit` (zero is allowed)
     /// moved from the sender. Its id is [`sponsorship_id`](crate::sponsorship_id) of the sender
@@ -64,11 +65,21 @@ pub enum CallMessage<S: Spec> {
         #[serde(deserialize_with = "required_option")]
         token: Option<TokenId>,
         /// The terms.
+        #[cfg_attr(
+            feature = "borsh-schema",
+            borsh(schema(
+                params = "S => <S as Spec>::Gas, S => <<S as Spec>::Gas as selendra_modules_api::Gas>::Price"
+            ))
+        )]
         terms: Terms<S>,
         /// The targets paid for (at most 32; more are added with `AddTargets`).
         targets: SafeVec<CallTarget, MAX_ENTRIES_PER_CALL>,
         /// The managers (at most 8, no duplicates).
-        managers: SafeVec<S::Address, MAX_MANAGERS>,
+        #[cfg_attr(
+            feature = "borsh-schema",
+            borsh(schema(params = "S => <S as Spec>::Address"))
+        )]
+        managers: SafeVec<<S as Spec>::Address, MAX_MANAGERS>,
         /// The first deposit.
         deposit: Amount,
     } = 0,
@@ -77,14 +88,22 @@ pub enum CallMessage<S: Spec> {
         /// The sponsorship.
         sponsorship_id: SponsorshipId,
         /// The accounts.
-        payees: SafeVec<S::Address, MAX_ENTRIES_PER_CALL>,
+        #[cfg_attr(
+            feature = "borsh-schema",
+            borsh(schema(params = "S => <S as Spec>::Address"))
+        )]
+        payees: SafeVec<<S as Spec>::Address, MAX_ENTRIES_PER_CALL>,
     } = 1,
     /// Unlists payees (the owner or a manager). Idempotent per entry.
     RemovePayees {
         /// The sponsorship.
         sponsorship_id: SponsorshipId,
         /// The accounts.
-        payees: SafeVec<S::Address, MAX_ENTRIES_PER_CALL>,
+        #[cfg_attr(
+            feature = "borsh-schema",
+            borsh(schema(params = "S => <S as Spec>::Address"))
+        )]
+        payees: SafeVec<<S as Spec>::Address, MAX_ENTRIES_PER_CALL>,
     } = 2,
     /// Lists targets (the owner or a manager). Idempotent per entry.
     AddTargets {
@@ -106,6 +125,12 @@ pub enum CallMessage<S: Spec> {
         /// The sponsorship.
         sponsorship_id: SponsorshipId,
         /// The new terms (the same checks as at creation).
+        #[cfg_attr(
+            feature = "borsh-schema",
+            borsh(schema(
+                params = "S => <S as Spec>::Gas, S => <<S as Spec>::Gas as selendra_modules_api::Gas>::Price"
+            ))
+        )]
         terms: Terms<S>,
     } = 5,
     /// Replaces the managers (the owner); duplicates are refused.
@@ -113,7 +138,11 @@ pub enum CallMessage<S: Spec> {
         /// The sponsorship.
         sponsorship_id: SponsorshipId,
         /// The new managers.
-        managers: SafeVec<S::Address, MAX_MANAGERS>,
+        #[cfg_attr(
+            feature = "borsh-schema",
+            borsh(schema(params = "S => <S as Spec>::Address"))
+        )]
+        managers: SafeVec<<S as Spec>::Address, MAX_MANAGERS>,
     } = 6,
     /// Adds `amount` (at least 1) to the budget, from the sender (anyone). The deposit becomes
     /// the owner's to withdraw.

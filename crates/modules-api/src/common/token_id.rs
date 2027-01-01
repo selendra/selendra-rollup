@@ -10,6 +10,30 @@ crate::hash32_id! {
     pub struct TokenId, prefix = "token_"
 }
 
+/// The borsh encoding is the 32 bytes.
+#[cfg(feature = "borsh-schema")]
+impl borsh::BorshSchema for TokenId {
+    fn declaration() -> borsh::schema::Declaration {
+        "TokenId".into()
+    }
+
+    fn add_definitions_recursively(
+        definitions: &mut std::collections::BTreeMap<
+            borsh::schema::Declaration,
+            borsh::schema::Definition,
+        >,
+    ) {
+        <[u8; 32]>::add_definitions_recursively(definitions);
+        borsh::schema::add_definition(
+            Self::declaration(),
+            borsh::schema::Definition::Struct {
+                fields: borsh::schema::Fields::UnnamedFields(vec![<[u8; 32]>::declaration()]),
+            },
+            definitions,
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

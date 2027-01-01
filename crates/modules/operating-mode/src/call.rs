@@ -26,6 +26,7 @@ use crate::{Event, MIN_MODE_SWITCH_LEAD, OperatingModeError, OperatingModeModule
 #[schemars(rename = "OperatingModeCallMessage")]
 #[borsh(use_discriminant = true)]
 #[repr(u8)]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub enum CallMessage {
     /// Schedules the switch from Operator to Zk mode at `activate_at` (the governance admin
     /// only). The rollup must be in Operator mode, at least one prover must be bonded, and the

@@ -32,11 +32,16 @@ use crate::{Event, Governance, GovernanceError};
 #[schemars(bound = "S: Spec", rename = "GovernanceCallMessage")]
 #[borsh(use_discriminant = true)]
 #[repr(u8)]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub enum CallMessage<S: Spec> {
     /// Proposes `new_admin` as the admin (the admin only). Replaces an earlier proposal.
     ProposeAdmin {
         /// The proposed admin: an address (a key's, a multisig's, later the timelock's).
-        new_admin: S::Address,
+        #[cfg_attr(
+            feature = "borsh-schema",
+            borsh(schema(params = "S => <S as Spec>::Address"))
+        )]
+        new_admin: <S as Spec>::Address,
     } = 0,
     /// Accepts the proposal (the proposed admin only): the sender becomes the admin.
     AcceptAdmin = 1,

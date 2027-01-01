@@ -244,3 +244,29 @@ impl schemars::JsonSchema for RlpTransaction {
         })
     }
 }
+
+/// The borsh encoding is that of the signed EIP-2718 bytes: a `u32` length, then the bytes.
+#[cfg(feature = "borsh-schema")]
+impl borsh::BorshSchema for RlpTransaction {
+    fn declaration() -> borsh::schema::Declaration {
+        "RlpTransaction".into()
+    }
+
+    fn add_definitions_recursively(
+        definitions: &mut std::collections::BTreeMap<
+            borsh::schema::Declaration,
+            borsh::schema::Definition,
+        >,
+    ) {
+        u8::add_definitions_recursively(definitions);
+        borsh::schema::add_definition(
+            Self::declaration(),
+            borsh::schema::Definition::Sequence {
+                length_width: borsh::schema::Definition::DEFAULT_LENGTH_WIDTH,
+                length_range: borsh::schema::Definition::DEFAULT_LENGTH_RANGE,
+                elements: u8::declaration(),
+            },
+            definitions,
+        );
+    }
+}

@@ -17,8 +17,37 @@ use crate::PrivilegedKernelAccessor;
 ///
 /// Old versions are never deleted (an upstream TODO): one entry per value per DA slot.
 /// Chain-state decides retention. A module could still read the raw map under the same prefix
-/// through its `TxState`: which modules may touch Kernel state in a transaction is a separate
-/// review (P5-51).
+/// through its `TxState`: which modules touch Kernel state in a transaction is reviewed in
+/// `docs/kernel-access.md` (P5-51), and a guard test pins the modules that keep Kernel state.
+///
+/// A transaction can neither write nor read at the true slot, since both take a
+/// [`PrivilegedKernelAccessor`], which a `TxState` never is:
+///
+/// ```compile_fail,E0277
+/// use selendra_modules_api::{Spec, TxState, VersionedStateValue};
+///
+/// fn write<S: Spec>(value: &mut VersionedStateValue<u64>, state: &mut impl TxState<S>) {
+///     let _ = value.set_true_current(&1, state);
+/// }
+/// ```
+///
+/// ```compile_fail,E0277
+/// use selendra_modules_api::{Spec, TxState, VersionedStateValue};
+///
+/// fn read<S: Spec>(value: &VersionedStateValue<u64>, state: &mut impl TxState<S>) {
+///     let _ = value.get_true_current(state);
+/// }
+/// ```
+///
+/// It reads up to the visible slot:
+///
+/// ```
+/// use selendra_modules_api::{Spec, TxState, VersionedStateValue};
+///
+/// fn read<S: Spec>(value: &VersionedStateValue<u64>, state: &mut impl TxState<S>) {
+///     let _ = value.get_current(state);
+/// }
+/// ```
 ///
 /// It is built like any `#[state]` field:
 ///

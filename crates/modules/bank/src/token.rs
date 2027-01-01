@@ -45,6 +45,7 @@ pub type Memo = SizedSafeString<MAX_MEMO_LEN>;
 )]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub struct Coins {
     /// The amount, in the token's base units.
     pub amount: Amount,

@@ -232,6 +232,7 @@ impl FromStr for EthereumPublicKey {
 /// Construction rejects malformed scalars and high-S signatures, so every value of this
 /// type is the unique canonical form of its signature.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, BorshSerialize)]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub struct EthereumSignature([u8; SIGNATURE_LENGTH]);
 
 impl EthereumSignature {
@@ -468,6 +469,32 @@ mod private_key {
 }
 
 selendra_interface::impl_consensus_type!(EthereumPublicKey, EthereumSignature);
+
+/// The borsh encoding is the 33 compressed bytes.
+#[cfg(feature = "borsh-schema")]
+impl borsh::BorshSchema for EthereumPublicKey {
+    fn declaration() -> borsh::schema::Declaration {
+        "EthereumPublicKey".into()
+    }
+
+    fn add_definitions_recursively(
+        definitions: &mut std::collections::BTreeMap<
+            borsh::schema::Declaration,
+            borsh::schema::Definition,
+        >,
+    ) {
+        <[u8; PUBLIC_KEY_LENGTH]>::add_definitions_recursively(definitions);
+        borsh::schema::add_definition(
+            Self::declaration(),
+            borsh::schema::Definition::Struct {
+                fields: borsh::schema::Fields::UnnamedFields(vec![
+                    <[u8; PUBLIC_KEY_LENGTH]>::declaration(),
+                ]),
+            },
+            definitions,
+        );
+    }
+}
 
 #[cfg(test)]
 mod tests {

@@ -29,6 +29,7 @@ use crate::{Event, OperatorIncentives, OperatorIncentivesError};
 #[schemars(bound = "S: Spec", rename = "OperatorIncentivesCallMessage")]
 #[borsh(use_discriminant = true)]
 #[repr(u8)]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub enum CallMessage<S: Spec> {
     /// Changes the reward address, in one step (the current reward address only; the governance
     /// admin can override it with [`SetRewardAddress`](Self::SetRewardAddress)). The new address
@@ -36,14 +37,22 @@ pub enum CallMessage<S: Spec> {
     /// responsibility.
     UpdateRewardAddress {
         /// The address the operator's rewards are paid to from now on.
-        new_reward_address: S::Address,
+        #[cfg_attr(
+            feature = "borsh-schema",
+            borsh(schema(params = "S => <S as Spec>::Address"))
+        )]
+        new_reward_address: <S as Spec>::Address,
     } = 0,
     /// Sets the reward address whoever holds it (the governance admin only: the override for a
     /// lost or stolen key, or a typo). It also works when the address is unset. The holder
     /// changes it with [`UpdateRewardAddress`](Self::UpdateRewardAddress).
     SetRewardAddress {
         /// The address the operator's rewards are paid to from now on.
-        new_reward_address: S::Address,
+        #[cfg_attr(
+            feature = "borsh-schema",
+            borsh(schema(params = "S => <S as Spec>::Address"))
+        )]
+        new_reward_address: <S as Spec>::Address,
     } = 1,
 }
 

@@ -40,6 +40,7 @@ pub const MAX_U128_DECIMAL_PLACES: u8 = 39;
     feature = "arbitrary",
     derive(arbitrary::Arbitrary, proptest_derive::Arbitrary)
 )]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub struct Amount(pub u128);
 
 impl Amount {

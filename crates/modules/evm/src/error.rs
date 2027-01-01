@@ -57,6 +57,14 @@ pub enum EvmError {
         /// The address.
         address: EthereumAddress,
     },
+    /// Genesis only: the EVM's configured chain ID is not the chain's.
+    #[error("the EVM chain ID {evm} is not the chain's chain ID {chain}")]
+    ChainIdMismatch {
+        /// The EVM's genesis chain ID.
+        evm: u64,
+        /// The chain's (the chain info's).
+        chain: u64,
+    },
     /// The chain ID is not set: genesis sets it, so the state is corrupt.
     #[error("the chain ID is not set (genesis sets it): the state is corrupt")]
     ChainIdUnset,

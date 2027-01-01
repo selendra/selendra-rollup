@@ -261,6 +261,7 @@ fn check_canonical(bytes: &[u8; SIGNATURE_LENGTH]) -> Result<(), InvalidEd25519S
 /// so every value of this type is the unique encoding of its signature, and native nodes and
 /// the zk guest accept the same set.
 #[derive(PartialEq, Eq, Hash, Clone, BorshSerialize)]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub struct Ed25519Signature([u8; SIGNATURE_LENGTH]);
 
 impl Ed25519Signature {
@@ -468,6 +469,32 @@ mod private_key {
 }
 
 selendra_interface::impl_consensus_type!(Ed25519PublicKey, Ed25519Signature);
+
+/// The borsh encoding is the 32 raw bytes.
+#[cfg(feature = "borsh-schema")]
+impl borsh::BorshSchema for Ed25519PublicKey {
+    fn declaration() -> borsh::schema::Declaration {
+        "Ed25519PublicKey".into()
+    }
+
+    fn add_definitions_recursively(
+        definitions: &mut std::collections::BTreeMap<
+            borsh::schema::Declaration,
+            borsh::schema::Definition,
+        >,
+    ) {
+        <[u8; PUBLIC_KEY_LENGTH]>::add_definitions_recursively(definitions);
+        borsh::schema::add_definition(
+            Self::declaration(),
+            borsh::schema::Definition::Struct {
+                fields: borsh::schema::Fields::UnnamedFields(vec![
+                    <[u8; PUBLIC_KEY_LENGTH]>::declaration(),
+                ]),
+            },
+            definitions,
+        );
+    }
+}
 
 #[cfg(test)]
 mod tests {

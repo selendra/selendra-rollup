@@ -58,6 +58,7 @@ pub type MultiAddressEvm = MultiAddress<EthereumAddress>;
     arbitrary::Arbitrary,
 )]
 #[borsh(use_discriminant = false)]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub enum MultiAddress<VmAddress> {
     /// A native address (`sel1…`).
     Standard(Address),

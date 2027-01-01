@@ -35,6 +35,12 @@ default = []
 native = ["selendra-interface/native"]
 # proptest strategies (and `arbitrary::Arbitrary` beyond `MockAddress`) for the mock types.
 arbitrary = ["dep:proptest", "dep:proptest-derive", "selendra-interface/arbitrary"]
+# `BorshSchema` for this crate's transaction types, for the runtime's schema hash. Only the
+# runtime crate's tests enable it.
+borsh-schema = [
+    "borsh/unstable__schema",
+    "selendra-interface/borsh-schema",
+]
 
 [lints]
 workspace = true

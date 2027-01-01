@@ -29,6 +29,7 @@ pub const ADDRESS_PREFIX: &str = "sel";
     BorshDeserialize,
     arbitrary::Arbitrary,
 )]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub struct Address([u8; Address::LENGTH]);
 
 impl Address {

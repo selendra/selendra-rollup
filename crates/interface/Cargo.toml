@@ -41,6 +41,11 @@ default = []
 # Node-only code (never compiled into the zk guest): DA clients, retries, async.
 native = ["dep:async-trait", "dep:backon", "dep:tokio", "dep:tracing"]
 arbitrary = ["dep:arbitrary", "dep:proptest", "dep:proptest-derive"]
+# `BorshSchema` for this crate's transaction types, for the runtime's schema hash. Only the
+# runtime crate's tests enable it.
+borsh-schema = [
+    "borsh/unstable__schema",
+]
 
 [lints]
 workspace = true

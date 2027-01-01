@@ -14,8 +14,9 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::hooks::{EVM_GAS_RATIO, evm_base_fee, evm_gas_limit};
 use crate::{
-    Code, CreationPolicy, EMPTY_TRIE_ROOT, Evm, EvmAccount, EvmConfig, EvmFork, EvmHash, EvmHeader,
-    LOGS_BLOOM_BYTES, MAX_CODE_SIZE_LIMIT, MIN_CODE_SIZE_LIMIT, PrecompileSet, StorageKey, Word,
+    Code, CreationPolicy, EMPTY_TRIE_ROOT, Evm, EvmAccount, EvmConfig, EvmError, EvmFork, EvmHash,
+    EvmHeader, LOGS_BLOOM_BYTES, MAX_CODE_SIZE_LIMIT, MIN_CODE_SIZE_LIMIT, PrecompileSet,
+    StorageKey, Word,
 };
 
 /// The largest chain ID genesis accepts: 4,503,599,627,370,476 = ⌊(2^53 − 39) / 2⌋, the largest
@@ -124,7 +125,8 @@ pub struct GenesisAccount {
 #[serde(deny_unknown_fields)]
 #[schemars(rename = "EvmGenesisConfig")]
 pub struct EvmGenesisConfig {
-    /// The chain ID, `1..=`[`MAX_CHAIN_ID`]. Never changes afterwards (Phase 7, D14).
+    /// The chain ID, `1..=`[`MAX_CHAIN_ID`], equal to the chain info's
+    /// ([`EvmError::ChainIdMismatch`]; Phase 8, D9). Never changes afterwards (Phase 7, D14).
     pub chain_id: u64,
     /// The fork in effect from the first block (the networks use Prague, D3).
     pub fork: EvmFork,
@@ -252,7 +254,6 @@ impl<S: Spec, C: ChainInfo<S>> Evm<S, C> {
     ) -> anyhow::Result<()> {
         // Every rule first, before any write (upstream wrote the admin before any check).
         config.validate()?;
-
         // Then what block 0's header needs: an unavailable value is a genesis error.
         let timestamp = self
             .chain_info
@@ -262,6 +263,18 @@ impl<S: Spec, C: ChainInfo<S>> Evm<S, C> {
             .chain_info
             .base_fee_per_gas(state)
             .ok_or_else(|| anyhow::anyhow!("the chain info's base fee is unavailable"))?;
+        // One chain ID for the whole chain (D9): the chain info's genesis has already run.
+        let chain_id = self
+            .chain_info
+            .chain_id(state)
+            .ok_or_else(|| anyhow::anyhow!("the chain info's chain ID is unavailable"))?;
+        if chain_id != config.chain_id {
+            return Err(anyhow::Error::new(EvmError::ChainIdMismatch {
+                evm: config.chain_id,
+                chain: chain_id,
+            }));
+        }
+
         let params = self
             .fee_params
             .params_at(RollupHeight::new(0), state)

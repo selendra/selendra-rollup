@@ -60,6 +60,7 @@ pub struct CallDataTooLong {
     ConsensusType,
 )]
 #[serde(transparent)]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub struct CallData(#[serde(with = "hex_string_serde")] SafeVec<u8, MAX_CALL_DATA_BYTES>);
 
 impl CallData {
@@ -137,6 +138,7 @@ impl<'a> arbitrary::Arbitrary<'a> for CallData {
 )]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub struct AccessListItem {
     /// The account.
     pub address: EthereumAddress,

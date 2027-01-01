@@ -26,6 +26,7 @@ use crate::{Event, ProverIncentives, ProverIncentivesError, sel};
 #[schemars(rename = "ProverIncentivesCallMessage")]
 #[borsh(use_discriminant = true)]
 #[repr(u8)]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub enum CallMessage {
     /// Registers the sender as a prover: bonds `amount` SEL of the sender's, at least the minimum
     /// bond. The sender must not be registered.

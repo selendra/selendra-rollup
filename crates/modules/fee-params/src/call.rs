@@ -24,13 +24,20 @@ use crate::{Event, FeeParams, FeeParamsError, FeeParamsModule, MIN_ACTIVATION_LE
 #[schemars(bound = "S: Spec", rename = "FeeParamsCallMessage")]
 #[borsh(use_discriminant = true)]
 #[repr(u8)]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub enum CallMessage<S: Spec> {
     /// Schedules `params` to take effect at `activate_at` (the governance admin only). The
     /// height must be at least [`MIN_ACTIVATION_LEAD`] blocks after the current one. Replaces
     /// the change pending, if any (how a scheduled mistake is undone before it activates).
     SetFeeParams {
         /// The new parameters (valid: checked when the call was decoded).
-        params: FeeParams<S::Gas>,
+        #[cfg_attr(
+            feature = "borsh-schema",
+            borsh(schema(
+                params = "S => <S as Spec>::Gas, S => <<S as Spec>::Gas as selendra_modules_api::Gas>::Price"
+            ))
+        )]
+        params: FeeParams<<S as Spec>::Gas>,
         /// The first rollup height at which they are in effect.
         activate_at: RollupHeight,
     } = 0,

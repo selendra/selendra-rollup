@@ -29,6 +29,7 @@ pub const MAX_SIGNERS: usize = 21;
     ConsensusType,
 )]
 #[serde(bound = "", deny_unknown_fields)]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub struct PubKeyAndSignature<C: TxCryptoSpec> {
     /// The signature.
     pub signature: C::Signature,

@@ -165,6 +165,7 @@ fn genesis(evm: EvmGenesisConfig) -> RtGenesisConfig<S> {
         test_chain_info: TestChainInfoConfig {
             base_fee: price(3, 5),
             timestamp: 1000,
+            chain_id: evm.chain_id,
         },
         evm,
     }

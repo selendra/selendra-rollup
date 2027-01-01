@@ -33,6 +33,7 @@ use crate::{AccountAddress, ConsensusType, Credential, Spec};
 #[serde(rename_all = "snake_case")]
 #[borsh(use_discriminant = true)]
 #[repr(u8)]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub enum UniquenessData {
     /// Nonce-based: an account's transactions have unique, consecutive nonces.
     Nonce(u64) = 0,

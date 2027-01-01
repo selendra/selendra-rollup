@@ -21,6 +21,7 @@ use crate::multi_address::Not28Bytes;
     BorshDeserialize,
     arbitrary::Arbitrary,
 )]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub struct EthereumAddress([u8; EthereumAddress::LENGTH]);
 
 impl EthereumAddress {

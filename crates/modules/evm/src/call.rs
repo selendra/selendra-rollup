@@ -40,6 +40,7 @@ pub const MAX_CREATOR_UPDATES: usize = 32;
 #[schemars(rename = "EvmCallMessage")]
 #[borsh(use_discriminant = true)]
 #[repr(u8)]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub enum CallMessage {
     /// Runs a signed Ethereum transaction (legacy with EIP-155, EIP-2930 or EIP-1559) that the
     /// RLP authenticator (envelope tag `3`) authenticated: the sender is the recovered key's

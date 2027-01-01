@@ -41,6 +41,12 @@ native = ["dep:rand_core", "k256/getrandom", "selendra-interface/native"]
 # counts (per thread) the Ethereum addresses derived from secp256k1 keys, so the crates that
 # price that derivation can test how often they do it.
 test-counters = []
+# `BorshSchema` for this crate's transaction types, for the runtime's schema hash. Only the
+# runtime crate's tests enable it.
+borsh-schema = [
+    "borsh/unstable__schema",
+    "selendra-interface/borsh-schema",
+]
 
 [lints]
 workspace = true

@@ -1,0 +1,156 @@
+[package]
+name = "selendra-runtime"
+description = "Selendra's runtime (SelendraRuntime): every module, the soft-confirmations kernel, the capabilities and authenticators, and the genesis configuration."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The call type's encoding (and its schema, `borsh-schema`) and the genesis config's serde.
+borsh = { workspace = true }
+serde = { workspace = true }
+selendra-accounts = { workspace = true }
+selendra-bank = { workspace = true }
+selendra-blob-storage = { workspace = true }
+selendra-capabilities = { workspace = true }
+selendra-chain-state = { workspace = true }
+selendra-evm = { workspace = true }
+selendra-fee-params = { workspace = true }
+selendra-fee-sponsor = { workspace = true }
+selendra-fee-tokens = { workspace = true }
+selendra-governance = { workspace = true }
+selendra-interface = { workspace = true }
+selendra-kernels = { workspace = true }
+selendra-mock-da = { workspace = true }
+selendra-mock-zkvm = { workspace = true }
+selendra-modules-api = { workspace = true }
+selendra-operating-mode = { workspace = true }
+selendra-operator-incentives = { workspace = true }
+selendra-price-oracle = { workspace = true }
+selendra-prover-incentives = { workspace = true }
+selendra-sequencer-registry = { workspace = true }
+selendra-state = { workspace = true }
+selendra-uniqueness = { workspace = true }
+
+# The self dev-dependency turns on `test-utils` and `borsh-schema` only, never `native`: the
+# tests also build and run in the guest configuration (`make guest`). `borsh-schema` (borsh's
+# `unstable__schema`) is for the schema hash test and reaches no node or guest build.
+[dev-dependencies]
+selendra-runtime = { path = ".", features = ["test-utils", "borsh-schema"] }
+selendra-primitives = { workspace = true }
+selendra-stf = { workspace = true }
+# Signing the test transactions (ed25519 and, for Ethereum's, secp256k1).
+ed25519-consensus = { workspace = true }
+k256 = { workspace = true }
+# Random call messages for the call schema test (the modules' `arbitrary` impls).
+arbitrary = { workspace = true }
+alloy-consensus = { workspace = true }
+alloy-eips = { workspace = true }
+alloy-primitives = { workspace = true }
+hex = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+
+# The node's storage, to check the runtime's layout for the node's spec. Not on 32-bit targets
+# (`make test32`): RocksDB and NOMT are not built for them.
+[target.'cfg(not(target_pointer_width = "32"))'.dev-dependencies]
+selendra-db = { workspace = true }
+
+[features]
+default = []
+# Node-only code (never in the zk guest).
+native = [
+    "selendra-accounts/native",
+    "selendra-bank/native",
+    "selendra-blob-storage/native",
+    "selendra-capabilities/native",
+    "selendra-chain-state/native",
+    "selendra-evm/native",
+    "selendra-fee-params/native",
+    "selendra-fee-sponsor/native",
+    "selendra-fee-tokens/native",
+    "selendra-governance/native",
+    "selendra-interface/native",
+    "selendra-kernels/native",
+    "selendra-mock-da/native",
+    "selendra-mock-zkvm/native",
+    "selendra-modules-api/native",
+    "selendra-operating-mode/native",
+    "selendra-operator-incentives/native",
+    "selendra-price-oracle/native",
+    "selendra-prover-incentives/native",
+    "selendra-sequencer-registry/native",
+    "selendra-state/native",
+    "selendra-uniqueness/native",
+]
+# `arbitrary::Arbitrary` for the types of this crate's dependencies.
+arbitrary = [
+    "selendra-accounts/arbitrary",
+    "selendra-bank/arbitrary",
+    "selendra-blob-storage/arbitrary",
+    "selendra-capabilities/arbitrary",
+    "selendra-chain-state/arbitrary",
+    "selendra-evm/arbitrary",
+    "selendra-fee-params/arbitrary",
+    "selendra-fee-sponsor/arbitrary",
+    "selendra-fee-tokens/arbitrary",
+    "selendra-governance/arbitrary",
+    "selendra-interface/arbitrary",
+    "selendra-kernels/arbitrary",
+    "selendra-mock-da/arbitrary",
+    "selendra-modules-api/arbitrary",
+    "selendra-operating-mode/arbitrary",
+    "selendra-operator-incentives/arbitrary",
+    "selendra-price-oracle/arbitrary",
+    "selendra-prover-incentives/arbitrary",
+    "selendra-sequencer-registry/arbitrary",
+    "selendra-state/arbitrary",
+    "selendra-uniqueness/arbitrary",
+]
+# Test support. Never in a node or guest build.
+test-utils = [
+    "selendra-accounts/test-utils",
+    "selendra-bank/test-utils",
+    "selendra-blob-storage/test-utils",
+    "selendra-capabilities/test-utils",
+    "selendra-chain-state/test-utils",
+    "selendra-evm/test-utils",
+    "selendra-fee-params/test-utils",
+    "selendra-fee-sponsor/test-utils",
+    "selendra-fee-tokens/test-utils",
+    "selendra-governance/test-utils",
+    "selendra-kernels/test-utils",
+    "selendra-modules-api/test-utils",
+    "selendra-operating-mode/test-utils",
+    "selendra-operator-incentives/test-utils",
+    "selendra-price-oracle/test-utils",
+    "selendra-prover-incentives/test-utils",
+    "selendra-sequencer-registry/test-utils",
+    "selendra-state/test-utils",
+    "selendra-uniqueness/test-utils",
+]
+# `BorshSchema` for the runtime's call type and the transaction types, for the schema hash
+# test. Only this crate's dev-dependencies enable it.
+borsh-schema = [
+    "borsh/unstable__schema",
+    "selendra-accounts/borsh-schema",
+    "selendra-bank/borsh-schema",
+    "selendra-evm/borsh-schema",
+    "selendra-fee-params/borsh-schema",
+    "selendra-fee-sponsor/borsh-schema",
+    "selendra-fee-tokens/borsh-schema",
+    "selendra-governance/borsh-schema",
+    "selendra-interface/borsh-schema",
+    "selendra-mock-da/borsh-schema",
+    "selendra-modules-api/borsh-schema",
+    "selendra-operating-mode/borsh-schema",
+    "selendra-operator-incentives/borsh-schema",
+    "selendra-price-oracle/borsh-schema",
+    "selendra-prover-incentives/borsh-schema",
+    "selendra-sequencer-registry/borsh-schema",
+]
+
+[lints]
+workspace = true

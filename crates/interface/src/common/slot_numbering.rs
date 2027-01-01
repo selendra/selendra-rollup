@@ -355,6 +355,7 @@ fn test_visible_slot_number_checked_advance() {
     borsh::BorshSerialize,
     schemars::JsonSchema,
 )]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub struct RollupHeight(u64);
 
 impl FromStr for RollupHeight {

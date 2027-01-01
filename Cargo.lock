@@ -3265,6 +3265,49 @@ dependencies = [
 ]
 
 [[package]]
+name = "selendra-runtime"
+version = "0.1.0"
+dependencies = [
+ "alloy-consensus",
+ "alloy-eips",
+ "alloy-primitives",
+ "arbitrary",
+ "borsh",
+ "ed25519-consensus",
+ "hex",
+ "k256 0.14.0",
+ "selendra-accounts",
+ "selendra-bank",
+ "selendra-blob-storage",
+ "selendra-capabilities",
+ "selendra-chain-state",
+ "selendra-db",
+ "selendra-evm",
+ "selendra-fee-params",
+ "selendra-fee-sponsor",
+ "selendra-fee-tokens",
+ "selendra-governance",
+ "selendra-interface",
+ "selendra-kernels",
+ "selendra-mock-da",
+ "selendra-mock-zkvm",
+ "selendra-modules-api",
+ "selendra-operating-mode",
+ "selendra-operator-incentives",
+ "selendra-price-oracle",
+ "selendra-primitives",
+ "selendra-prover-incentives",
+ "selendra-runtime",
+ "selendra-sequencer-registry",
+ "selendra-state",
+ "selendra-stf",
+ "selendra-uniqueness",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "selendra-sequencer-registry"
 version = "0.1.0"
 dependencies = [

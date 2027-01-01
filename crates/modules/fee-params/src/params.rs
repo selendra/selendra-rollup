@@ -157,6 +157,7 @@ pub enum InvalidFeeParams {
     Debug, Clone, PartialEq, Eq, BorshSerialize, Serialize, schemars::JsonSchema, ConsensusType,
 )]
 #[serde(bound = "")]
+#[cfg_attr(feature = "borsh-schema", derive(borsh::BorshSchema))]
 pub struct FeeParams<G: Gas> {
     /// The gas limit of every block.
     block_gas_limit: G,
@@ -166,6 +167,10 @@ pub struct FeeParams<G: Gas> {
     /// [`MIN_MAX_FORCED_TX_GAS`]).
     max_forced_tx_gas: G,
     /// The floor of the base fee per unit of gas.
+    #[cfg_attr(
+        feature = "borsh-schema",
+        borsh(schema(params = "G => <G as Gas>::Price"))
+    )]
     min_base_fee_per_gas: G::Price,
     /// The base fee changes by at most `1 / D` of itself per block (upstream's
     /// `BASE_FEE_MAX_CHANGE_DENOMINATOR`).
