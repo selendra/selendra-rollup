@@ -1,6 +1,6 @@
 //! Two slots through the state transition function from the devnet genesis (with test accounts
 //! funded): a native SEL transfer and an Ethereum transfer, carried by the preferred sequencer.
-//! Native execution only; replay is Phase 8 S13 (P8-54).
+//! Native execution only; `stf_replay.rs` and `stf_tx.rs` replay slots from their witnesses.
 
 mod common;
 

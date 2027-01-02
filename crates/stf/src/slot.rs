@@ -240,9 +240,13 @@ where
         };
         checkpoint.clear_per_block_cache();
 
-        // The parent block's finalize hook, with the root this block's begin hooks get.
+        // The parent block's finalize hook, with the root this block's begin hooks get. A replay
+        // skips it, as the zk guest does (P8-54): it writes Accessory state only, which is
+        // outside the state root and which a verifier storage cannot read.
         #[cfg(feature = "native")]
-        runtime.finalize_hook(&visible_hash, &mut checkpoint.accessory_state());
+        if !replaying {
+            runtime.finalize_hook(&visible_hash, &mut checkpoint.accessory_state());
+        }
 
         // Before the begin hooks: the block's modules see the burned supply.
         burn_owed::<S, R>(&mut runtime, &mut checkpoint);

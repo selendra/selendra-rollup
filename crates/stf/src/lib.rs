@@ -7,16 +7,18 @@
 //!    (`ChainState::synchronize_chain`), the versions are read again, and only then the kernel
 //!    selects the slot's rollup blocks and their blobs;
 //! 2. for each rollup block: the kernel begins it, the versions are read again, the per-block
-//!    cache is cleared, then (natively) the runtime's finalize hook runs for the *parent* block,
-//!    what is owed to a burn at slots the visible slot has reached is burned (D6), the begin
-//!    hooks run, the operating mode is read, the block's blobs run, the end hooks run, and the
-//!    kernel ends the block. A slot with no block runs no hook;
+//!    cache is cleared, then (natively, unless replaying) the runtime's finalize hook runs for
+//!    the *parent* block, what is owed to a burn at slots the visible slot has reached is burned
+//!    (D6), the begin hooks run, the operating mode is read, the block's blobs run, the end hooks
+//!    run, and the kernel ends the block. A slot with no block runs no hook;
 //! 3. the slot's state update is computed (one state root per DA slot) and, in a replay of a
 //!    witness (the zk guest), the witness is checked to be used up.
 //!
-//! **The finalize hook** runs natively only, for a block just before the next block's begin
-//! hooks, with the visible hash those hooks get: the EVM's native record gets the same root as
-//! the header the begin hook seals. So the newest block is not finalized until the next begins.
+//! **The finalize hook** runs natively only, and never in a replay of a witness (P8-54: it writes
+//! Accessory state only, outside the state root). It runs for a block just before the next
+//! block's begin hooks, with the visible hash those hooks get: the EVM's native record gets the
+//! same root as the header the begin hook seals. So the newest block is not finalized until the
+//! next begins.
 //!
 //! **Batches** (Phase 8 S10): each registered sequencer's transaction is authenticated, charged,
 //! run and settled, and its batch's escrow is returned. The block's gas, which its batches'

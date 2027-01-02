@@ -1751,7 +1751,8 @@ the DA layer's address type must be the canonical form the layer reports as a bl
 - **The burn (Phase 8 D6).** The functions that charge `owed_burn` only grow it; the STF queues
   `owed_burn - queued_burn` at the true slot before each block's burn and at the end of each DA
   slot (adding to the newest entry if it has that slot). At the start of each rollup block, before
-  the begin hooks, the entries whose slot is at most the visible slot are popped and their sum is
+  the begin hooks, the entries whose slot is at most the visible slot are popped, oldest first and
+  at most 64 (`MAX_BURN_ENTRIES_PER_BLOCK`, P8-72; the rest in the next blocks), and their sum is
   burned from the registry's account (`Bank::burn_from`, no event) and taken off `owed_burn` and
   `queued_burn`. A failure burns nothing and leaves the queue.
 

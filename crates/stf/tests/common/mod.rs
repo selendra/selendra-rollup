@@ -10,7 +10,6 @@
 //! 1961. The users [`user`]`(A)` and `user(B)` hold [`FUNDS`] SEL; they sign with ed25519.
 #![allow(dead_code)]
 
-pub mod evm;
 pub mod probe;
 pub mod proofs;
 pub mod soft;
@@ -23,7 +22,9 @@ use selendra_bank::{Bank, BankConfig, Coins, GAS_TOKEN_ID, TokenHolder};
 use selendra_blob_storage::BlobStorage;
 use selendra_capabilities::SelendraCapabilities;
 use selendra_chain_state::{ChainStateConfig, ChainStateModule};
-use selendra_evm::{CreationPolicy, EvmFork, EvmGenesisConfig, PrecompileSet, RlpAuthenticator};
+use selendra_evm::{
+    CreationPolicy, Evm, EvmFork, EvmGenesisConfig, PrecompileSet, RlpAuthenticator,
+};
 use selendra_fee_params::{FeeParams, FeeParamsConfig, FeeParamsModule};
 use selendra_fee_sponsor::FeeSponsor;
 use selendra_fee_tokens::{FeeTokens, FeeTokensConfig};
@@ -64,7 +65,6 @@ use selendra_state::{ArrayWitness, BootstrapReader, CheckpointVersions, Storage}
 use selendra_stf::{GenesisError, GenesisParams, StfBlueprint};
 use selendra_uniqueness::Uniqueness;
 
-use self::evm::TestEvm;
 use self::probe::{Probe, ProbeCall};
 
 pub type S = TestSpec;
@@ -88,7 +88,7 @@ pub struct Rt<S: Spec> {
     pub fee_sponsor: FeeSponsor<S>,
     pub operating_mode: OperatingModeModule<S>,
     pub chain_state: ChainStateModule<S>,
-    pub evm: TestEvm<S>,
+    pub evm: Evm<S, ChainStateModule<S>>,
     pub blob_storage: BlobStorage<S>,
     pub probe: Probe<S>,
 }
@@ -143,7 +143,7 @@ impl Runtime<S> for Rt<S> {
 
 impl From<selendra_evm::CallMessage> for Call {
     fn from(message: selendra_evm::CallMessage) -> Self {
-        <Rt<S> as EncodeCall<TestEvm<S>>>::to_decodable(message)
+        <Rt<S> as EncodeCall<Evm<S, ChainStateModule<S>>>>::to_decodable(message)
     }
 }
 

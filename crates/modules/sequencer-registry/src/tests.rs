@@ -21,8 +21,8 @@ use selendra_state::{
 };
 
 use crate::{
-    AddToStakeError, BalanceState, KnownSequencer, SequencerRegistry, SequencerRegistryConfig,
-    SequencerRegistryError,
+    AddToStakeError, BalanceState, KnownSequencer, MAX_BURN_ENTRIES_PER_BLOCK, SequencerRegistry,
+    SequencerRegistryConfig, SequencerRegistryError,
 };
 
 type S = TestSpec;
@@ -552,4 +552,90 @@ fn the_burn_queue_appends_merges_and_pops_up_to_the_visible_slot() {
         Err(SequencerRegistryError::BurnQueueCorrupt { index: 0 })
     );
     assert_eq!(owed(&mut runner), 7);
+}
+
+/// P8-72: one block pops at most [`MAX_BURN_ENTRIES_PER_BLOCK`] entries, oldest first; the rest
+/// burn in the next blocks. A burn that keeps failing reads no entry beyond that bound and
+/// writes nothing.
+#[test]
+fn one_block_burns_at_most_the_capped_number_of_entries() {
+    const ENTRIES: u64 = 2 * MAX_BURN_ENTRIES_PER_BLOCK + 3;
+    let mut runner = runner();
+    runner.next_block();
+    // Entry `i` is `i % 5 + 1`, so each block's total tells which entries it popped.
+    let amount = |index: u64| Amount::new(u128::from(index % 5 + 1));
+    let sum = |range: std::ops::Range<u64>| range.map(|index| amount(index).0).sum::<u128>();
+    let total = sum(0..ENTRIES);
+    runner.with_kernel_state(|rt, state| {
+        let registry = &mut rt.sequencer_registry;
+        registry
+            .charge_stake_to_owed_burn(&da(0), Amount::new(total), state)
+            .unwrap();
+        for index in 0..ENTRIES {
+            let Ok(()) =
+                registry
+                    .burn_queue
+                    .set(&index, &(SlotNumber::new(0), amount(index)), state);
+        }
+        let Ok(()) = registry.burn_queue_tail.set(&ENTRIES, state);
+        let Ok(()) = registry.queued_burn.set(&Amount::new(total), state);
+    });
+    let burn = |runner: &mut TestRunner<S, Rt<S>>| {
+        runner.with_block_state(|rt, state| rt.sequencer_registry.burn_owed(state))
+    };
+    let left = |runner: &mut TestRunner<S, Rt<S>>| {
+        runner.with_kernel_state(|rt, state| {
+            (
+                queue_head(&rt.sequencer_registry, state),
+                rt.sequencer_registry.owed_burn(state).unwrap().0,
+            )
+        })
+    };
+
+    // A failing burn: the first 64 entries add up to more than the registry holds, and the 65th
+    // is missing, so reading it would be a `BurnQueueCorrupt` instead of the bank's error.
+    runner.with_kernel_state(|rt, state| {
+        let registry = &mut rt.sequencer_registry;
+        let Ok(()) = registry
+            .burn_queue
+            .delete(&MAX_BURN_ENTRIES_PER_BLOCK, state);
+        let huge = Amount::new(1_000_000);
+        let Ok(()) = registry
+            .burn_queue
+            .set(&0, &(SlotNumber::new(0), huge), state);
+        let Ok(()) = registry.queued_burn.set(&Amount::new(2_000_000), state);
+        let Ok(()) = registry.owed_burn.set(&Amount::new(2_000_000), state);
+    });
+    for _ in 0..2 {
+        assert!(matches!(
+            burn(&mut runner),
+            Err(SequencerRegistryError::Bank { .. })
+        ));
+        assert_eq!(left(&mut runner), (0, 2_000_000));
+    }
+
+    // Restored, the queue burns 64 entries a block, in order.
+    runner.with_kernel_state(|rt, state| {
+        let registry = &mut rt.sequencer_registry;
+        for index in [0, MAX_BURN_ENTRIES_PER_BLOCK] {
+            let Ok(()) =
+                registry
+                    .burn_queue
+                    .set(&index, &(SlotNumber::new(0), amount(index)), state);
+        }
+        let Ok(()) = registry.queued_burn.set(&Amount::new(total), state);
+        let Ok(()) = registry.owed_burn.set(&Amount::new(total), state);
+    });
+    for end in [
+        MAX_BURN_ENTRIES_PER_BLOCK,
+        2 * MAX_BURN_ENTRIES_PER_BLOCK,
+        ENTRIES,
+    ] {
+        assert_eq!(burn(&mut runner), Ok(()));
+        assert_eq!(left(&mut runner), (end, total - sum(0..end)));
+    }
+}
+
+fn queue_head<A: StateReader<Kernel>>(registry: &SequencerRegistry<S>, state: &mut A) -> u64 {
+    registry.burn_queue_head.get(state).unwrap().unwrap_or(0)
 }

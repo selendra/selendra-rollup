@@ -35,7 +35,8 @@
 //! **The burn (D6).** Each charge to `owed_burn` is queued with the true slot that made it
 //! ([`SequencerRegistry::queue_owed_burn`]), and burned at the first rollup block whose visible
 //! slot has reached that slot ([`SequencerRegistry::burn_owed`]): the preferred sequencer, which
-//! chose the visible slot, knows the burn.
+//! chose the visible slot, knows the burn. One block pops at most [`MAX_BURN_ENTRIES_PER_BLOCK`]
+//! entries; the rest burn in the next blocks.
 //!
 //! **One key, one registration (plan D7).** The registry is keyed by DA address alone: it relies
 //! on no rollup-address or credential uniqueness (one rollup address may own several DA
@@ -67,6 +68,7 @@ mod genesis;
 mod tests;
 
 use borsh::{BorshDeserialize, BorshSerialize};
+pub use burn::MAX_BURN_ENTRIES_PER_BLOCK;
 pub use call::CallMessage;
 pub use capabilities::RegistryState;
 pub use error::{AddToStakeError, NotAllowed, SequencerRegistryError};

@@ -10,6 +10,10 @@ use selendra_state::NativeStorage;
 /// [`NativeStorage`](selendra_state::NativeStorage), whose accessory state the finalize hooks
 /// read; in the zk guest it is any [`Storage`](selendra_state::Storage). Implemented for every
 /// such storage.
+///
+/// A native replay of a witness (one given with hints) skips the finalize hooks, as the guest
+/// does (P8-54): they write only Accessory state, which is outside the state root. So a replay
+/// reads no native state, even though the storage must still be a `NativeStorage` to build.
 #[cfg(feature = "native")]
 pub trait StfStorage: NativeStorage {}
 

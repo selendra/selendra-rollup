@@ -211,3 +211,78 @@ fn a_slot_with_preferred_deferred_and_forced_blocks_replays() {
     assert_eq!(replayed.state_root, native.state_root);
     assert!(replayed.witness.is_empty());
 }
+
+/// P8-103: the preferred sequencer slashed, a slot in recovery mode runs the deferred batch and
+/// advances the visible slot by two; its replay from the witness alone agrees.
+#[test]
+fn a_slot_in_recovery_mode_replays() {
+    set_soft_confirmations(true);
+    let mut chain = Chain::genesis();
+    register_non_preferred(&mut chain);
+    chain.next(Blobs::batches(vec![non_preferred_blob(2, 0)]));
+    chain.next(Blobs::default());
+    chain.next(Blobs::default());
+    // A plain batch is no preferred one: the preferred sequencer is slashed.
+    chain.next(Blobs::batches(vec![blob(3, 0, batch(1))]));
+    assert_eq!(sequencer_stake(&chain.storage, 0), None);
+
+    let pre_state_root = chain.root;
+    let native = chain.next(Blobs::default());
+    assert_eq!(native.batch_receipts.len(), 1);
+    assert_eq!(native.batch_receipts[0].batch_hash[0], 2);
+    assert_eq!(
+        visible_slot_number(&chain.storage).map(|slot| slot.get()),
+        Some(3)
+    );
+    assert!(!native.witness.is_empty());
+
+    let replayed = apply(
+        chain.slot,
+        pre_state_root,
+        TestStorage::Verifier,
+        native.witness,
+        Blobs::default(),
+    );
+    assert_eq!(
+        format!("{:?}", replayed.batch_receipts),
+        format!("{:?}", native.batch_receipts)
+    );
+    assert_eq!(replayed.state_root, native.state_root);
+    assert!(replayed.witness.is_empty());
+}
+
+/// P8-54: natively, the block of slot 3 finalizes the block of slot 2, which ran an Ethereum
+/// transaction: it reads the EVM's unsealed block from Accessory state. A replay skips the
+/// finalize hook, so a verifier storage, which holds none, replays both slots from their
+/// witnesses alone.
+#[test]
+fn a_replay_of_a_block_after_an_evm_transaction_replays() {
+    let mut config = config(CHAIN_ID);
+    // The sender of `legacy_transfer` (key 1), with the SEL it sends and its fee.
+    config.bank.gas_token_balances.push((
+        eth_address("0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf"),
+        selendra_modules_api::Amount::new(2 * 10u128.pow(18)),
+    ));
+    let mut chain = Chain::with_config(config);
+    let eth = || Blobs::batches(vec![blob(1, 0, txs(vec![legacy_transfer()]))]);
+    chain.next(Blobs::default());
+    for (number, blobs) in [(2, eth as fn() -> Blobs), (3, Blobs::default)] {
+        let pre_state_root = chain.root;
+        let native = chain.next(blobs());
+        let replayed = apply(
+            number,
+            pre_state_root,
+            TestStorage::Verifier,
+            native.witness,
+            blobs(),
+        );
+        if number == 2 {
+            assert!(matches!(
+                native.batch_receipts[0].tx_receipts[0].receipt,
+                selendra_modules_api::TxEffect::Successful(_)
+            ));
+        }
+        assert_eq!(replayed.state_root, native.state_root);
+        assert!(replayed.witness.is_empty());
+    }
+}

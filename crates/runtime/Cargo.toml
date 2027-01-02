@@ -44,6 +44,7 @@ selendra-stf = { workspace = true }
 # Signing the test transactions (ed25519 and, for Ethereum's, secp256k1).
 ed25519-consensus = { workspace = true }
 k256 = { workspace = true }
+proptest = { workspace = true }
 # Random call messages for the call schema test (the modules' `arbitrary` impls).
 arbitrary = { workspace = true }
 alloy-consensus = { workspace = true }

@@ -14,6 +14,12 @@ use selendra_state::{Kernel, StateReader, StateReaderAndWriter, VersionReader};
 
 use crate::{RegistryState, SequencerRegistry, SequencerRegistryError, sel};
 
+/// The most queue entries one [`SequencerRegistry::burn_owed`] pops, so one rollup block (P8-72).
+/// Entries beyond it that the visible slot has reached burn in the next blocks, oldest first.
+/// It bounds the work of a block, and of a burn that keeps failing (which re-reads the same
+/// entries each block).
+pub const MAX_BURN_ENTRIES_PER_BLOCK: u64 = 64;
+
 impl<S: Spec> SequencerRegistry<S> {
     /// Queues, at the current true slot, what `owed_burn` holds and the queue does not: added to
     /// the newest entry if that is of this slot, else appended. Nothing to queue writes nothing.
@@ -61,9 +67,15 @@ impl<S: Spec> SequencerRegistry<S> {
             .map_err(SequencerRegistryError::state)
     }
 
-    /// Burns every queued charge whose slot the visible slot has reached, from the registry's
-    /// account, and takes them off `owed_burn`. The work is one entry per slot that recorded a
-    /// charge, each paid for at blob selection.
+    /// Burns the queued charges whose slot the visible slot has reached, oldest first and at most
+    /// [`MAX_BURN_ENTRIES_PER_BLOCK`] of them, from the registry's account, and takes them off
+    /// `owed_burn`. The work is one entry per slot that recorded a charge, each paid for at blob
+    /// selection.
+    ///
+    /// The queue gets at most one entry per true slot, and a block burns up to
+    /// [`MAX_BURN_ENTRIES_PER_BLOCK`] (64), so it keeps up while rollup blocks come at least once
+    /// per 64 slots on average. Otherwise a backlog of charges, all paid for, grows and is burned
+    /// later (P8-107).
     ///
     /// Every check, the bank's included, comes before the first write. On an infallible accessor
     /// (a block's state) an error therefore burns nothing and leaves the queue as it was.
@@ -80,7 +92,8 @@ impl<S: Spec> SequencerRegistry<S> {
         let tail = self.queue_index(&self.burn_queue_tail, state)?;
         let mut end = head;
         let mut total = Amount::ZERO;
-        while end < tail {
+        let limit = head.saturating_add(MAX_BURN_ENTRIES_PER_BLOCK).min(tail);
+        while end < limit {
             let (slot, amount) = self.queue_entry(end, state)?;
             if slot > reached {
                 break;

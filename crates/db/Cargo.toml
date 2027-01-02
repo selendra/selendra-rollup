@@ -21,12 +21,27 @@ serde = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
 tracing = { workspace = true }
 
+# `tests/stf_replay.rs` uses the `harness` and the runtime tests' genesis and transactions
+# (`crates/runtime/tests/common/`), which need the dev-dependencies below.
 [dev-dependencies]
+selendra-db = { path = ".", features = ["test-utils"] }
 proptest = { workspace = true }
+alloy-consensus = { workspace = true }
+alloy-eips = { workspace = true }
+alloy-primitives = { workspace = true }
+borsh = { workspace = true }
+ed25519-consensus = { workspace = true }
+k256 = { workspace = true }
+serde_json = { workspace = true }
+selendra-bank = { workspace = true, features = ["native"] }
+selendra-blob-storage = { workspace = true, features = ["native"] }
+selendra-primitives = { workspace = true, features = ["native"] }
+selendra-sequencer-registry = { workspace = true, features = ["native"] }
+selendra-stf = { workspace = true, features = ["native"] }
 # The runtime's layout check for the node's spec (`tests/runtime_layout.rs`).
 selendra-mock-da = { workspace = true, features = ["native"] }
 selendra-mock-zkvm = { workspace = true, features = ["native"] }
-selendra-modules-api = { workspace = true, features = ["native"] }
+selendra-modules-api = { workspace = true, features = ["native", "test-utils"] }
 selendra-runtime = { workspace = true, features = ["native"] }
 selendra-state = { workspace = true, features = ["native", "rockbound", "test-utils"] }
 serde = { workspace = true }

@@ -1,11 +1,15 @@
 //! The devnet genesis, test keys and the state reads shared by the runtime's tests.
 #![allow(dead_code)]
 
-use alloy_consensus::{SignableTransaction, TxEip1559, TxEnvelope};
+pub mod chain;
+pub mod slots;
+
+use alloy_consensus::{SignableTransaction, TxEip1559, TxEip2930, TxEnvelope, TxLegacy};
 use alloy_eips::eip2718::Encodable2718;
-use alloy_primitives::{Address, B256, Signature, TxKind, U256};
+use alloy_primitives::{Address, B256, Bytes, Signature, TxKind, U256};
 use ed25519_consensus::SigningKey;
 use selendra_bank::{GAS_TOKEN_ID, TokenHolder};
+use selendra_interface::crypto::{CredentialId, PublicKey};
 use selendra_interface::stf::{FullyBakedTx, RawTx};
 use selendra_modules_api::authenticator::AuthenticatorInput;
 use selendra_modules_api::test_utils::TestSpec;
@@ -52,6 +56,10 @@ impl User {
         Ed25519PublicKey::from_bytes(self.0.verification_key().to_bytes()).unwrap()
     }
 
+    pub fn credential_id(&self) -> CredentialId {
+        self.pub_key().credential_id()
+    }
+
     pub fn address(&self) -> Address_ {
         Address_::default_for(&Ed25519CryptoSpec::credential(&self.pub_key()))
     }
@@ -63,8 +71,23 @@ impl User {
         details: TxDetails<S>,
         schema_hash: &SchemaHash,
     ) -> FullyBakedTx {
+        self.sign(call, details, schema_hash, 0)
+    }
+
+    /// The signed transaction of `call` with the nonce `nonce`, in its envelope.
+    pub fn tx_at(&self, call: Call, details: TxDetails<S>, nonce: u64) -> FullyBakedTx {
+        self.sign(call, details, &SCHEMA_HASH, nonce)
+    }
+
+    fn sign(
+        &self,
+        call: Call,
+        details: TxDetails<S>,
+        schema_hash: &SchemaHash,
+        nonce: u64,
+    ) -> FullyBakedTx {
         let unsigned =
-            UnsignedTransaction::<Rt, S>::new(call, UniquenessData::Nonce(0), details, None);
+            UnsignedTransaction::<Rt, S>::new(call, UniquenessData::Nonce(nonce), details, None);
         let pub_key = self.pub_key();
         let bytes = unsigned
             .signing_bytes_v0::<Ed25519CryptoSpec>(&pub_key, CHAIN_ID, schema_hash)
@@ -96,7 +119,7 @@ pub fn details() -> TxDetails<S> {
 /// The secp256k1 test key.
 const ETH_SECRET: [u8; 32] = [9; 32];
 
-fn eth_key() -> k256::ecdsa::SigningKey {
+pub fn eth_key() -> k256::ecdsa::SigningKey {
     k256::ecdsa::SigningKey::from_bytes(&ETH_SECRET.into()).unwrap()
 }
 
@@ -110,26 +133,89 @@ pub fn eth_sender() -> Address_ {
 /// A signed EIP-1559 transfer of `value` to `to` (nonce 0, gas 21,000, at most 10 gwei, no tip),
 /// as raw EIP-2718 bytes in its envelope.
 pub fn eth_transfer(to: [u8; 20], value: u128) -> FullyBakedTx {
-    let tx = TxEip1559 {
-        chain_id: CHAIN_ID,
-        nonce: 0,
-        max_fee_per_gas: 10_000_000_000,
-        max_priority_fee_per_gas: 0,
-        access_list: Default::default(),
-        gas_limit: 21_000,
-        to: TxKind::Call(Address::from(to)),
-        value: U256::from(value),
-        input: Default::default(),
+    eth_transfer_at(0, to, value)
+}
+
+/// [`eth_transfer`] with the nonce `nonce`.
+pub fn eth_transfer_at(nonce: u64, to: [u8; 20], value: u128) -> FullyBakedTx {
+    let to = TxKind::Call(Address::from(to));
+    eth_tx(EthType::Eip1559, nonce, to, value, Vec::new(), 21_000)
+}
+
+/// The Ethereum transaction types.
+#[derive(Clone, Copy)]
+pub enum EthType {
+    Legacy,
+    Eip2930,
+    Eip1559,
+}
+
+/// A signed Ethereum transaction of the test key (a price of at most 10 gwei, no tip, an empty
+/// access list), as raw EIP-2718 bytes in its envelope.
+pub fn eth_tx(
+    kind: EthType,
+    nonce: u64,
+    to: TxKind,
+    value: u128,
+    input: Vec<u8>,
+    gas_limit: u64,
+) -> FullyBakedTx {
+    let value = U256::from(value);
+    let input = Bytes::from(input);
+    let sign = |hash: B256| {
+        let (signature, id) = eth_key().sign_prehash_recoverable(&hash.0);
+        let bytes: [u8; 64] = signature.to_bytes().into();
+        Signature::new(
+            U256::from_be_slice(&bytes[..32]),
+            U256::from_be_slice(&bytes[32..]),
+            id.is_y_odd(),
+        )
     };
-    let hash: B256 = tx.signature_hash();
-    let (signature, id) = eth_key().sign_prehash_recoverable(&hash.0);
-    let bytes: [u8; 64] = signature.to_bytes().into();
-    let signature = Signature::new(
-        U256::from_be_slice(&bytes[..32]),
-        U256::from_be_slice(&bytes[32..]),
-        id.is_y_odd(),
-    );
-    let raw = TxEnvelope::Eip1559(tx.into_signed(signature)).encoded_2718();
+    let envelope = match kind {
+        EthType::Legacy => {
+            let tx = TxLegacy {
+                chain_id: Some(CHAIN_ID),
+                nonce,
+                gas_price: 10_000_000_000,
+                gas_limit,
+                to,
+                value,
+                input,
+            };
+            let signature = sign(tx.signature_hash());
+            TxEnvelope::Legacy(tx.into_signed(signature))
+        }
+        EthType::Eip2930 => {
+            let tx = TxEip2930 {
+                chain_id: CHAIN_ID,
+                nonce,
+                gas_price: 10_000_000_000,
+                gas_limit,
+                to,
+                value,
+                access_list: Default::default(),
+                input,
+            };
+            let signature = sign(tx.signature_hash());
+            TxEnvelope::Eip2930(tx.into_signed(signature))
+        }
+        EthType::Eip1559 => {
+            let tx = TxEip1559 {
+                chain_id: CHAIN_ID,
+                nonce,
+                max_fee_per_gas: 10_000_000_000,
+                max_priority_fee_per_gas: 0,
+                access_list: Default::default(),
+                gas_limit,
+                to,
+                value,
+                input,
+            };
+            let signature = sign(tx.signature_hash());
+            TxEnvelope::Eip1559(tx.into_signed(signature))
+        }
+    };
+    let raw = envelope.encoded_2718();
     AuthenticatorInput::EthereumRlp(RawTx::new(raw).unwrap()).to_fully_baked_tx()
 }
 
