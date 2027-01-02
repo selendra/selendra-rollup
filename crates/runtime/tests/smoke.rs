@@ -7,7 +7,7 @@ mod common;
 use common::*;
 use selendra_bank::{Bank, Coins, GAS_TOKEN_ID};
 use selendra_blob_storage::PreferredBatchData;
-use selendra_interface::da::{BlobReaderTrait, RelevantBlobIters, Time};
+use selendra_interface::da::{RelevantBlobIters, Time};
 use selendra_interface::stf::{ExecutionContext, FullyBakedTx, StateTransitionFunction};
 use selendra_mock_da::{MockAddress, MockBlob, MockBlockHeader};
 use selendra_modules_api::{
@@ -49,7 +49,7 @@ impl Chain {
             MockAddress::new([0; 32]),
             [u8::try_from(self.slot).unwrap(); 32],
         );
-        blob.advance(blob.total_len());
+        blob.advance_all();
         let mut batches = [blob];
         let output = Stf::new().apply_slot(
             &self.root,

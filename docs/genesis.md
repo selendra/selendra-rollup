@@ -48,3 +48,8 @@ module's accounts at genesis; the total supply stays 300,000,000 SEL (3 × 10²�
 The maximum batch size (`max_batch_size_bytes`, Avail's per-extrinsic limit) has no genesis field
 yet: the per-slot data cap is a constant until Phase 11's sequencing parameters (Phase 9 sets the
 Avail value).
+
+The locked sequencing values (`block_time_ms` 1000, `max_txs` 1000, `max_age_secs` 3600,
+`skip_if_empty`, `deferred_slots_count` 240) likewise have no genesis field until Phase 11, so
+`devnet.json` does not have them; today 240 is the constant `DEFERRED_SLOTS_COUNT`
+(`crates/modules/sequencer-registry/src/lib.rs`).

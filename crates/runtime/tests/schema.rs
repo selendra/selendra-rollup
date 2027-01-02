@@ -15,8 +15,9 @@ use selendra_modules_api::capabilities::{
 };
 use selendra_modules_api::test_utils::{MockKernel, TestStorage};
 use selendra_modules_api::transaction::{
-    Multisig, RuntimeCommitment, Transaction, TransactionSigningPayload, TxDetails, UniquenessData,
-    UnsignedTransaction, VersionWindow,
+    Multisig, PubKeyAndSignature, RuntimeCommitment, Transaction, TransactionSigningPayload,
+    TransactionSigningPayloadV0, TransactionSigningPayloadV1, TxDetails, UniquenessData,
+    UnsignedTransaction, Version0, Version1, VersionWindow,
 };
 use selendra_modules_api::{
     BasicGasMeter, DispatchCall, EncodeCall, GasPrice, GasUnit, PreExecWorkingSet, Runtime,
@@ -192,6 +193,197 @@ fn transaction_schemas_read_their_encodings() {
     matches_its_encoding(&Transaction::<Rt, S, Ed25519CryptoSpec>::V1(
         unsigned.to_multisig_tx(multisig),
     ));
+}
+
+fn encoded<T: borsh::BorshSerialize>(value: &T) -> Vec<u8> {
+    borsh::to_vec(value).unwrap()
+}
+
+/// The schema of `T` declares exactly the named `fields`, and `value` encodes as their
+/// encodings concatenated in the schema's order.
+#[track_caller]
+fn encodes_in_schema_order<T: BorshSchema + borsh::BorshSerialize>(
+    value: &T,
+    fields: &[(&str, Vec<u8>)],
+) {
+    let schema = BorshSchemaContainer::for_type::<T>();
+    let name = schema.declaration();
+    let Some(Definition::Struct {
+        fields: Fields::NamedFields(declared),
+    }) = schema.get_definition(name)
+    else {
+        panic!("{name} is a struct");
+    };
+    assert_eq!(declared.len(), fields.len(), "{name}: field count");
+    let expected: Vec<u8> = declared
+        .iter()
+        .flat_map(|(declared, _)| {
+            let (_, bytes) = fields
+                .iter()
+                .find(|(field, _)| field == declared)
+                .unwrap_or_else(|| panic!("{name}: unknown field {declared}"));
+            bytes.clone()
+        })
+        .collect();
+    assert_eq!(encoded(value), expected, "{name}: field order");
+}
+
+/// The schema of `T` is an enum of `V0` (tag 0, of type `A`) and `V1` (tag 1, of type `B`), and
+/// `value` encodes as `tag` and then `inner`.
+#[track_caller]
+fn encodes_as_version<T, A, B>(value: &T, tag: u8, inner: &[u8])
+where
+    T: BorshSchema + borsh::BorshSerialize,
+    A: BorshSchema,
+    B: BorshSchema,
+{
+    let schema = BorshSchemaContainer::for_type::<T>();
+    let name = schema.declaration();
+    let Some(Definition::Enum { variants, .. }) = schema.get_definition(name) else {
+        panic!("{name} is an enum");
+    };
+    assert_eq!(
+        variants,
+        &[
+            (0, "V0".to_string(), A::declaration()),
+            (1, "V1".to_string(), B::declaration()),
+        ],
+        "{name}"
+    );
+    assert_eq!(
+        encoded(value),
+        [&[tag], inner].concat(),
+        "{name}: tag {tag}"
+    );
+}
+
+/// P8-95: the hand-written schemas of the transaction types list the fields and variants in the
+/// order the types encode them, so a change of a type's encoding cannot leave `SCHEMA_HASH` as
+/// it was.
+#[test]
+fn transaction_schemas_declare_fields_in_encoding_order() {
+    type V0 = Version0<Rt, S, Ed25519CryptoSpec>;
+    type V1 = Version1<Rt, S, Ed25519CryptoSpec>;
+    type Tx = Transaction<Rt, S, Ed25519CryptoSpec>;
+    type PayloadV0 = TransactionSigningPayloadV0<Rt, S, Ed25519CryptoSpec>;
+    type PayloadV1 = TransactionSigningPayloadV1<Rt, S>;
+    type Payload = TransactionSigningPayload<Rt, S, Ed25519CryptoSpec>;
+
+    // Values that all encode differently, so that swapping two fields shows.
+    let unsigned = UnsignedTransaction::<Rt, S>::new(
+        transfer_call(),
+        UniquenessData::Generation(3),
+        details(),
+        Some(team()),
+    );
+    let signature = selendra_primitives::crypto::Ed25519Signature::from_bytes([0; 64]).unwrap();
+    let other_key = Ed25519PublicKey::from_bytes(
+        ed25519_consensus::SigningKey::from([2; 32])
+            .verification_key()
+            .to_bytes(),
+    )
+    .unwrap();
+
+    let tx = unsigned
+        .clone()
+        .to_signed_tx::<Ed25519CryptoSpec>(ed_key(), signature.clone());
+    let Transaction::V0(v0) = &tx else {
+        panic!("a V0 transaction");
+    };
+    // Exhaustive: a new field stops this from compiling.
+    let Version0 {
+        signature: v0_signature,
+        pub_key,
+        runtime_call,
+        uniqueness,
+        details,
+        address_override,
+    } = v0;
+    encodes_in_schema_order::<V0>(
+        v0,
+        &[
+            ("signature", encoded(v0_signature)),
+            ("pub_key", encoded(pub_key)),
+            ("runtime_call", encoded(runtime_call)),
+            ("uniqueness", encoded(uniqueness)),
+            ("details", encoded(details)),
+            ("address_override", encoded(address_override)),
+        ],
+    );
+    encodes_as_version::<Tx, V0, V1>(&tx, 0, &encoded(v0));
+
+    let multisig =
+        Multisig::<Ed25519CryptoSpec>::new(1, vec![ed_key(), other_key.clone()]).unwrap();
+    let mut v1 = unsigned.clone().to_multisig_tx(multisig.clone());
+    v1.signatures = vec![PubKeyAndSignature {
+        signature,
+        pub_key: ed_key(),
+    }]
+    .try_into()
+    .unwrap();
+    v1.unused_pub_keys = vec![other_key].try_into().unwrap();
+    let Version1 {
+        signatures,
+        unused_pub_keys,
+        min_signers,
+        runtime_call,
+        uniqueness,
+        details,
+        address_override,
+    } = &v1;
+    encodes_in_schema_order::<V1>(
+        &v1,
+        &[
+            ("signatures", encoded(signatures)),
+            ("unused_pub_keys", encoded(unused_pub_keys)),
+            ("min_signers", encoded(min_signers)),
+            ("runtime_call", encoded(runtime_call)),
+            ("uniqueness", encoded(uniqueness)),
+            ("details", encoded(details)),
+            ("address_override", encoded(address_override)),
+        ],
+    );
+    let inner = encoded(&v1);
+    encodes_as_version::<Tx, V0, V1>(&Tx::V1(v1), 1, &inner);
+
+    // The payloads' fields are private: a new one shows as bytes the list does not have.
+    let commitment = unsigned.runtime_commitment(CHAIN_ID, &SCHEMA_HASH);
+    let payload = unsigned.signing_payload_v0::<Ed25519CryptoSpec>(&ed_key(), commitment);
+    let TransactionSigningPayload::V0(inner) = &payload else {
+        panic!("a V0 payload");
+    };
+    encodes_in_schema_order::<PayloadV0>(
+        inner,
+        &[
+            ("runtime_call", encoded(payload.runtime_call())),
+            ("uniqueness", encoded(&payload.uniqueness())),
+            ("details", encoded(payload.details())),
+            ("signer", encoded(payload.signer().unwrap())),
+            ("address_override", encoded(&payload.address_override())),
+            ("runtime_commitment", encoded(payload.runtime_commitment())),
+        ],
+    );
+    encodes_as_version::<Payload, PayloadV0, PayloadV1>(&payload, 0, &encoded(inner));
+
+    let payload: Payload = unsigned.signing_payload_v1(&multisig, commitment);
+    let TransactionSigningPayload::V1(inner) = &payload else {
+        panic!("a V1 payload");
+    };
+    encodes_in_schema_order::<PayloadV1>(
+        inner,
+        &[
+            ("runtime_call", encoded(payload.runtime_call())),
+            ("uniqueness", encoded(&payload.uniqueness())),
+            ("details", encoded(payload.details())),
+            (
+                "credential_address",
+                encoded(payload.credential_address().unwrap()),
+            ),
+            ("address_override", encoded(&payload.address_override())),
+            ("runtime_commitment", encoded(payload.runtime_commitment())),
+        ],
+    );
+    encodes_as_version::<Payload, PayloadV0, PayloadV1>(&payload, 1, &encoded(inner));
 }
 
 /// The call schema against every module's real encodings, over random messages.

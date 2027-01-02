@@ -26,7 +26,7 @@ use crate::{Gas, ModuleInfo, Spec};
 ///   test implementer that sets its values in a begin hook (`TestChainInfo`). The layout check enforces it for every
 ///   reader holding it ([`check_layout`](crate::check_layout): a held module is listed before
 ///   its holder).
-/// - **Kernel state only.** Every read take a [`Kernel`] reader, so they work from block hooks
+/// - **Kernel state only.** Every read takes a [`Kernel`] reader, so they work from block hooks
 ///   and from transactions alike.
 ///
 /// The supertraits are what a module generic over the implementation needs: it is a module

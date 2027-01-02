@@ -23,6 +23,11 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
+# The runtime's layout check for the node's spec (`tests/runtime_layout.rs`).
+selendra-mock-da = { workspace = true, features = ["native"] }
+selendra-mock-zkvm = { workspace = true, features = ["native"] }
+selendra-modules-api = { workspace = true, features = ["native"] }
+selendra-runtime = { workspace = true, features = ["native"] }
 selendra-state = { workspace = true, features = ["native", "rockbound", "test-utils"] }
 serde = { workspace = true }
 sha2 = { workspace = true }

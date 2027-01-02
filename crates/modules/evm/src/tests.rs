@@ -1146,8 +1146,8 @@ fn genesis_refuses_a_chain_id_other_than_the_chains() {
     let mut config = rt_config(evm_genesis());
     config.test_chain_info.chain_id = 1962;
     let error = TestRunner::<S, Rt<S>>::new(Rt::default(), &config)
-        .err()
-        .expect("genesis fails");
+        .map(|_| ())
+        .expect_err("genesis fails");
     assert!(
         format!("{error:?}").contains("the EVM chain ID 1961 is not the chain's chain ID 1962"),
         "{error:?}"

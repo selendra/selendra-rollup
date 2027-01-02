@@ -169,5 +169,5 @@ impl<S: Spec> Runtime<S> for SelendraRuntime<S> {
 pub type GuestSpec = SelendraSpec<MockDaSpec, MockZkvm, MockZkvm>;
 
 // The layout check of the runtime's modules. The node's spec (its NOMT prover storage is in
-// `selendra-db`, which the guest does not build) is checked by the tests.
+// `selendra-db`, which the guest does not build) is checked by `selendra-db`'s tests.
 const _: () = SelendraRuntime::<GuestSpec>::__CHECK_LAYOUT;

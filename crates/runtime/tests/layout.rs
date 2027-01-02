@@ -1,24 +1,10 @@
-//! The runtime's module order, and its layout check for the node's spec (the guest's is checked
-//! in the library).
+//! The runtime's module order. Its layout check for the guest's spec is in the library, and for
+//! the node's spec in `selendra-db`'s tests (`runtime_layout.rs`).
 
 mod common;
 
 use common::*;
 use selendra_modules_api::DispatchCall;
-
-/// The node's storage is `selendra-db`'s, which is not built for 32-bit targets.
-#[cfg(all(feature = "native", not(target_pointer_width = "32")))]
-const _: () = selendra_runtime::SelendraRuntime::<
-    selendra_modules_api::SelendraSpec<
-        selendra_mock_da::MockDaSpec,
-        selendra_mock_zkvm::MockZkvm,
-        selendra_mock_zkvm::MockZkvm,
-        selendra_db::NomtProverStorage<
-            selendra_state::StateStorageSpec,
-            selendra_mock_da::MockHash,
-        >,
-    >,
->::__CHECK_LAYOUT;
 
 #[test]
 fn the_modules_are_in_hook_order_with_their_discriminants() {
